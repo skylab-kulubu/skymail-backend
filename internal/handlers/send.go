@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -20,9 +21,13 @@ import (
 
 // MaxSendRequest bounds a send's request: the message's 25 MB of
 // attachments and body, with room for the JSON's escaping and the
-// multipart framing. The app's body limit is this (the API is the BFF's
-// alone, on the Docker network).
+// multipart framing. Only the routes that take a message with its
+// attachments have it (ticket 40); every other request is MaxRequest.
 const MaxSendRequest = 32 << 20
+
+// MaxRequest bounds every other request's body: small JSON (a batch of 500
+// ids, an address).
+const MaxRequest = 1 << 20
 
 // maxMessagePart bounds the JSON of a message: a 1 MB body escaped.
 const maxMessagePart = 8 << 20
@@ -41,15 +46,40 @@ var (
 // sends.
 type Send struct {
 	service *send.Service
+
+	// sending are the people whose send this task is serving: one at a
+	// time each (ticket 40), checked before the message is parsed.
+	mu      sync.Mutex
+	sending map[string]bool
 }
 
 // NewSend serves service.
-func NewSend(service *send.Service) *Send { return &Send{service: service} }
+func NewSend(service *send.Service) *Send {
+	return &Send{service: service, sending: map[string]bool{}}
+}
+
+// take marks sub's send as served here; false when one already is.
+func (h *Send) take(sub string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.sending[sub] {
+		return false
+	}
+	h.sending[sub] = true
+	return true
+}
+
+// give ends sub's send here.
+func (h *Send) give(sub string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.sending, sub)
+}
 
 // Create godoc
 //
 //	@Summary		Send a new message
-//	@Description	Sends a new message from info@ as the caller's own active club address (SPEC §7.1): a Graph draft with from written out and SkyMail's send UUID, its attachments (an upload session from 3 MB), then send; no MIME. from must be the caller's active club address as it is (another address, info@ or a function name, a plus tag, a display name: 403 mail.from_not_allowed), and still be theirs and active just before the send (else 403 mail.no_active_address, nothing sent); the From's display name is the caller's own (from the token) and nothing else of the headers is taken (Reply-To, Sender or any other field: 400 mail.bad_message). Subject and names: no line breaks or control characters. An HTML body goes through the reading pane's allow-list (no script, event handler, form or frame; links http, https, mailto; images only remote http/https). Limits: To, Cc and Bcc together 1 to 100 distinct addresses (400 mail.too_many_recipients); 10 send requests a minute (the same key again counts too, unless it is still being sent) and 300 recipients in any 24 hours per person (429 mail.rate_limited, params.limit and Retry-After); attachments and body 25 MB (413 mail.too_large), body 1 MB, 25 attachments; programs and scripts are not sent (400 mail.attachment_blocked: by extension, as Gmail and Exchange Online Protection block them, or by content). Idempotency-Key is required, one per message: the same key with the same message again answers the first send (header Idempotent-Replayed: true) and never sends twice; one that failed passingly (Graph busy or down, a timeout: params.retryable, Retry-After) is tried again by the same request, 30 s after the last try, 3 tries at most, any other failure is only answered again; with another message it is 422 mail.idempotency_key_reused; while the first is still being sent, 409 mail.send_in_progress. Answers 202 with the send's record: sent, or unknown when Graph gave no clear answer (it may have gone out; do not send it again: the reader settles it). The reader later finds the sent copy by its UUID and checks its from: confirmed, or from_mismatch (the alarm; see GET /v1/me/sends). Graph refusing the address (ErrorSendAsDenied): 409 mail.send_as_denied ("Adresin Exchange'te henüz yok."). The request is application/json (a message without attachments, as handlers.SendRequest) or multipart/form-data: a part message (that JSON) and any number of parts attachments (files). Needs an active club address.
+//	@Description	Sends a new message from info@ as the caller's own active club address (SPEC §7.1): a Graph draft with from written out and SkyMail's send UUID, its attachments (an upload session from 3 MB), then send; no MIME. from must be the caller's active club address as it is (another address, info@ or a function name, a plus tag, a display name: 403 mail.from_not_allowed), and still be theirs and active just before the send (else 403 mail.no_active_address, nothing sent); the From's display name is the caller's own (from the token) and nothing else of the headers is taken (Reply-To, Sender or any other field: 400 mail.bad_message). Subject and names: no line breaks or control characters. An HTML body goes through the reading pane's allow-list (no script, event handler, form or frame; links http, https, mailto; images only remote http/https). Limits: To, Cc and Bcc together 1 to 100 distinct addresses (400 mail.too_many_recipients). Per person (429 mail.rate_limited, params.limit, params.max and Retry-After): 10 send requests a minute (messages_per_minute; the same key again counts too, unless it is still being sent), 300 recipients in any 24 hours (recipients_per_day), 50 MB of bodies and attachments in any 5 minutes as they go to Graph (an attachment under 3 MB in base64, 4/3 of its size), failed tries included (bytes_per_5_minutes, params.max in MB), one send at a time (concurrent_sends: another message while one is being sent, Retry-After 5; when the one sending is only a record, cut off or another task's, Retry-After until it would be marked unknown, at most 11 minutes; the same key again while it is being sent is 409 mail.send_in_progress). The mailbox's, everyone's sends together (429 mail.mailbox_rate_limited, "Kulüp kutusunun gönderim sınırı doldu: …", params.limit, params.max and Retry-After): 25 messages a minute (messages_per_minute), 120 MB in any 5 minutes as they go (bytes_per_5_minutes, params.max in MB), 8000 recipients in any 24 hours (recipients_per_day; the club addresses too), 800 recipients outside yildizskylab.com in any 24 hours (external_recipients_per_day; info@ and the club addresses do not count). Every limit is a setting (SKYMAIL_SEND_*). Attachments and body 25 MB (413 mail.too_large), body 1 MB, 25 attachments; the request's body at most 32 MB (413 before it is read; every other route takes 1 MB); programs and scripts are not sent (400 mail.attachment_blocked: by extension, as Gmail and Exchange Online Protection block them, or by content). Idempotency-Key is required, one per message: the same key with the same message again answers the first send (header Idempotent-Replayed: true) and never sends twice; one that failed passingly (Graph busy or down, a timeout: params.retryable, Retry-After) is tried again by the same request, 30 s after the last try, 3 tries at most, any other failure is only answered again; with another message it is 422 mail.idempotency_key_reused; while the first is still being sent, 409 mail.send_in_progress. Answers 202 with the send's record: sent, or unknown when Graph gave no clear answer (it may have gone out; do not send it again: the reader settles it). The reader later finds the sent copy by its UUID and checks its from: confirmed, or from_mismatch (the alarm; see GET /v1/me/sends). Graph refusing the address (ErrorSendAsDenied): 409 mail.send_as_denied ("Adresin Exchange'te henüz yok."). The request is application/json (a message without attachments, as handlers.SendRequest) or multipart/form-data: a part message (that JSON) and any number of parts attachments (files). Needs an active club address.
 //	@Tags			Mail
 //	@Accept			json
 //	@Accept			mpfd
@@ -62,10 +92,10 @@ func NewSend(service *send.Service) *Send { return &Send{service: service} }
 //	@Failure		401				{object}	apperrors.Problem
 //	@Failure		403				{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
 //	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress"
-//	@Failure		413				{object}	apperrors.Problem	"mail.too_large, mail.body_too_large"
+//	@Failure		413				{object}	apperrors.Problem	"mail.too_large, mail.body_too_large; a request body over 32 MB is refused before it is read"
 //	@Failure		415				{object}	apperrors.Problem	"mail.unsupported_media_type"
 //	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
-//	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited"
+//	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited (params.limit messages_per_minute, recipients_per_day, bytes_per_5_minutes, concurrent_sends), mail.mailbox_rate_limited (params.limit messages_per_minute, bytes_per_5_minutes, recipients_per_day, external_recipients_per_day)"
 //	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"
 //	@Failure		503				{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
 //	@Router			/v1/me/messages [post]
@@ -85,6 +115,14 @@ func (h *Send) Create(c fiber.Ctx) error {
 	if !h.service.Available() {
 		return apperrors.ErrServiceUnavailable.WithRetryAfter(30)
 	}
+	// One send at a time per person, taken before the message is parsed: a
+	// second one is answered without its multipart parsed, its message
+	// prepared or its attachments copied for Graph. Its body is in memory
+	// already: fasthttp reads it (up to MaxSendRequest) before the handler.
+	if !h.take(sub) {
+		return h.service.Busy(c.Context(), sub, key)
+	}
+	defer h.give(sub)
 	m, files, err := readMessage(c)
 	if err != nil {
 		return err

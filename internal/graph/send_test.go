@@ -193,3 +193,26 @@ func TestAnUploadIsNotRedirected(t *testing.T) {
 		t.Fatalf("%v, %d requests elsewhere", err, elsewhere)
 	}
 }
+
+// Graph answers an attachment added in one request with its content
+// (base64: 2.7 MB for 2 MB): SkyMail does not read it, so a file of 1 to
+// 3 MB is added like a small one.
+func TestALargeDirectAttachmentsAnswerIsNotRead(t *testing.T) {
+	fake := fakegraph.New(mailbox, fakegraph.WithClock(func() time.Time { return t0 }))
+	c := fake.Graph()
+	ctx := context.Background()
+	id, err := c.CreateDraft(ctx, mailbox, newDraft("0a7c3b52-8d4e-4f61-9b2a-7e5d1c3f9a80"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := bytes.Repeat([]byte("n"), 2<<20)
+	if err := c.AddAttachment(ctx, mailbox, id, graph.Attachment{Name: "iki.pdf", ContentType: "application/pdf", ContentBytes: data}); err != nil {
+		t.Fatalf("an attachment of 2 MB: %v", err)
+	}
+	if err := c.SendDraft(ctx, mailbox, id); err != nil {
+		t.Fatal(err)
+	}
+	if msgs := fake.Messages(); len(msgs) != 1 || len(msgs[0].Attachments) != 1 || !bytes.Equal(msgs[0].Attachments[0].ContentBytes, data) {
+		t.Fatalf("the sent copy: %d", len(msgs))
+	}
+}

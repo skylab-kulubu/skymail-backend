@@ -92,7 +92,8 @@ func (c *Client) AddAttachment(ctx context.Context, mailbox, id string, a Attach
 	if err != nil {
 		return err
 	}
-	_, err = c.do(ctx, http.MethodPost, c.attachmentsLink(mailbox, id), payload, maxMeta, "", retryThrottled)
+	// Graph answers the attachment with its content: not read.
+	_, err = c.do(ctx, http.MethodPost, c.attachmentsLink(mailbox, id), payload, discard, "", retryThrottled)
 	return err
 }
 

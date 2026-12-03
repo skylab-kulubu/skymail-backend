@@ -22,6 +22,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
+	"github.com/valyala/fasthttp"
 	"github.com/yokeTH/gofiber-scalar/scalar/v3"
 )
 
@@ -55,10 +56,12 @@ func newApp(deps appDeps) *fiber.App {
 		// A bearer with many groups plus the browser's cookies runs over
 		// Fiber's 4 KiB default (core-backend and SkyNotify use 16 KiB).
 		ReadBufferSize: 16 << 10,
-		// A message with its 25 MB of attachments (POST /v1/me/messages).
-		// The API has no public address: only the BFF on the Docker
-		// network reaches it.
-		BodyLimit: handlers.MaxSendRequest,
+		// Small bodies but on the routes that take a message with its
+		// attachments (largeBodies, chosen before the body is read).
+		BodyLimit: handlers.MaxRequest,
+		// A multipart body is read by the send handler alone, once: not
+		// parsed ahead (and written out again) by the server.
+		DisablePreParseMultipartForm: true,
 		// The proxy in front writes its own X-Forwarded-For; it is read only
 		// from those proxies.
 		TrustProxy:         true,
@@ -66,6 +69,7 @@ func newApp(deps appDeps) *fiber.App {
 		ProxyHeader:        fiber.HeaderXForwardedFor,
 		EnableIPValidation: true,
 	})
+	app.Server().HeaderReceived = bodyLimits(largeBodies)
 	app.Use(serverRequestID())
 	app.Use(recover.New())
 
@@ -141,6 +145,55 @@ func newApp(deps appDeps) *fiber.App {
 	return app
 }
 
+// largeBodies are the routes whose body may be a message with its
+// attachments (ticket 40); every other request's is handlers.MaxRequest.
+// Patterns as the routes', a :name segment matching any one segment.
+var largeBodies = []bodyRoute{
+	{fiber.MethodPost, "/v1/me/messages", handlers.MaxSendRequest},
+}
+
+type bodyRoute struct {
+	method, pattern string
+	limit           int
+}
+
+// bodyLimits chooses a request's body limit from its request line, before
+// the body is read (fasthttp's HeaderReceived): a body over it is refused
+// unread (413), so only the send routes ever hold a large one. A path
+// written otherwise than its route (a trailing slash, another case) gets
+// the small limit.
+func bodyLimits(routes []bodyRoute) func(*fasthttp.RequestHeader) fasthttp.RequestConfig {
+	return func(h *fasthttp.RequestHeader) fasthttp.RequestConfig {
+		path, _, _ := strings.Cut(string(h.RequestURI()), "?")
+		for _, r := range routes {
+			if string(h.Method()) == r.method && matches(r.pattern, path) {
+				return fasthttp.RequestConfig{MaxRequestBodySize: r.limit}
+			}
+		}
+		return fasthttp.RequestConfig{}
+	}
+}
+
+// matches says path is pattern's, a :name segment matching any one.
+func matches(pattern, path string) bool {
+	want, got := strings.Split(pattern, "/"), strings.Split(path, "/")
+	if len(want) != len(got) {
+		return false
+	}
+	for i := range want {
+		if strings.HasPrefix(want[i], ":") {
+			if got[i] == "" {
+				return false
+			}
+			continue
+		}
+		if want[i] != got[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // readOnly refuses a change: someone else's view is read only.
 func readOnly(fiber.Ctx) error { return apperrors.ErrForbidden }
 
@@ -189,6 +242,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 			ready)
 		_, _ = readerMetrics.WriteTo(&body)
 		_, _ = sendMetrics.WriteTo(&body)
+		sendMetrics.WriteMailbox(c.Context(), &body)
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
 		return c.SendString(body.String())

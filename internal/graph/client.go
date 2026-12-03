@@ -31,6 +31,14 @@ const (
 	maxMeta = 1 << 20
 )
 
+// discard is the limit of an answer SkyMail does not read: an attachment
+// added in one request comes back with its content (base64, up to 4 MB);
+// it is read to its end (at most maxDiscard) and dropped, never held.
+const (
+	discard    = -1
+	maxDiscard = 8 << 20
+)
+
 // requestTimeout bounds one Graph request.
 const requestTimeout = time.Minute
 
@@ -457,6 +465,13 @@ func (c *Client) once(ctx context.Context, method, link string, payload []byte, 
 	}
 	defer cancel()
 	defer resp.Body.Close()
+	if limit == discard {
+		// Read to its end (the connection is used again), never kept.
+		if _, err := io.Copy(io.Discard, io.LimitReader(resp.Body, maxDiscard)); err != nil {
+			return nil, token, fmt.Errorf("graph: read the answer: %w", err)
+		}
+		return nil, token, nil
+	}
 	var body bytes.Buffer
 	n, err := io.Copy(&body, io.LimitReader(resp.Body, limit+1))
 	if err != nil {

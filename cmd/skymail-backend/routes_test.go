@@ -1,10 +1,14 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -219,5 +223,100 @@ func TestServerErrorLogNamesTheRouteNotThePath(t *testing.T) {
 	app.ReleaseCtx(ctx)
 	if line := logs.String(); !strings.Contains(line, `"route":"unmatched"`) || strings.Contains(line, subUse) {
 		t.Fatalf("no route: %s", line)
+	}
+}
+
+// Only the routes that take a message with its attachments read a large
+// body (ticket 40); every other one is refused over 1 MB, unread.
+func TestBodyLimitsByRoute(t *testing.T) {
+	app, _ := testApp(&fakeDB{})
+	// post answers the status, or 413 when the server refused the body
+	// for its size (app.Test answers that as the error).
+	post := func(path string, size int) int {
+		t.Helper()
+		req := httptest.NewRequest(fiber.MethodPost, path, bytes.NewReader(bytes.Repeat([]byte("a"), size)))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 30 * time.Second})
+		if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+			return 413
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	for _, c := range []struct {
+		path string
+		size int
+		want int
+	}{
+		// No token: 401 means the body was taken.
+		{"/v1/me/messages/batch", handlers.MaxRequest, 401},
+		{"/v1/me/messages/batch", handlers.MaxRequest + 1, 413},
+		{"/v1/addresses", 2 << 20, 413},
+		{"/v1/me/messages", 20 << 20, 401},
+		{"/v1/me/messages?x=1", 20 << 20, 401},
+		{"/v1/me/messages", handlers.MaxSendRequest, 401},
+		{"/v1/me/messages", handlers.MaxSendRequest + 1, 413},
+		// Written otherwise than its route: the small limit.
+		{"/v1/me/messages/", 2 << 20, 413},
+		{"/v1/me/messages/42/read", 2 << 20, 413},
+	} {
+		if got := post(c.path, c.size); got != c.want {
+			t.Errorf("%s, %d bytes: %d, want %d", c.path, c.size, got, c.want)
+		}
+	}
+	if !matches("/v1/me/drafts/:id/attachments", "/v1/me/drafts/7/attachments") || matches("/v1/me/drafts/:id/attachments", "/v1/me/drafts//attachments") {
+		t.Error("a :name segment matches any one segment, not none")
+	}
+
+	// On the wire: a length over the limit is refused on the headers,
+	// before a byte of the body; a chunked body while it is read.
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	defer func() { _ = app.Shutdown() }()
+	wire := func(path, framing string, body []byte) (int, string) {
+		t.Helper()
+		conn, err := net.Dial("tcp4", ln.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		go func() {
+			fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: skymail\r\nContent-Type: application/json\r\n%s\r\n\r\n", path, framing)
+			// The server may answer and close before all of it is written.
+			for len(body) > 0 {
+				n := min(len(body), 64<<10)
+				if _, err := fmt.Fprintf(conn, "%x\r\n%s\r\n", n, body[:n]); err != nil {
+					return
+				}
+				body = body[n:]
+			}
+			_, _ = io.WriteString(conn, "0\r\n\r\n")
+		}()
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, resp.Header.Get("Content-Type") + " " + string(raw)
+	}
+	if status, body := wire("/v1/me/messages/batch", fmt.Sprintf("Content-Length: %d", 2<<20), nil); status != 413 || !strings.Contains(body, "application/problem+json") {
+		t.Errorf("a length over the limit: %d %s", status, body)
+	}
+	chunked := "Transfer-Encoding: chunked"
+	if status, body := wire("/v1/me/messages/batch", chunked, bytes.Repeat([]byte("a"), 2<<20)); status != 413 {
+		t.Errorf("a chunked body over the limit: %d %s", status, body)
+	}
+	if status, body := wire("/v1/me/messages", chunked, bytes.Repeat([]byte("a"), 20<<20)); status != 401 {
+		t.Errorf("a chunked message: %d %s", status, body)
+	}
+	if status, body := wire("/v1/me/messages", chunked, bytes.Repeat([]byte("a"), handlers.MaxSendRequest+1)); status != 413 {
+		t.Errorf("a chunked message over the limit: %d %s", status, body)
 	}
 }
