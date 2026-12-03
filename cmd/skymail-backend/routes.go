@@ -39,8 +39,8 @@ type appDeps struct {
 	// ReaderMetrics are the reader's counts on /v1/metrics; nil leaves them
 	// out.
 	ReaderMetrics *reader.Metrics
-	// Mail serves "Benim postalarım" and DK's reading of it; nil leaves its
-	// routes out.
+	// Mail serves "Benim postalarım", DK's reading of it and the team's
+	// "info@ / Sahipsiz"; nil leaves its routes out.
 	Mail *handlers.Mail
 	// Send serves sending from "Benim postalarım" (with Mail); nil leaves
 	// its routes out.
@@ -169,6 +169,36 @@ func newApp(deps appDeps) *fiber.App {
 		// Someone else's view is read, never changed: any write under
 		// /v1/people is 403, whoever asks (ADR-0077).
 		v1.Add([]string{fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete}, "/people/*", readOnly)
+
+		// "info@ / Sahipsiz" (ticket 18): every YK member reads it and acts
+		// in it (one state for all), DK reads it (ADR-0077); every change
+		// is YK's.
+		teamRead := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead)
+		teamWrite := middlewares.RequireAnyRole(middlewares.RoleManage)
+		v1.Get("/team/threads", teamRead, h.Team, h.TeamThreads)
+		v1.Get("/team/threads/:id", teamRead, h.Team, h.TeamThread)
+		v1.Get("/team/messages/:id", teamRead, h.Team, h.TeamMessage)
+		v1.Get("/team/messages/:id/attachments/:aid", teamRead, h.Team, h.TeamAttachment)
+		v1.Get("/team/messages/:id/remote-images/:n", teamRead, h.Team, h.TeamRemoteImage)
+		v1.Get("/team/search", teamRead, h.Team, h.TeamSearch)
+		v1.Get("/team/counts", teamRead, h.Team, h.TeamCounts)
+		if sh := deps.Send; sh != nil {
+			// Replying and forwarding as info@ (or one's own address), before
+			// the changes of state, whose path they share.
+			v1.Get("/team/messages/:id/compose", teamWrite, h.Team, sh.TeamCompose)
+			v1.Post("/team/messages/:id/reply", teamWrite, h.Team, sh.TeamReply)
+			v1.Post("/team/messages/:id/reply-all", teamWrite, h.Team, sh.TeamReplyAll)
+			v1.Post("/team/messages/:id/forward", teamWrite, h.Team, sh.TeamForward)
+			v1.Post("/team/messages", teamWrite, h.Team, sh.TeamCreate)
+			v1.Get("/team/sends", teamWrite, sh.TeamSends)
+			v1.Get("/team/sends/:id", teamWrite, sh.TeamSend)
+		}
+		v1.Post("/team/messages/batch", teamWrite, h.Team, h.TeamBatch)
+		v1.Post("/team/messages/:id/assign", teamWrite, h.Team, h.Assign)
+		v1.Post("/team/messages/:id/unassign", teamWrite, h.Team, h.Unassign)
+		v1.Post("/team/messages/:id/:action", teamWrite, h.Team, h.TeamSetState)
+		v1.Post("/team/trash/empty", teamWrite, h.Team, h.TeamEmptyTrash)
+		v1.Post("/team/reassign", teamWrite, h.Reassign)
 	}
 	return app
 }
@@ -182,6 +212,10 @@ var largeBodies = []bodyRoute{
 	{fiber.MethodPost, "/v1/me/messages/:id/reply-all", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/messages/:id/forward", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/drafts/:id/attachments", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/team/messages", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/team/messages/:id/reply", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/team/messages/:id/reply-all", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/team/messages/:id/forward", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/drafts", handlers.MaxDraftRequest},
 	{fiber.MethodPatch, "/v1/me/drafts/:id", handlers.MaxDraftRequest},
 }

@@ -6,8 +6,9 @@
 // Who sends from what: a person sends only from their own active club
 // address; From, Sender and Reply-To are SkyMail's to write, never the
 // client's (from is checked against the caller's address, the display name
-// is the caller's own, and nothing else of the headers is taken). info@ and
-// the team's sends are ticket 18's.
+// is the caller's own, and nothing else of the headers is taken). From the
+// team's mailbox (ticket 18) a YK member sends as info@ (the default) or
+// from their own active address; nothing else.
 //
 // Limits per person (SPEC §7.1, settings): messages a minute, recipients a
 // rolling 24 hours, recipients a message, bytes in 5 minutes, one send at a
@@ -150,6 +151,24 @@ type Prepared struct {
 	// uploaded is what of Size was uploaded before the send (a saved
 	// draft's): counted against the bytes then.
 	uploaded int64
+	// asMailbox: sent as info@ itself, from the team's mailbox (ticket
+	// 18): no club address is checked, and the send is written to the
+	// audit log (teamKind and teamMessage say what it was).
+	asMailbox   bool
+	teamKind    string
+	teamMessage int64
+}
+
+// AsMailbox says p is sent as info@ itself (from the team's mailbox).
+func (p Prepared) AsMailbox() bool { return p.asMailbox }
+
+// Team marks a send from the team's mailbox for the audit log (ticket 18):
+// kind (new, reply, reply_all, forward) and, for a reply or a forward, the
+// message of the index it answers. Only a send as info@ itself is logged
+// (one from the caller's own address is theirs).
+func (p Prepared) Team(kind string, messageID int64) Prepared {
+	p.teamKind, p.teamMessage = kind, messageID
+	return p
 }
 
 // Errors of sending. The messages are the composer's, in Turkish.
@@ -158,6 +177,9 @@ var (
 		"İleti okunamadı: gövde {\"from\", \"to\", \"cc\", \"bcc\", \"subject\", \"body\": {\"content_type\": \"html|text\", \"content\"}, \"importance\"} biçiminde olmalı.", fiber.StatusBadRequest)
 	ErrFromNotAllowed = apperrors.New("mail.from_not_allowed",
 		"Yalnız kendi kulüp adresinden gönderebilirsin.", fiber.StatusForbidden)
+	// ErrTeamFromNotAllowed is ErrFromNotAllowed from the team's mailbox.
+	ErrTeamFromNotAllowed = apperrors.New("mail.from_not_allowed",
+		"Ekip kutusundan yalnız info@ ya da kendi kulüp adresinden gönderebilirsin.", fiber.StatusForbidden)
 	ErrNoRecipients = apperrors.New("mail.no_recipients",
 		"En az bir alıcı gerekli.", fiber.StatusBadRequest)
 	ErrBadRecipient = apperrors.New("mail.bad_recipient",
@@ -184,33 +206,54 @@ var (
 // control characters, the HTML body through the allow-list, the
 // attachments' names, types and sizes checked.
 func Prepare(m Message, files []File, own string, limits Limits) (Prepared, error) {
-	return prepare(m, files, own, limits, false)
+	return prepare(m, files, own, "", limits, false)
+}
+
+// PrepareTeam checks m and files for a send from the team's mailbox
+// (ticket 18, SPEC §7.1): from is mailbox (info@, also when m leaves it
+// out) or own, the caller's active club address ("" when they have none);
+// anything else is ErrTeamFromNotAllowed.
+func PrepareTeam(m Message, files []File, own, mailbox string, limits Limits) (Prepared, error) {
+	return prepare(m, files, own, mailbox, limits, false)
 }
 
 // PrepareDraft checks m as Prepare does for a draft being saved (ticket 17):
 // it may have no recipient yet.
 func PrepareDraft(m Message, own string, limits Limits) (Prepared, error) {
-	return prepare(m, nil, own, limits, true)
+	return prepare(m, nil, own, "", limits, true)
 }
 
-func prepare(m Message, files []File, own string, limits Limits, draft bool) (Prepared, error) {
+// prepare is Prepare, and PrepareTeam when mailbox is the team's (info@).
+func prepare(m Message, files []File, own, mailbox string, limits Limits, draft bool) (Prepared, error) {
 	var p Prepared
 	from := strings.ToLower(strings.TrimSpace(m.From))
+	mailbox = strings.ToLower(mailbox)
+	notAllowed := ErrFromNotAllowed
+	if mailbox != "" {
+		notAllowed = ErrTeamFromNotAllowed
+		if from == "" {
+			from = mailbox
+		}
+	}
 	if from == "" {
 		return p, ErrBadMessage
 	}
-	// Never info@ or a function name from a person's send, whatever the
-	// address table says (info@ is the team's, ticket 18).
-	if local, domain, _ := strings.Cut(from, "@"); from == addresses.Mailbox ||
-		(domain == addresses.Domain && slices.Contains(addresses.Reserved, strings.SplitN(local, "+", 2)[0])) {
-		return p, ErrFromNotAllowed
+	if mailbox != "" && from == mailbox {
+		p.From, p.asMailbox = from, true
+	} else {
+		// Never info@ or a function name from a person's send, whatever
+		// the address table says (info@ is the team's).
+		if local, domain, _ := strings.Cut(from, "@"); from == addresses.Mailbox ||
+			(domain == addresses.Domain && slices.Contains(addresses.Reserved, strings.SplitN(local, "+", 2)[0])) {
+			return p, notAllowed
+		}
+		// Written out, as it is: no plus tag, no other address, no display
+		// name in it.
+		if own == "" || from != strings.ToLower(own) {
+			return p, notAllowed
+		}
+		p.From = from
 	}
-	// Written out, as it is: no plus tag, no other address, no display
-	// name in it.
-	if own == "" || from != strings.ToLower(own) {
-		return p, ErrFromNotAllowed
-	}
-	p.From = from
 
 	seen := map[string]bool{}
 	var err error

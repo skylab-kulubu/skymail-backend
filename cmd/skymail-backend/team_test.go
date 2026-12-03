@@ -1,0 +1,452 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
+	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
+	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/send"
+)
+
+// subTeamOnly is a YK member with skymail:manage alone: no skymail:use and
+// no club address. The team's mailbox is theirs all the same.
+const subTeamOnly = "66666666-6666-4666-8666-666666666666"
+
+func init() { rolesOf[subTeamOnly] = []string{middlewares.RoleManage} }
+
+// teamFixture is the send fixture with the mail of the team's mailbox: a
+// message to info@ (with an attachment), a Bcc to info@, a message to Ayşe
+// alone and one to yeni.uye@ (subMember's).
+type teamFixture struct {
+	*sendFixture
+	mInfo, mBcc, mAyse, mYeni int64
+	tInfo, tBcc               int64
+}
+
+func newTeamFixture(t *testing.T) *teamFixture {
+	f := &teamFixture{sendFixture: newSendFixture(t)}
+	at := func(mm int) time.Time { return time.Date(2026, 12, 3, 7, mm, 0, 0, time.UTC) }
+	dis := graph.EmailAddress{Name: "Dış Firma", Address: "dis@example.com"}
+	f.fake.Deliver(fakegraph.Inbound{From: dis, To: []graph.EmailAddress{{Address: addresses.Mailbox}},
+		Subject: "Bilgi isteği", InternetMessageID: "<info@example.com>", ReceivedAt: at(10), HTML: "<p>bilgi</p>",
+		Attachments: []graph.Attachment{{Name: "rapor.pdf", ContentType: "application/pdf", ContentBytes: []byte("%PDF-1.7 r")}}})
+	f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "gizli@example.com"}, To: []graph.EmailAddress{{Address: "baska@example.com"}},
+		Bcc: true, Subject: "Gizli kopya", ReceivedAt: at(11), HTML: "<p>bcc</p>"})
+	f.fake.Deliver(fakegraph.Inbound{From: dis, To: []graph.EmailAddress{{Address: ayse}}, Subject: "Yalnız Ayşe", ReceivedAt: at(12), HTML: "<p>a</p>"})
+	f.fake.Deliver(fakegraph.Inbound{From: dis, To: []graph.EmailAddress{{Address: yeniUye}}, Subject: "Yeni üyeye", ReceivedAt: at(13), HTML: "<p>y</p>"})
+	f.clock = time.Date(2026, 12, 3, 8, 0, 0, 0, time.UTC)
+	f.poll()
+	id := func(subject string) (int64, int64) {
+		var id, thread int64
+		if err := f.db.Pool.QueryRow(context.Background(),
+			`SELECT id, thread_id FROM messages WHERE subject = $1 AND duplicate_of IS NULL`, subject).Scan(&id, &thread); err != nil {
+			t.Fatalf("%s: %v", subject, err)
+		}
+		return id, thread
+	}
+	f.mInfo, f.tInfo = id("Bilgi isteği")
+	f.mBcc, f.tBcc = id("Gizli kopya")
+	f.mAyse, _ = id("Yalnız Ayşe")
+	f.mYeni, _ = id("Yeni üyeye")
+	return f
+}
+
+func (f *teamFixture) get(path, sub string, v any) answer {
+	f.t.Helper()
+	a := f.request("GET", path, sub, nil, nil)
+	if a.status != 200 {
+		f.t.Fatalf("GET %s as %s: %d %s", path, sub, a.status, a.body)
+	}
+	if v != nil {
+		if err := json.Unmarshal([]byte(a.body), v); err != nil {
+			f.t.Fatalf("GET %s: %v %s", path, err, a.body)
+		}
+	}
+	return a
+}
+
+func (f *teamFixture) postJSON(path, sub, body string) answer {
+	f.t.Helper()
+	return f.request("POST", path, sub, map[string]string{"Content-Type": "application/json"}, []byte(body))
+}
+
+func (f *teamFixture) audits(action string) []string {
+	f.t.Helper()
+	rows, err := f.db.Pool.Query(context.Background(),
+		`SELECT coalesce(actor_sub, '') || ' ' || target || ' ' || details::text FROM audit_log WHERE action = $1 ORDER BY id`, action)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			f.t.Fatal(err)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+func teamPath(format string, args ...any) string { return "/v1/team" + fmt.Sprintf(format, args...) }
+
+func TestTeamMailbox(t *testing.T) {
+	f := newTeamFixture(t)
+
+	t.Run("who may do what", func(t *testing.T) {
+		f.t = t
+		reads := []string{teamPath("/threads"), teamPath("/threads/%d", f.tInfo), teamPath("/messages/%d", f.mInfo),
+			teamPath("/search?q=bilgi"), teamPath("/counts")}
+		for _, path := range reads {
+			f.want(f.request("GET", path, "", nil, nil), 401, "")
+			f.want(f.request("GET", path, subNoRole, nil, nil), 403, "server.forbidden")
+			// skymail:use without skymail:manage: no team mailbox.
+			f.want(f.request("GET", path, subUse, nil, nil), 403, "server.forbidden")
+			// skymail:manage without skymail:use (and no address), YK, DK.
+			for _, sub := range []string{subTeamOnly, subYK, subDK} {
+				f.get(path, sub, nil)
+			}
+		}
+		// DK reads, never writes; nor does someone without skymail:manage.
+		writes := []struct{ path, body string }{
+			{teamPath("/messages/%d/read", f.mInfo), ""},
+			{teamPath("/messages/%d/trash", f.mInfo), ""},
+			{teamPath("/messages/batch"), fmt.Sprintf(`{"action": "read", "message_ids": [%d]}`, f.mInfo)},
+			{teamPath("/trash/empty"), ""},
+			{teamPath("/messages/%d/assign", f.mInfo), `{"addresses": ["` + ayse + `"]}`},
+			{teamPath("/messages/%d/unassign", f.mInfo), `{"addresses": ["` + ayse + `"]}`},
+			{teamPath("/reassign"), `{"from_sub": "` + subMember + `", "to_sub": "` + subUse + `"}`},
+			{teamPath("/messages"), `{}`},
+			{teamPath("/messages/%d/reply", f.mInfo), `{}`},
+		}
+		for _, w := range writes {
+			for _, sub := range []string{subDK, subUse} {
+				f.want(f.postJSON(w.path, sub, w.body), 403, "server.forbidden")
+			}
+		}
+		f.want(f.request("GET", teamPath("/messages/%d/compose?mode=reply", f.mInfo), subDK, nil, nil), 403, "server.forbidden")
+		// A person's message is not the team's.
+		f.want(f.request("GET", teamPath("/messages/%d", f.mAyse), subYK, nil, nil), 404, "mail.not_found")
+		f.want(f.request("POST", teamPath("/messages/%d/read", f.mAyse), subYK, nil, nil), 404, "mail.not_found")
+	})
+
+	t.Run("views, sources and hints", func(t *testing.T) {
+		f.t = t
+		var open mail.ThreadPage
+		f.get(teamPath("/threads"), subTeamOnly, &open)
+		if !same(threadIDs(open), []int64{f.tBcc, f.tInfo}) {
+			t.Fatalf("open %+v", open)
+		}
+		f.get(teamPath("/threads?source=info"), subTeamOnly, &open)
+		if !same(threadIDs(open), []int64{f.tInfo}) {
+			t.Fatalf("source=info %+v", open)
+		}
+		f.get(teamPath("/threads?source=unowned"), subTeamOnly, &open)
+		if !same(threadIDs(open), []int64{f.tBcc}) {
+			t.Fatalf("source=unowned %+v", open)
+		}
+		f.want(f.request("GET", teamPath("/threads?view=inbox"), subYK, nil, nil), 400, "mail.bad_query")
+		f.want(f.request("GET", teamPath("/threads?source=hepsi"), subYK, nil, nil), 400, "mail.bad_query")
+		f.want(f.request("GET", "/v1/me/threads?view=open", subYK, nil, nil), 400, "mail.bad_query")
+		var m handlers.MessageDetail
+		f.get(teamPath("/messages/%d", f.mInfo), subYK, &m)
+		if m.Hint != "info" || m.Via != "" || !m.Writable || len(m.Attachments) != 1 ||
+			!strings.HasPrefix(m.Attachments[0].URL, teamPath("/messages/%d/attachments/", f.mInfo)) {
+			t.Fatalf("info message %+v", m)
+		}
+		f.get(teamPath("/messages/%d", f.mBcc), subYK, &m)
+		if m.Hint != "bcc" {
+			t.Fatalf("bcc message hint %q", m.Hint)
+		}
+		f.get(teamPath("/messages/%d", f.mBcc), subDK, &m)
+		if m.Writable {
+			t.Fatal("DK's team view is writable")
+		}
+		f.get(teamPath("/messages/%d", f.mInfo), subDK, &m)
+		if a := f.request("GET", m.Attachments[0].URL, subDK, nil, nil); a.status != 200 {
+			t.Fatalf("DK's attachment %d", a.status)
+		}
+		var found mail.ThreadPage
+		f.get(teamPath("/search?q=bilgi"), subYK, &found)
+		if !same(threadIDs(found), []int64{f.tInfo}) {
+			t.Fatalf("search %+v", found)
+		}
+		// Ayşe's message is not the team's to find.
+		f.get(teamPath("/search?q=ayse"), subYK, &found)
+		if len(found.Items) != 0 {
+			t.Fatalf("search found a person's message: %+v", found)
+		}
+	})
+
+	t.Run("the team's state is one for all of YK", func(t *testing.T) {
+		f.t = t
+		f.want(f.request("POST", teamPath("/messages/%d/read", f.mInfo), subYK, nil, nil), 200, "")
+		var m mail.Message
+		f.get(teamPath("/messages/%d", f.mInfo), subTeamOnly, &m)
+		if !m.State.Read {
+			t.Fatal("YK's read is not the team's")
+		}
+		if n := f.count(`SELECT count(*) FROM message_states WHERE view = 'team' AND message_id = $1 AND updated_by = $2`, f.mInfo, subYK); n != 1 {
+			t.Fatal("who changed it is not kept")
+		}
+		var counts mail.TeamCounts
+		f.get(teamPath("/counts"), subDK, &counts)
+		if counts.Open != 1 {
+			t.Fatalf("counts %+v", counts)
+		}
+		// YK reading the team's mail is not logged; DK's is.
+		before := len(f.audits(mail.AuditMessageOpened))
+		f.get(teamPath("/messages/%d", f.mInfo), subYK, nil)
+		if len(f.audits(mail.AuditMessageOpened)) != before {
+			t.Fatal("YK's reading was logged")
+		}
+		f.get(teamPath("/messages/%d", f.mInfo), subDK, nil)
+		f.get(teamPath("/threads?source=info"), subDK, nil)
+		lines := f.audits(mail.AuditMessageOpened)
+		if len(lines) != before+1 || !strings.HasPrefix(lines[len(lines)-1], subDK+" message:"+fmt.Sprint(f.mInfo)) ||
+			!strings.Contains(lines[len(lines)-1], `"view": "team"`) {
+			t.Fatalf("DK's opening: %v", lines)
+		}
+		if lines := f.audits(mail.AuditThreadsListed); len(lines) == 0 || !strings.Contains(lines[len(lines)-1], `"source": "info"`) {
+			t.Fatalf("DK's list: %v", lines)
+		}
+		// DK's reading changes nothing.
+		f.get(teamPath("/messages/%d", f.mBcc), subDK, &m)
+		if m.State.Read {
+			t.Fatal("DK's reading marked it read")
+		}
+	})
+
+	t.Run("trash and its audit", func(t *testing.T) {
+		f.t = t
+		f.want(f.request("POST", teamPath("/messages/%d/trash", f.mBcc), subTeamOnly, nil, nil), 200, "")
+		if lines := f.audits(mail.AuditTeamTrashed); len(lines) != 1 || !strings.HasPrefix(lines[0], subTeamOnly+" message:"+fmt.Sprint(f.mBcc)) {
+			t.Fatalf("trash audit %v", lines)
+		}
+		var trash mail.ThreadPage
+		f.get(teamPath("/threads?view=trash"), subYK, &trash)
+		if !same(threadIDs(trash), []int64{f.tBcc}) {
+			t.Fatalf("trash %+v", trash)
+		}
+		var emptied handlers.EmptyTrashResponse
+		a := f.request("POST", teamPath("/trash/empty"), subYK, nil, nil)
+		f.want(a, 200, "")
+		_ = json.Unmarshal([]byte(a.body), &emptied)
+		if emptied.Hidden != 1 {
+			t.Fatalf("emptied %+v", emptied)
+		}
+		if lines := f.audits(mail.AuditTeamTrashEmptied); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprint(f.mBcc)) {
+			t.Fatalf("empty audit %v", lines)
+		}
+		// Gone for YK; DK still sees it, hidden.
+		f.get(teamPath("/threads?view=trash"), subYK, &trash)
+		if len(trash.Items) != 0 {
+			t.Fatalf("YK's trash %+v", trash)
+		}
+		f.want(f.request("GET", teamPath("/messages/%d", f.mBcc), subYK, nil, nil), 404, "mail.not_found")
+		var m mail.Message
+		f.get(teamPath("/messages/%d", f.mBcc), subDK, &m)
+		if !m.State.Hidden {
+			t.Fatal("DK does not see the hidden message")
+		}
+	})
+
+	t.Run("assign and unassign", func(t *testing.T) {
+		f.t = t
+		f.want(f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subTeamOnly, `{"addresses": ["eski@yildizskylab.com"]}`), 409, "mail.assignee_not_active")
+		f.want(f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subTeamOnly, `{"addresses": []}`), 400, "mail.bad_assignment")
+		f.want(f.postJSON(teamPath("/messages/%d/assign", f.mAyse), subTeamOnly, `{"addresses": ["`+kagan+`"]}`), 404, "mail.not_found")
+		a := f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subTeamOnly, `{"addresses": ["`+strings.ToUpper(ayse)+`", "`+kagan+`"]}`)
+		f.want(a, 200, "")
+		var got handlers.AssignmentResponse
+		_ = json.Unmarshal([]byte(a.body), &got)
+		if len(got.AssignedTo) != 2 {
+			t.Fatalf("assigned %+v", got)
+		}
+		// Again: nothing new.
+		f.want(f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subYK, `{"addresses": ["`+ayse+`"]}`), 200, "")
+		if lines := f.audits(mail.AuditAssigned); len(lines) != 2 || !strings.Contains(lines[0], subUse) {
+			t.Fatalf("assign audit %v", lines)
+		}
+		// Ayşe has it in her own mailbox, assigned.
+		var mine mail.Message
+		f.get(fmt.Sprintf("/v1/me/messages/%d", f.mInfo), subUse, &mine)
+		if mine.Via != "assigned" || len(mine.AssignedTo) != 0 {
+			t.Fatalf("Ayşe's %+v", mine)
+		}
+		// The team: assigned, no longer open.
+		var page mail.ThreadPage
+		f.get(teamPath("/threads"), subYK, &page)
+		if slices.Contains(threadIDs(page), f.tInfo) {
+			t.Fatalf("an assigned message is still open: %+v", page)
+		}
+		f.get(teamPath("/threads?view=assigned"), subYK, &page)
+		if !same(threadIDs(page), []int64{f.tInfo}) || len(page.Items[0].AssignedTo) != 2 {
+			t.Fatalf("assigned %+v", page)
+		}
+		var m mail.Message
+		f.get(teamPath("/messages/%d", f.mInfo), subDK, &m)
+		if len(m.AssignedTo) != 2 {
+			t.Fatalf("DK sees %+v", m.AssignedTo)
+		}
+		// Ayşe's state is her own, not the team's.
+		f.want(f.request("POST", fmt.Sprintf("/v1/me/messages/%d/star", f.mInfo), subUse, nil, nil), 200, "")
+		f.get(teamPath("/messages/%d", f.mInfo), subYK, &m)
+		if m.State.Starred {
+			t.Fatal("Ayşe's star is the team's")
+		}
+
+		a = f.postJSON(teamPath("/messages/%d/unassign", f.mInfo), subYK, `{"addresses": ["`+ayse+`", "yok@yildizskylab.com"]}`)
+		f.want(a, 200, "")
+		_ = json.Unmarshal([]byte(a.body), &got)
+		if len(got.AssignedTo) != 1 || got.AssignedTo[0].Address != kagan {
+			t.Fatalf("after unassign %+v", got)
+		}
+		f.want(f.request("GET", fmt.Sprintf("/v1/me/messages/%d", f.mInfo), subUse, nil, nil), 404, "mail.not_found")
+		if n := f.count(`SELECT count(*) FROM message_states WHERE view = $1`, "person:"+subUse); n != 0 {
+			t.Fatal("Ayşe's state of it stayed")
+		}
+		if lines := f.audits(mail.AuditUnassigned); len(lines) != 1 {
+			t.Fatalf("unassign audit %v", lines)
+		}
+	})
+
+	t.Run("a leaver's mail to a successor", func(t *testing.T) {
+		f.t = t
+		body := `{"from_sub": "` + subMember + `", "to_sub": "` + subUse + `"}`
+		f.want(f.postJSON(teamPath("/reassign"), subYK, body), 409, "mail.person_still_active")
+		if _, err := addresses.NewStore(f.db.Pool).Release(context.Background(), subYK, yeniUye, f.clock); err != nil {
+			t.Fatal(err)
+		}
+		f.want(f.postJSON(teamPath("/reassign"), subYK, `{"from_sub": "`+subNoRole+`", "to_sub": "`+subUse+`"}`), 404, "mail.person_not_found")
+		f.want(f.postJSON(teamPath("/reassign"), subYK, `{"from_sub": "`+subMember+`", "to_sub": "`+subTeamOnly+`"}`), 409, "mail.assignee_not_active")
+		f.want(f.postJSON(teamPath("/reassign"), subYK, `{"from_sub": "`+subMember+`", "to_sub": "`+subMember+`"}`), 400, "mail.bad_reassignment")
+		a := f.postJSON(teamPath("/reassign"), subYK, body)
+		f.want(a, 200, "")
+		var got handlers.ReassignResponse
+		_ = json.Unmarshal([]byte(a.body), &got)
+		if got.Assigned != 1 {
+			t.Fatalf("reassigned %+v", got)
+		}
+		var m mail.Message
+		f.get(fmt.Sprintf("/v1/me/messages/%d", f.mYeni), subUse, &m)
+		if m.Via != "assigned" {
+			t.Fatalf("successor's %+v", m)
+		}
+		// The leaver's view stays for DK.
+		f.get(fmt.Sprintf("/v1/people/%s/messages/%d", subMember, f.mYeni), subDK, nil)
+		if lines := f.audits(mail.AuditReassigned); len(lines) != 1 || !strings.Contains(lines[0], subUse) {
+			t.Fatalf("reassign audit %v", lines)
+		}
+	})
+
+	t.Run("sending as info@", func(t *testing.T) {
+		f.t = t
+		post := func(sub, path string, m any) answer {
+			raw, _ := json.Marshal(m)
+			return f.request("POST", path, sub, map[string]string{"Content-Type": "application/json", "Idempotency-Key": f.key()}, raw)
+		}
+		// Not another's address, not a plus tag; one's own when one has one.
+		f.want(post(subTeamOnly, teamPath("/messages"), msg(kagan, "Başkası adına", sponsor)), 403, "mail.from_not_allowed")
+		f.want(post(subYK, teamPath("/messages"), msg(ayse, "Başkası adına", sponsor)), 403, "mail.from_not_allowed")
+		f.want(post(subYK, teamPath("/messages"), msg("info+x@yildizskylab.com", "Artı", sponsor)), 403, "mail.from_not_allowed")
+		// From info@ in a person's own mailbox: never.
+		f.want(f.post(subYK, f.key(), msg(addresses.Mailbox, "Kişiden info", sponsor)), 403, "mail.from_not_allowed")
+
+		m := msg("", "Ekipten duyuru", sponsor)
+		m["bcc"] = []map[string]string{{"address": "gizli.alici@example.com"}}
+		a := post(subTeamOnly, teamPath("/messages"), m)
+		f.want(a, 202, "")
+		rec := a.send(t)
+		if rec.From != addresses.Mailbox {
+			t.Fatalf("from %q", rec.From)
+		}
+		copies := f.sentCopies("Ekipten duyuru")
+		if len(copies) != 1 || copies[0].From == nil || copies[0].From.EmailAddress.Address != addresses.Mailbox || copies[0].From.EmailAddress.Name != "" {
+			t.Fatalf("sent copy %+v", copies)
+		}
+		lines := f.audits(send.AuditTeamSent)
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], subTeamOnly+" send:"+rec.ID.String()) || !strings.Contains(lines[0], `"kind": "new"`) {
+			t.Fatalf("send audit %v", lines)
+		}
+		// The caller polls it without an address of their own.
+		f.get(teamPath("/sends/%s", rec.ID), subTeamOnly, nil)
+
+		// One's own address from the team's mailbox: theirs, not logged.
+		f.want(post(subYK, teamPath("/messages"), msg(kagan, "Kendi adresimden", sponsor)), 202, "")
+		if len(f.audits(send.AuditTeamSent)) != 1 {
+			t.Fatal("a send from one's own address was logged as info@'s")
+		}
+
+		f.clock = f.clock.Add(time.Minute)
+		f.poll()
+		var sent mail.ThreadPage
+		f.get(teamPath("/threads?view=sent"), subYK, &sent)
+		if len(sent.Items) != 1 || sent.Items[0].Subject != "Ekipten duyuru" {
+			t.Fatalf("team's sent %+v", sent)
+		}
+		var thread mail.Thread
+		f.get(teamPath("/threads/%d", sent.Items[0].ID), subTeamOnly, &thread)
+		if len(thread.Messages) != 1 || len(thread.Messages[0].Bcc) != 1 || !thread.Messages[0].Sent {
+			t.Fatalf("the sender's view of it %+v", thread)
+		}
+		// Bcc only to its sender.
+		for _, sub := range []string{subYK, subDK} {
+			var other mail.Thread
+			f.get(teamPath("/threads/%d", sent.Items[0].ID), sub, &other)
+			if len(other.Messages) != 1 || len(other.Messages[0].Bcc) != 0 {
+				t.Fatalf("%s sees the Bcc", sub)
+			}
+		}
+		var got send.Send
+		f.get(teamPath("/sends/%s", rec.ID), subTeamOnly, &got)
+		if got.State != send.StateConfirmed {
+			t.Fatalf("the send %+v", got)
+		}
+		f.noContent("Ekipten duyuru", "gizli.alici", sponsor)
+	})
+
+	t.Run("replying as info@", func(t *testing.T) {
+		f.t = t
+		var c send.Compose
+		f.get(teamPath("/messages/%d/compose?mode=reply", f.mInfo), subYK, &c)
+		if c.From != addresses.Mailbox || len(c.To) != 1 || c.To[0].Address != "dis@example.com" {
+			t.Fatalf("compose %+v", c)
+		}
+		raw, _ := json.Marshal(map[string]any{"body": map[string]string{"content_type": "text", "content": "Teşekkürler"}})
+		a := f.request("POST", teamPath("/messages/%d/reply", f.mInfo), subYK,
+			map[string]string{"Content-Type": "application/json", "Idempotency-Key": f.key()}, raw)
+		f.want(a, 202, "")
+		if rec := a.send(t); rec.From != addresses.Mailbox {
+			t.Fatalf("reply from %q", rec.From)
+		}
+		lines := f.audits(send.AuditTeamSent)
+		if last := lines[len(lines)-1]; !strings.HasPrefix(last, subYK) || !strings.Contains(last, `"kind": "reply"`) ||
+			!strings.Contains(last, fmt.Sprintf(`"message_id": %d`, f.mInfo)) {
+			t.Fatalf("reply audit %v", lines)
+		}
+		f.clock = f.clock.Add(time.Minute)
+		f.poll()
+		// The reply joins the conversation, in the team's view; Kağan, to
+		// whom the message was given, sees it in his own.
+		var thread mail.Thread
+		f.get(teamPath("/threads/%d", f.tInfo), subYK, &thread)
+		if len(thread.Messages) != 2 || !thread.Messages[1].Sent {
+			t.Fatalf("team's conversation %+v", thread)
+		}
+		// Replying to a person's message from the team's mailbox: none.
+		f.want(f.request("POST", teamPath("/messages/%d/reply", f.mAyse), subYK,
+			map[string]string{"Content-Type": "application/json", "Idempotency-Key": f.key()}, raw), 404, "mail.not_found")
+	})
+}
