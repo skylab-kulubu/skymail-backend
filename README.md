@@ -174,6 +174,9 @@ SPEC §7.1, ADR-0100 karar 7, bilet 15; `internal/send`, `internal/graph/send.go
 | `SKYMAIL_SEND_MESSAGES_PER_MINUTE` | | `10` | Kişinin dakikadaki ileti sınırı (1–30). |
 | `SKYMAIL_SEND_RECIPIENTS_PER_DAY` | | `300` | Kişinin herhangi 24 saatteki alıcı sınırı (1–10 000). |
 | `SKYMAIL_SEND_RECIPIENTS_PER_MESSAGE` | | `100` | İleti başına alıcı (To+Cc+Bcc) sınırı (1–500, günlükten büyük olamaz). |
+| `CORE_URL` | | | core'un Docker ağındaki adresi (`http://core-backend:8080`). DK'nın Kişiler listesindeki adlar core'dan (`POST /v1/members/resolve`, core'un `members:read`'i; core `docs/club-members.md`): 10 dk bellekte, core yanıt vermezse ya da 429/503'te (`Retry-After` kadar core'a gidilmez) liste adsız gelir. Yoksa adlar hiç sorulmaz. |
+| `KEYCLOAK_SERVICE_CLIENT_ID` | | `skymail-service` | SkyMail'in servis hesabı (client credentials); token'ı `KEYCLOAK_REALM_URL`'nin token ucundan, süresinden 30 sn önceye dek saklanır. |
+| `KEYCLOAK_SERVICE_CLIENT_SECRET` | `CORE_URL` varken | | Servis hesabının sırrı (Dokploy'da OpenBao referansı). Her token isteğinde yeniden okunur (gece rotasyonu, ADR-0050); hata iletisi değeri anmaz. |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri ve gönderim de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 
 ## Yerelde çalıştırma

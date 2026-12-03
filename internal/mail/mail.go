@@ -98,6 +98,12 @@ type Scope struct {
 	Base string
 }
 
+// Writable says the reader may act in the view (reply, forward, read,
+// star, archive, trash): only the person reading their own view, which
+// opens only with an active club address. DK reading someone's view
+// (/v1/people) never; the team view (ticket 18) not yet.
+func (s Scope) Writable() bool { return s.Own }
+
 // PersonScope is the view of the person sub: own when they read it
 // themselves.
 func PersonScope(sub string, own bool, base string) Scope {
@@ -190,6 +196,9 @@ type ThreadPage struct {
 type Thread struct {
 	ID       int64     `json:"id" example:"7"`
 	Messages []Message `json:"messages"`
+	// Writable: the reader may act on it (reply, states); see
+	// Scope.Writable.
+	Writable bool `json:"writable"`
 }
 
 // Counts are the unread conversations of each folder: the badges.
@@ -205,8 +214,11 @@ type Counts struct {
 
 // Person is someone DK may read: whoever has an active club address.
 type Person struct {
-	Sub         string     `json:"sub" example:"6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e"`
-	Address     string     `json:"address" example:"kagan.kivanc@yildizskylab.com"`
+	Sub     string `json:"sub" example:"6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e"`
+	Address string `json:"address" example:"kagan.kivanc@yildizskylab.com"`
+	// Name is "Ad Soyad" from core; left out when core gives none (a person
+	// being erased or erased, or core not answering).
+	Name        string     `json:"name,omitempty" example:"Kağan Kıvanç"`
 	ActiveSince *time.Time `json:"active_since,omitempty"`
 }
 

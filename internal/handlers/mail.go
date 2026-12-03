@@ -49,6 +49,20 @@ type Mail struct {
 	images  *imageproxy.Proxy
 	now     func() time.Time
 	remote  *remoteCache
+	names   NameSource
+}
+
+// NameSource gives people's names (core's, core.Names): never an error, a
+// person it cannot name has none.
+type NameSource interface {
+	Of(ctx context.Context, subs []string) map[string]string
+}
+
+// WithNames names the people of /v1/people from names; without it they
+// come without names.
+func (h *Mail) WithNames(names NameSource) *Mail {
+	h.names = names
+	return h
 }
 
 // NewMail serves store's index of mailbox; client reads bodies and
@@ -414,6 +428,7 @@ func (h *Mail) thread(c fiber.Ctx) error {
 	if err := h.opened(c, scope, mail.AuditThreadOpened, "thread:"+strconv.FormatInt(id, 10), nil); err != nil {
 		return err
 	}
+	t.Writable = scope.Writable()
 	noStore(c)
 	return c.JSON(t)
 }
@@ -421,7 +436,7 @@ func (h *Mail) thread(c fiber.Ctx) error {
 // Thread godoc
 //
 //	@Summary		A conversation of mine
-//	@Description	The messages the caller sees in the conversation, oldest first, without their bodies (GET /v1/me/messages/{id}); trashed ones too, marked. A message of the same conversation the caller does not see is not there: 404 when they see none. bcc only on what the caller sent; via (why they see it) only to them. Opening changes no state. Needs an active club address.
+//	@Description	The messages the caller sees in the conversation, oldest first, without their bodies (GET /v1/me/messages/{id}); trashed ones too, marked. A message of the same conversation the caller does not see is not there: 404 when they see none. bcc only on what the caller sent; via (why they see it) only to them. writable is true: the caller acts in their own view. Opening changes no state. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -436,7 +451,7 @@ func (h *Mail) Thread(c fiber.Ctx) error { return h.thread(c) }
 // PersonThread godoc
 //
 //	@Summary		A person's conversation (DK)
-//	@Description	GET /v1/me/threads/{id} of a person, for DK, without bcc and via. Written to the audit log (mail.thread_opened). Needs skymail:read.
+//	@Description	GET /v1/me/threads/{id} of a person, for DK, without bcc and via; writable is false (DK only reads). Written to the audit log (mail.thread_opened). Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
@@ -481,6 +496,10 @@ type MessageDetail struct {
 	// BodyUnavailable: info@ no longer gives the body; text is the plain
 	// text the index keeps.
 	BodyUnavailable bool `json:"body_unavailable,omitempty"`
+	// Writable: the reader may act on it (reply, forward, states): in
+	// their own view, never in DK's reading of someone else's
+	// (mail.Scope.Writable).
+	Writable bool `json:"writable"`
 }
 
 // maxCIDLookups bounds the attachments read whole to find the Content-IDs
@@ -510,6 +529,7 @@ func (h *Mail) message(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	d.Writable = scope.Writable()
 	noStore(c)
 	return c.JSON(d)
 }
@@ -601,7 +621,7 @@ func normalizeCID(id string) string {
 // Message godoc
 //
 //	@Summary		A message of mine
-//	@Description	The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.
+//	@Description	The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -617,7 +637,7 @@ func (h *Mail) Message(c fiber.Ctx) error { return h.message(c) }
 // PersonMessage godoc
 //
 //	@Summary		A person's message (DK)
-//	@Description	GET /v1/me/messages/{id} of a person, for DK, without bcc and via. Does not mark it read. Written to the audit log before it is served (mail.message_opened: who, when, which message). Needs skymail:read.
+//	@Description	GET /v1/me/messages/{id} of a person, for DK, without bcc and via; writable is false (DK only reads). Does not mark it read. Written to the audit log before it is served (mail.message_opened: who, when, which message). Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
@@ -1009,7 +1029,7 @@ func (h *Mail) Counts(c fiber.Ctx) error {
 // People godoc
 //
 //	@Summary		The people DK may read
-//	@Description	Everyone with an active club address, by address (the club e-mail decision: not only YK). Choosing one opens their "Benim postalarım" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.
+//	@Description	Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name ("Ad Soyad") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their "Benim postalarım" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
@@ -1021,6 +1041,16 @@ func (h *Mail) People(c fiber.Ctx) error {
 	people, err := h.store.People(c.Context())
 	if err != nil {
 		return err
+	}
+	if h.names != nil && len(people) > 0 {
+		subs := make([]string, len(people))
+		for i, p := range people {
+			subs[i] = p.Sub
+		}
+		names := h.names.Of(c.Context(), subs)
+		for i := range people {
+			people[i].Name = names[people[i].Sub]
+		}
 	}
 	noStore(c)
 	return c.JSON(people)

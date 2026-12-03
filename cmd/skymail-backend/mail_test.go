@@ -15,6 +15,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -119,6 +120,22 @@ func messageIDs(t mail.Thread) []int64 {
 }
 
 func same(a, b []int64) bool { return fmt.Sprint(a) == fmt.Sprint(b) }
+
+// namesOf is core's answer for the mail tests: Ayşe and Kağan are named;
+// subMember is someone core gives no name (being erased).
+type namesOf map[string]string
+
+func (n namesOf) Of(_ context.Context, subs []string) map[string]string {
+	out := map[string]string{}
+	for _, sub := range subs {
+		if name, ok := n[sub]; ok {
+			out[sub] = name
+		}
+	}
+	return out
+}
+
+var coreNames = namesOf{subUse: "Ayşe Yılmaz", subYK: "Kağan Kıvanç"}
 
 // newMailFixture indexes, through the real reader and the fake Graph (polls
 // at 08:25 and 10:00), the mail of a morning in info@ (times UTC,
@@ -253,7 +270,8 @@ func newMailFixture(t *testing.T) *mailFixture {
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
 		Addresses:      handlers.NewAddresses(store, func() time.Time { return f.clock }),
-		Mail:           handlers.NewMail(mail.NewStore(db.Pool), f.fake.Graph(noWait), addresses.Mailbox, images, func() time.Time { return f.clock }),
+		Mail: handlers.NewMail(mail.NewStore(db.Pool), f.fake.Graph(noWait), addresses.Mailbox, images, func() time.Time { return f.clock }).
+			WithNames(coreNames),
 	})
 	f.c = client{t: t, app: app}
 	return f
@@ -379,8 +397,8 @@ func TestMailRoutes(t *testing.T) {
 		f.t = t
 		var hers mail.Thread
 		body := f.json(me("/threads/%d", f.t1), subUse, &hers)
-		if !same(messageIDs(hers), []int64{f.m1, f.sentReply}) {
-			t.Fatalf("Ayşe's T1 %v", messageIDs(hers))
+		if !same(messageIDs(hers), []int64{f.m1, f.sentReply}) || !hers.Writable {
+			t.Fatalf("Ayşe's T1 %s", body)
 		}
 		reply := hers.Messages[1]
 		if !reply.Sent || reply.Via != "from" || len(reply.Bcc) != 1 || reply.Bcc[0].Address != kagan || !reply.State.Read {
@@ -422,8 +440,8 @@ func TestMailRoutes(t *testing.T) {
 		f.t = t
 		var m handlers.MessageDetail
 		body := f.json(me("/messages/%d", f.m1), subUse, &m)
-		if m.HTML == nil {
-			t.Fatalf("no html: %s", body)
+		if m.HTML == nil || !m.Writable {
+			t.Fatalf("no html, or not writable in her own view: %s", body)
 		}
 		html := *m.HTML
 		for _, bad := range []string{"<script", "onclick", "javascript:", "/v1/me/messages/1/trash", "url(", "evil.example", "10.0.0.1", strings.TrimPrefix(f.imageURL, "http://")} {
@@ -549,9 +567,14 @@ func TestMailRoutes(t *testing.T) {
 	t.Run("DK reads every person, changes nothing, is logged", func(t *testing.T) {
 		f.t = t
 		var people []mail.Person
-		f.json("/v1/people", subDK, &people)
+		body := f.json("/v1/people", subDK, &people)
 		if len(people) != 3 || people[0].Address != ayse || people[0].Sub != subUse || people[1].Address != eskiUye || people[2].Sub != subYK {
 			t.Fatalf("people %+v", people)
+		}
+		// Names from core; a person core names not comes without one.
+		if people[0].Name != "Ayşe Yılmaz" || people[2].Name != "Kağan Kıvanç" || people[1].Name != "" ||
+			strings.Count(body, `"name"`) != 2 {
+			t.Fatalf("names: %s", body)
 		}
 		var inbox mail.ThreadPage
 		f.json(person(subUse, "/threads"), subDK, &inbox)
@@ -559,13 +582,14 @@ func TestMailRoutes(t *testing.T) {
 			t.Fatalf("Ayşe's inbox for DK %+v", inbox)
 		}
 		var thread mail.Thread
-		body := f.json(person(subUse, "/threads/%d", f.t1), subDK, &thread)
-		if !same(messageIDs(thread), []int64{f.m1, f.sentReply}) || strings.Contains(body, `"bcc":[`) || strings.Contains(body, `"via"`) {
+		body = f.json(person(subUse, "/threads/%d", f.t1), subDK, &thread)
+		if !same(messageIDs(thread), []int64{f.m1, f.sentReply}) || strings.Contains(body, `"bcc":[`) || strings.Contains(body, `"via"`) ||
+			!strings.Contains(body, `"writable":false`) {
 			t.Fatalf("DK's T1: %s", body)
 		}
 		var m4 handlers.MessageDetail
 		body = f.json(person(subUse, "/messages/%d", f.m4), subDK, &m4)
-		if m4.HTML == nil || strings.Contains(body, `"via"`) {
+		if m4.HTML == nil || strings.Contains(body, `"via"`) || !strings.Contains(body, `"writable":false`) {
 			t.Fatalf("DK's m4: %s", body)
 		}
 		var reply handlers.MessageDetail
@@ -631,6 +655,26 @@ func TestMailRoutes(t *testing.T) {
 		f.status("GET", person(subUse, "/messages/%d", f.m7), subDK, "", 404, "mail.not_found")
 		f.status("GET", person("6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e", "/threads"), subDK, "", 404, "mail.person_not_found")
 		f.status("GET", person("not-a-uuid", "/threads"), subDK, "", 404, "mail.person_not_found")
+	})
+
+	t.Run("core not answering: DK's list of people still comes, without names", func(t *testing.T) {
+		f.t = t
+		env := map[string]string{"CORE_URL": "http://127.0.0.1:1", "KEYCLOAK_SERVICE_CLIENT_SECRET": "x"}
+		names, err := core.FromEnv(func(key string) string { return env[key] }, "http://127.0.0.1:1/realms/e-skylab")
+		if err != nil || names == nil {
+			t.Fatalf("names: %v", err)
+		}
+		app := newApp(appDeps{
+			Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
+			Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+			TrustedProxies: []string{"127.0.0.0/8"},
+			Mail:           handlers.NewMail(mail.NewStore(f.db.Pool), nil, addresses.Mailbox, imageproxy.New(), time.Now).WithNames(names),
+		})
+		status, body := client{t: t, app: app}.do(fiber.MethodGet, "/v1/people", subDK, "")
+		var people []mail.Person
+		if err := json.Unmarshal([]byte(body), &people); status != 200 || err != nil || len(people) != 3 || strings.Contains(body, `"name"`) {
+			t.Fatalf("%d %s", status, body)
+		}
 	})
 
 	t.Run("state is the view's own", func(t *testing.T) {

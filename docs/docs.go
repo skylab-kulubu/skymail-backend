@@ -359,6 +359,10 @@ const docTemplate = `{
                             "assigned"
                         ],
                         "type": "string"
+                    },
+                    "writable": {
+                        "description": "Writable: the reader may act on it (reply, forward, states): in\ntheir own view, never in DK's reading of someone else's\n(mail.Scope.Writable).",
+                        "type": "boolean"
                     }
                 },
                 "type": "object"
@@ -596,6 +600,11 @@ const docTemplate = `{
                         "example": "kagan.kivanc@yildizskylab.com",
                         "type": "string"
                     },
+                    "name": {
+                        "description": "Name is \"Ad Soyad\" from core; left out when core gives none (a person\nbeing erased or erased, or core not answering).",
+                        "example": "Kağan Kıvanç",
+                        "type": "string"
+                    },
                     "sub": {
                         "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
                         "type": "string"
@@ -637,6 +646,10 @@ const docTemplate = `{
                         },
                         "type": "array",
                         "uniqueItems": false
+                    },
+                    "writable": {
+                        "description": "Writable: the reader may act on it (reply, states); see\nScope.Writable.",
+                        "type": "boolean"
                     }
                 },
                 "type": "object"
@@ -2025,7 +2038,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}": {
             "get": {
-                "description": "The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.",
+                "description": "The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -2827,7 +2840,7 @@ const docTemplate = `{
         },
         "/v1/me/threads/{id}": {
             "get": {
-                "description": "The messages the caller sees in the conversation, oldest first, without their bodies (GET /v1/me/messages/{id}); trashed ones too, marked. A message of the same conversation the caller does not see is not there: 404 when they see none. bcc only on what the caller sent; via (why they see it) only to them. Opening changes no state. Needs an active club address.",
+                "description": "The messages the caller sees in the conversation, oldest first, without their bodies (GET /v1/me/messages/{id}); trashed ones too, marked. A message of the same conversation the caller does not see is not there: 404 when they see none. bcc only on what the caller sent; via (why they see it) only to them. writable is true: the caller acts in their own view. Opening changes no state. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Conversation id",
@@ -2940,7 +2953,7 @@ const docTemplate = `{
         },
         "/v1/people": {
             "get": {
-                "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK). Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.",
+                "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name (\"Ad Soyad\") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.",
                 "responses": {
                     "200": {
                         "content": {
@@ -2989,7 +3002,7 @@ const docTemplate = `{
         },
         "/v1/people/{sub}/messages/{id}": {
             "get": {
-                "description": "GET /v1/me/messages/{id} of a person, for DK, without bcc and via. Does not mark it read. Written to the audit log before it is served (mail.message_opened: who, when, which message). Needs skymail:read.",
+                "description": "GET /v1/me/messages/{id} of a person, for DK, without bcc and via; writable is false (DK only reads). Does not mark it read. Written to the audit log before it is served (mail.message_opened: who, when, which message). Needs skymail:read.",
                 "parameters": [
                     {
                         "description": "The person's Keycloak subject",
@@ -3614,7 +3627,7 @@ const docTemplate = `{
         },
         "/v1/people/{sub}/threads/{id}": {
             "get": {
-                "description": "GET /v1/me/threads/{id} of a person, for DK, without bcc and via. Written to the audit log (mail.thread_opened). Needs skymail:read.",
+                "description": "GET /v1/me/threads/{id} of a person, for DK, without bcc and via; writable is false (DK only reads). Written to the audit log (mail.thread_opened). Needs skymail:read.",
                 "parameters": [
                     {
                         "description": "The person's Keycloak subject",

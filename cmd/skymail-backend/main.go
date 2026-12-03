@@ -18,6 +18,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
+	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -80,7 +81,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid Graph configuration")
 	}
-	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).Msg("starting SkyMail")
+	// People's names from core (CORE_URL; skymail-service's token): DK's
+	// list of people. Without CORE_URL the list comes without names.
+	names, err := core.FromEnv(config.Value, cfg.KeycloakRealmURL, core.WithLogger(log.Logger))
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid core configuration")
+	}
+	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
+		Bool("core_names", names != nil).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -129,13 +137,17 @@ func main() {
 	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
 		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
 
+	mailHandler := handlers.NewMail(mail.NewStore(db), graphClient, addresses.Mailbox, imageproxy.New(), time.Now)
+	if names != nil {
+		mailHandler.WithNames(names)
+	}
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:      readiness,
 		TrustedProxies: trustedProxies,
 		Addresses:      handlers.NewAddresses(addressStore, time.Now),
 		ReaderMetrics:  readerMetrics,
-		Mail:           handlers.NewMail(mail.NewStore(db), graphClient, addresses.Mailbox, imageproxy.New(), time.Now),
+		Mail:           mailHandler,
 		Send:           handlers.NewSend(sendService),
 		SendMetrics:    sendMetrics,
 	})
