@@ -361,6 +361,26 @@ type DraftChange struct {
 	SingleValueExtendedProperties []ExtendedProperty `json:"singleValueExtendedProperties"`
 }
 
+// draftSelect is what a saved draft is sent with, and whether it is still
+// a draft.
+const draftSelect = "isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,importance"
+
+// DraftState is the item id as info@ has it now: whether it is a draft,
+// its from, recipients, subject and importance (ticket 17: a saved draft
+// is sent as Graph has it, and deleted only while it is a draft). ErrGone
+// when it is not there.
+func (c *Client) DraftState(ctx context.Context, mailbox, id string) (Message, error) {
+	raw, err := c.get(ctx, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"?$select="+draftSelect, maxMeta, "")
+	if err != nil {
+		return Message{}, err
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Message{}, errors.New("graph: a message that is not JSON")
+	}
+	return m, nil
+}
+
 // SetSendID writes the send UUID on the draft id (a draft saved earlier,
 // sent now), nothing else.
 func (c *Client) SetSendID(ctx context.Context, mailbox, id, sendID string) error {

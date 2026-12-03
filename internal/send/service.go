@@ -221,7 +221,12 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	case saved != "":
 		draftID = saved
 		s.recordDraft(ctx, rec, draftID)
-		err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
+		// The draft is the send's before Graph is asked: while it is being
+		// sent, and after unless it failed, it is not a draft (never
+		// changed, never deleted).
+		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID) }); err == nil {
+			err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
+		}
 	case r == nil:
 		draftID, err = s.graph.CreateDraft(gctx, s.mailbox, graph.Message{
 			From:          &from,

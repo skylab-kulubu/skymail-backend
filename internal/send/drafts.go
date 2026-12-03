@@ -1,10 +1,13 @@
 package send
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -12,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailhtml"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 )
 
@@ -79,6 +83,15 @@ type Draft struct {
 	owner   string
 	sent    bool
 	sendID  *uuid.UUID
+	// bodyHash is the SHA-256 of the body last written to info@.
+	bodyHash []byte
+}
+
+// bodyHash is a draft body's SHA-256: a save whose body is the same does
+// not write it again.
+func bodyHash(content string) []byte {
+	sum := sha256.Sum256([]byte(content))
+	return sum[:]
 }
 
 // GraphID is the draft's id in info@.
@@ -121,7 +134,8 @@ type DraftRequest struct {
 	Bcc     *[]Recipient `json:"bcc,omitempty"`
 	Subject *string      `json:"subject,omitempty"`
 	// Body: HTML made safe on the server (the allow-list of a sent body)
-	// or text; at most 1 MB. Left out, the body is not saved again.
+	// or text; at most 1 MB and a reply's quote (MaxDraftBody). Left out, or
+	// the same as the one last written, the body is not saved again.
 	Body       *Body   `json:"body,omitempty"`
 	Importance *string `json:"importance,omitempty" enums:"low,normal,high"`
 	// Revision (a save only): the revision the window changes; another one
@@ -191,7 +205,7 @@ func (p Prepared) Saved(d Draft) Prepared {
 
 const draftColumns = `d.id, d.graph_id, coalesce(d.owner_sub, ''), d.from_address, d.kind, d.original_id, d.subject,
 	d.to_recipients, d.cc_recipients, d.bcc_recipients, d.importance, d.attachments, d.size_bytes, d.revision,
-	d.send_id, d.created_at, d.updated_at, (d.send_id IS NOT NULL AND coalesce(s.state, 'failed') <> 'failed')`
+	d.send_id, d.created_at, d.updated_at, (d.send_id IS NOT NULL AND coalesce(s.state, 'failed') <> 'failed'), d.body_hash`
 
 const draftFrom = `FROM drafts d LEFT JOIN sends s ON s.id = d.send_id`
 
@@ -199,7 +213,7 @@ func scanDraft(row pgx.Row) (Draft, error) {
 	var d Draft
 	var to, cc, bcc []byte
 	err := row.Scan(&d.ID, &d.graphID, &d.owner, &d.From, &d.Kind, &d.OriginalID, &d.Subject, &to, &cc, &bcc,
-		&d.Importance, &d.AttachmentCount, &d.SizeBytes, &d.Revision, &d.LastSendID, &d.CreatedAt, &d.UpdatedAt, &d.sent)
+		&d.Importance, &d.AttachmentCount, &d.SizeBytes, &d.Revision, &d.LastSendID, &d.CreatedAt, &d.UpdatedAt, &d.sent, &d.bodyHash)
 	if err != nil {
 		return d, err
 	}
@@ -279,15 +293,15 @@ func recipientsJSON(list []graph.Recipient) []byte {
 }
 
 // insertDraft records owner's new draft graphID, p's, kind answering
-// originalID.
-func (s *Store) insertDraft(ctx context.Context, owner, graphID, kind string, originalID *int64, p Prepared, attachments int, size int64, now time.Time) (Draft, error) {
+// originalID, its body's hash body.
+func (s *Store) insertDraft(ctx context.Context, owner, graphID, kind string, originalID *int64, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
 	var id int64
 	if err := s.db.QueryRow(ctx, `
 		INSERT INTO drafts (graph_id, owner_sub, from_address, kind, original_id, subject, to_recipients, cc_recipients,
-			bcc_recipients, importance, attachments, size_bytes, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13) RETURNING id`,
+			bcc_recipients, importance, attachments, size_bytes, body_hash, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14) RETURNING id`,
 		graphID, owner, p.From, kind, originalID, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc),
-		recipientsJSON(p.Bcc), p.Importance, attachments, size, now).Scan(&id); err != nil {
+		recipientsJSON(p.Bcc), p.Importance, attachments, size, body, now).Scan(&id); err != nil {
 		return Draft{}, err
 	}
 	return s.Draft(ctx, owner, id, false)
@@ -301,15 +315,15 @@ func (s *Store) countDrafts(ctx context.Context, owner string) (int, error) {
 	return n, err
 }
 
-// saveDraft records d saved as p (size its size now), one revision on;
-// ErrDraftChanged when it was saved meanwhile.
-func (s *Store) saveDraft(ctx context.Context, d Draft, p Prepared, attachments int, size int64, now time.Time) (Draft, error) {
+// saveDraft records d saved as p (size its size now, body its body's hash),
+// one revision on; ErrDraftChanged when it was saved meanwhile.
+func (s *Store) saveDraft(ctx context.Context, d Draft, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE drafts SET subject = $3, to_recipients = $4, cc_recipients = $5, bcc_recipients = $6, importance = $7,
-			attachments = $8, size_bytes = $9, revision = revision + 1, updated_at = $10
+			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11
 		WHERE id = $1 AND revision = $2`,
 		d.ID, d.Revision, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc), recipientsJSON(p.Bcc), p.Importance,
-		attachments, size, now)
+		attachments, size, body, now)
 	if err != nil {
 		return d, err
 	}
@@ -319,9 +333,11 @@ func (s *Store) saveDraft(ctx context.Context, d Draft, p Prepared, attachments 
 	return s.Draft(ctx, d.owner, d.ID, false)
 }
 
-// SetDraftSend records the draft's latest send.
-func (s *Store) SetDraftSend(ctx context.Context, id int64, send uuid.UUID) error {
-	_, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2 WHERE id = $1`, id, send)
+// markDraftSending records the saved draft graphID's send, before Graph is
+// asked to send it: from then on (unless the send failed) it is not a
+// draft.
+func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.UUID) error {
+	_, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2 WHERE graph_id = $1`, graphID, send)
 	return err
 }
 
@@ -348,6 +364,12 @@ func (s *Service) draftFailed(err error) error {
 	var app *apperrors.AppError
 	if errors.As(err, &app) {
 		return err
+	}
+	switch {
+	case errors.Is(err, errCarriedBlocked):
+		return ErrAttachmentBlocked
+	case errors.Is(err, errCarriedTooLarge):
+		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 	}
 	s.logger.Warn().Str("event", "draft_failed").Str("error", reader.FailureClass(err)).Msg("Graph did not save a draft")
 	var refused *graph.Error
@@ -377,7 +399,7 @@ func (s *Service) NewDraft(ctx context.Context, owner, name string, p Prepared, 
 	if n >= MaxDrafts {
 		return DraftDetail{}, ErrTooManyDrafts.WithParams(map[string]any{"limit": MaxDrafts})
 	}
-	if err := s.store.ReserveUpload(ctx, owner, p.Size, s.limits, s.now()); err != nil {
+	if err := s.store.ReserveUpload(ctx, owner, p.Outgoing, s.limits, s.now()); err != nil {
 		return DraftDetail{}, err
 	}
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
@@ -402,7 +424,7 @@ func (s *Service) NewDraft(ctx context.Context, owner, name string, p Prepared, 
 	if err == nil {
 		var d Draft
 		size = int64(len(body.Content)+len(p.Subject)) + attachmentsSize(list)
-		if d, err = s.store.insertDraft(ctx, owner, id, kind, originalID, p, len(list), size, s.now()); err == nil {
+		if d, err = s.store.insertDraft(ctx, owner, id, kind, originalID, p, len(list), size, bodyHash(body.Content), s.now()); err == nil {
 			return DraftDetail{Draft: d, Body: &Body{ContentType: ContentHTML, Content: body.Content}, Attachments: list}, nil
 		}
 	}
@@ -444,7 +466,9 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 	}
 	var size int64
 	for _, a := range r.Carried {
-		f, err := s.carried(ctx, r.Original, a, MaxMessageSize-size-p.Size)
+		// p.Size counts the carried ones already (Carry): the room is past
+		// the text, the quote and the ones carried so far.
+		f, err := s.carried(ctx, r.Original, a, MaxMessageSize-(p.Size-p.AttachmentSum)-size)
 		if err != nil {
 			return id, graph.ItemBody{}, 0, err
 		}
@@ -452,6 +476,11 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 		if err := s.attach(ctx, id, f); err != nil {
 			return id, graph.ItemBody{}, 0, err
 		}
+	}
+	// Only the carried ones: one Graph put on it that is still there is
+	// never kept.
+	if err := s.onlyOwn(ctx, id, len(r.Carried)); err != nil {
+		return id, graph.ItemBody{}, 0, err
 	}
 	body := p.Body
 	if r.Quote {
@@ -466,11 +495,21 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 
 // SaveDraft saves d as p (ticket 17: every few seconds as the person
 // writes): its recipients, subject and importance, and its body when body.
-// What it uploads counts against the bytes of 5 minutes; d's revision is
-// the one changed (ErrDraftChanged when it was saved meanwhile).
+// A body the same as the one last written (its hash) is not written again
+// nor counted; a save that changes nothing is not written at all. What it
+// uploads counts against the bytes of 5 minutes; d's revision is the one
+// changed (ErrDraftChanged when it was saved meanwhile).
 func (s *Service) SaveDraft(ctx context.Context, d Draft, p Prepared, body bool) (Draft, error) {
 	if s.graph == nil {
 		return d, apperrors.ErrServiceUnavailable
+	}
+	hash := d.bodyHash
+	if body && bytes.Equal(bodyHash(p.Body.Content), d.bodyHash) {
+		body = false
+	}
+	if !body && p.Subject == d.Subject && p.Importance == d.Importance && bytes.Equal(recipientsJSON(p.To), recipientsOf(d.To)) &&
+		bytes.Equal(recipientsJSON(p.Cc), recipientsOf(d.Cc)) && bytes.Equal(recipientsJSON(p.Bcc), recipientsOf(d.Bcc)) {
+		return d, nil
 	}
 	size := d.SizeBytes
 	change := graph.DraftChange{ToRecipients: p.To, CcRecipients: p.Cc, BccRecipients: p.Bcc, Subject: p.Subject, Importance: p.Importance}
@@ -487,14 +526,22 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, p Prepared, body bool)
 			return d, err
 		}
 		change.Body = &p.Body
+		hash = bodyHash(p.Body.Content)
 	}
 	if err := s.graph.UpdateDraft(ctx, s.mailbox, d.graphID, change); err != nil {
 		return d, s.draftFailed(err)
 	}
-	return s.store.saveDraft(ctx, d, p, d.AttachmentCount, size, s.now())
+	return s.store.saveDraft(ctx, d, p, d.AttachmentCount, size, hash, s.now())
 }
 
-// DraftBody is d opened: its body and attachments from info@.
+// recipientsOf is a draft's list as recipientsJSON writes it.
+func recipientsOf(list []Recipient) []byte {
+	return recipientsJSON(graphRecipients(list))
+}
+
+// DraftBody is d opened: its body (through the allow-list of an outgoing
+// body: info@'s Drafts may be changed from Outlook too) and attachments
+// from info@.
 func (s *Service) DraftBody(ctx context.Context, d Draft) (DraftDetail, error) {
 	if s.graph == nil {
 		return DraftDetail{}, apperrors.ErrServiceUnavailable
@@ -507,11 +554,45 @@ func (s *Service) DraftBody(ctx context.Context, d Draft) (DraftDetail, error) {
 	if err != nil {
 		return DraftDetail{}, s.draftFailed(err)
 	}
-	contentType := ContentText
-	if b.ContentType == "html" {
-		contentType = ContentHTML
+	contentType, content := ContentText, b.Content
+	if strings.EqualFold(b.ContentType, ContentHTML) {
+		contentType, content = ContentHTML, mailhtml.Sanitize(b.Content, mailhtml.Options{Outgoing: true}).HTML
 	}
-	return DraftDetail{Draft: d, Body: &Body{ContentType: contentType, Content: b.Content}, Attachments: list}, nil
+	return DraftDetail{Draft: d, Body: &Body{ContentType: contentType, Content: content}, Attachments: list}, nil
+}
+
+// SavedMessage is what the saved draft d is sent with, as info@ has it
+// now (not the list's copy): its from, recipients, subject and importance,
+// to be checked again as a new message's. ErrDraftNotFound when it is not
+// a draft there any more.
+func (s *Service) SavedMessage(ctx context.Context, d Draft) (Message, error) {
+	if s.graph == nil {
+		return Message{}, apperrors.ErrServiceUnavailable
+	}
+	m, err := s.graph.DraftState(ctx, s.mailbox, d.graphID)
+	if err != nil {
+		return Message{}, s.draftFailed(err)
+	}
+	if m.IsDraft == nil || !*m.IsDraft {
+		s.logger.Warn().Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a saved draft is no longer a draft in info@; not sent")
+		return Message{}, ErrDraftNotFound
+	}
+	out := Message{To: recipientsFrom(m.ToRecipients), Cc: recipientsFrom(m.CcRecipients), Bcc: recipientsFrom(m.BccRecipients), Importance: m.Importance}
+	if m.From != nil {
+		out.From = m.From.EmailAddress.Address
+	}
+	if m.Subject != nil {
+		out.Subject = *m.Subject
+	}
+	return out, nil
+}
+
+func recipientsFrom(list []graph.Recipient) []Recipient {
+	out := make([]Recipient, 0, len(list))
+	for _, r := range list {
+		out = append(out, Recipient{Name: r.EmailAddress.Name, Address: r.EmailAddress.Address})
+	}
+	return out
 }
 
 func (s *Service) draftAttachments(ctx context.Context, graphID string) ([]DraftAttachment, error) {
@@ -542,6 +623,7 @@ func (s *Service) AddDraftAttachments(ctx context.Context, d Draft, files []File
 	if d.AttachmentCount+len(files) > MaxAttachments {
 		return DraftDetail{}, ErrTooManyAttachments.WithParams(map[string]any{"limit": MaxAttachments})
 	}
+	// added: what goes to Graph (Outgoing: under 3 MB in base64).
 	size, added := d.SizeBytes, int64(0)
 	clean := make([]File, 0, len(files))
 	for i, f := range files {
@@ -553,7 +635,7 @@ func (s *Service) AddDraftAttachments(ctx context.Context, d Draft, files []File
 			return DraftDetail{}, ErrAttachmentBlocked.WithParams(map[string]any{"index": i})
 		}
 		size += int64(len(f.Data))
-		added += int64(len(f.Data))
+		added += outgoing(len(f.Data))
 		if size > MaxMessageSize {
 			return DraftDetail{}, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 		}
@@ -608,7 +690,7 @@ func (s *Service) attachmentsChanged(ctx context.Context, d Draft, before []Draf
 	}
 	size := max(d.SizeBytes-attachmentsSize(before), 0) + attachmentsSize(list)
 	p := Prepared{From: d.From, Subject: d.Subject, Importance: d.Importance, To: graphRecipients(d.To), Cc: graphRecipients(d.Cc), Bcc: graphRecipients(d.Bcc)}
-	saved, err := s.store.saveDraft(ctx, d, p, len(list), size, s.now())
+	saved, err := s.store.saveDraft(ctx, d, p, len(list), size, d.bodyHash, s.now())
 	if err != nil {
 		return DraftDetail{}, err
 	}
@@ -624,12 +706,29 @@ func graphRecipients(list []Recipient) []graph.Recipient {
 }
 
 // DiscardDraft deletes d from info@ and forgets it. A draft whose send may
-// have gone out is not one (the caller never has it: Draft).
+// have gone out is not one (the caller never has it: Draft). It is deleted
+// only while info@ says it is a draft and its record has no send that may
+// have gone; one that is not a draft there (sent meanwhile) is only
+// forgotten, never deleted.
 func (s *Service) DiscardDraft(ctx context.Context, d Draft) error {
 	if s.graph == nil {
 		return apperrors.ErrServiceUnavailable
 	}
 	if d.sent {
+		return ErrDraftNotFound
+	}
+	m, err := s.graph.DraftState(ctx, s.mailbox, d.graphID)
+	switch {
+	case errors.Is(err, graph.ErrGone):
+		return s.store.deleteDraft(ctx, d.ID)
+	case err != nil:
+		return s.draftFailed(err)
+	case m.IsDraft == nil || !*m.IsDraft:
+		s.logger.Warn().Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a draft is no longer a draft in info@; forgotten, not deleted")
+		return s.store.deleteDraft(ctx, d.ID)
+	}
+	// A send of it may have begun meanwhile (another task).
+	if now, err := s.store.Draft(ctx, d.owner, d.ID, true); err != nil || now.sent {
 		return ErrDraftNotFound
 	}
 	if err := s.graph.DeleteMessage(ctx, s.mailbox, d.graphID); err != nil {

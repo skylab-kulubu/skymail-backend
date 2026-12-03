@@ -13,9 +13,14 @@
 -- revision counts its changes: a save may name the revision it changes
 -- (another window saved meanwhile: refused), and a send's request hash
 -- names it (a draft changed after a failed send is another request).
--- send_id: its latest send. A draft whose send may have gone out (any state
--- but failed) is no longer a draft: not listed, not changed, never deleted
--- from info@ (where it is the sent copy).
+-- send_id: its latest send, written before Graph is asked to send it. A
+-- draft whose send may have gone out (any state but failed: sending too) is
+-- no longer a draft: not listed, not changed, never deleted from info@
+-- (where it is the sent copy). The send's record is not deleted while a
+-- draft names it (RESTRICT): deleting it would make a sent message a draft
+-- again, one that could be deleted.
+-- body_hash: the SHA-256 of the body last written to info@ (a save with the
+-- same body does not write or count it again).
 CREATE TABLE drafts (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     graph_id text NOT NULL UNIQUE,
@@ -32,7 +37,8 @@ CREATE TABLE drafts (
     attachments integer NOT NULL DEFAULT 0 CONSTRAINT drafts_attachments CHECK (attachments >= 0),
     size_bytes bigint NOT NULL DEFAULT 0 CONSTRAINT drafts_size CHECK (size_bytes >= 0),
     revision integer NOT NULL DEFAULT 1 CONSTRAINT drafts_revision CHECK (revision >= 1),
-    send_id uuid REFERENCES sends (id) ON DELETE SET NULL,
+    send_id uuid REFERENCES sends (id) ON DELETE RESTRICT,
+    body_hash bytea,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL,
     CONSTRAINT drafts_owner CHECK ((team AND owner_sub IS NULL) OR (NOT team AND owner_sub IS NOT NULL))

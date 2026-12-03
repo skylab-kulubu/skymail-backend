@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/google/uuid"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
@@ -21,8 +20,9 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 )
 
-// MaxDraftRequest bounds a draft's JSON (POST and PATCH /v1/me/drafts): a
-// 1 MB body escaped.
+// MaxDraftRequest bounds a draft's JSON (POST and PATCH /v1/me/drafts): its
+// body (send.MaxDraftBody: the text and a reply's quote, about 3 MB)
+// escaped.
 const MaxDraftRequest = maxMessagePart
 
 // draftWait is how long a change of a person's drafts waits for the one
@@ -89,7 +89,7 @@ func readDraftRequest(c fiber.Ctx) (send.DraftRequest, error) {
 // CreateDraft godoc
 //
 //	@Summary		New draft
-//	@Description	Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one, 1 MB). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, the original quoted below the body (made safe; quote false: none), a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).
+//	@Description	Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB and a reply's quote, about 3 MB). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, the original quoted below the body (made safe; quote false: none), a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).
 //	@Tags			Drafts
 //	@Accept			json
 //	@Produce		json
@@ -226,7 +226,7 @@ func (h *Send) Drafts(c fiber.Ctx) error {
 // Draft godoc
 //
 //	@Summary		One of my drafts
-//	@Description	A draft of the caller's, opened: what it says, its body as saved and its attachments, from info@. Anyone else's, or one that was sent, is 404 mail.draft_not_found.
+//	@Description	A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. Anyone else's, or one that was sent, is 404 mail.draft_not_found.
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth
@@ -261,7 +261,7 @@ func (h *Send) Draft(c fiber.Ctx) error {
 // SaveDraft godoc
 //
 //	@Summary		Save a draft
-//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says; body left out is not saved again. revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
+//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says; body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
 //	@Tags			Drafts
 //	@Accept			json
 //	@Produce		json
@@ -463,7 +463,7 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 // SendDraft godoc
 //
 //	@Summary		Send a draft
-//	@Description	Sends the caller's draft as it was last saved, as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the send UUID written on it, the address checked again just before the send, the reader's from check after it. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
+//	@Description	Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth
@@ -527,18 +527,19 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 		noStore(c)
 		return c.Status(fiber.StatusAccepted).JSON(rec)
 	}
-	p, err := send.Prepare(send.Message{From: d.From, To: d.To, Cc: d.Cc, Bcc: d.Bcc, Subject: d.Subject, Importance: d.Importance},
-		nil, own, h.service.Limits())
+	// What goes is what info@ has (not the list's copy), checked again as
+	// a new message is.
+	m, err := h.service.SavedMessage(c.Context(), d)
+	if err != nil {
+		return err
+	}
+	p, err := send.Prepare(m, nil, own, h.service.Limits())
 	if err != nil {
 		return err
 	}
 	caller, _ := middlewares.CallerOf(c)
+	// The draft is marked the send's before Graph is asked (SendDraft).
 	rec, replayed, err := h.service.SendDraft(c.Context(), sub, caller.FullName, key, d, p.Saved(d))
-	if rec.ID != uuid.Nil {
-		if serr := h.service.Store().SetDraftSend(c.Context(), d.ID, rec.ID); serr != nil && err == nil {
-			err = serr
-		}
-	}
 	if err != nil {
 		return err
 	}
@@ -552,7 +553,7 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 // DeleteDraft godoc
 //
 //	@Summary		Delete a draft
-//	@Description	Deletes the caller's draft from info@ for good and forgets it (204). Anyone else's, or one whose send may have gone out (it is the sent copy in info@ then, never deleted), is 404 mail.draft_not_found.
+//	@Description	Deletes the caller's draft from info@ for good and forgets it (204); only while info@ says it is a draft (one that is not any more is only forgotten, never deleted). Anyone else's, or one whose send may have gone out (it is the sent copy in info@ then, never deleted), is 404 mail.draft_not_found.
 //	@Tags			Drafts
 //	@Security		BearerAuth
 //	@Param			id	path	int	true	"The draft's id"

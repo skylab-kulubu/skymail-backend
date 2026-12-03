@@ -55,6 +55,9 @@ const (
 	MaxMessageSize = 25 << 20
 	// MaxBody bounds the body, HTML or text.
 	MaxBody = 1 << 20
+	// MaxDraftBody bounds a saved draft's body: the text and a reply's
+	// quote (maxQuote and its header lines).
+	MaxDraftBody = MaxBody + maxQuote + 64<<10
 	// MaxSubject bounds the subject, in characters.
 	MaxSubject = 1000
 	// MaxName bounds a recipient's display name, in characters.
@@ -248,8 +251,13 @@ func prepare(m Message, files []File, own string, limits Limits, draft bool) (Pr
 	}
 
 	content := strings.ReplaceAll(m.Body.Content, "\x00", "")
-	if len(content) > MaxBody {
-		return p, ErrBodyTooLarge.WithParams(map[string]any{"limit_bytes": MaxBody})
+	limit := MaxBody
+	if draft {
+		// A saved reply's body has the original quoted in it.
+		limit = MaxDraftBody
+	}
+	if len(content) > limit {
+		return p, ErrBodyTooLarge.WithParams(map[string]any{"limit_bytes": limit})
 	}
 	switch m.Body.ContentType {
 	case "", ContentHTML:

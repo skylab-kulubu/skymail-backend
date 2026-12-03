@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"mime/multipart"
+	"net/http"
 	"net/textproto"
 	"strconv"
 	"strings"
@@ -338,3 +339,165 @@ func attachmentsForm(buf *bytes.Buffer, files ...upload) string {
 	_ = w.Close()
 	return w.FormDataContentType()
 }
+
+// The review's fixes (ticket 17): the draft is the send's before Graph is
+// asked; deleted only while info@ says it is a draft; sent as info@ has
+// it; opened made safe; a body the same as the last one not written again;
+// a long quote saved; a forward's carried attachments counted once and
+// refused as a new message's are.
+func TestDraftsAsInfoHasThem(t *testing.T) {
+	f := newSendFixture(t)
+	ctx := context.Background()
+	run := func(name string, fn func(t *testing.T)) {
+		t.Run(name, func(t *testing.T) {
+			f.t = t
+			fn(t)
+		})
+	}
+	draftPath := func(id int64, rest ...string) string {
+		return "/v1/me/drafts/" + strconv.FormatInt(id, 10) + strings.Join(rest, "")
+	}
+	newDraft := func(subject string) send.DraftDetail {
+		a := f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"to": []map[string]string{{"address": sponsor}}, "subject": subject,
+			"body": map[string]string{"content": "<p>" + subject + "</p>"}})
+		f.want(a, 201, "")
+		return a.draft(f.t)
+	}
+	graphID := func(id int64) string {
+		var g string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT graph_id FROM drafts WHERE id = $1`, id).Scan(&g); err != nil {
+			f.t.Fatal(err)
+		}
+		return g
+	}
+
+	run("the draft is the send's before Graph is asked to send it", func(t *testing.T) {
+		f.later()
+		d := newDraft("Önce işaret")
+		marked := -1
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/send") {
+				marked = f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND send_id IS NOT NULL`, d.ID)
+			}
+			return nil
+		}))
+		a := f.request("POST", draftPath(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		restore()
+		f.want(a, 202, "")
+		if marked != 1 {
+			t.Fatalf("send_id when Graph was asked to send: %d", marked)
+		}
+		// The send's record is not deleted while the draft names it.
+		if _, err := f.db.Pool.Exec(ctx, `DELETE FROM sends WHERE id = $1`, a.send(t).ID); err == nil {
+			t.Fatal("a draft's send deleted")
+		}
+	})
+
+	run("a draft that is not one in info@ any more: forgotten, never deleted, never sent", func(t *testing.T) {
+		f.later()
+		d := newDraft("Artık taslak değil")
+		g := graphID(d.ID)
+		f.fake.Change(g, func(m *graph.Message) { m.IsDraft = ptrTo(false) })
+		f.want(f.request("POST", draftPath(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 404, "mail.draft_not_found")
+		if f.requests("POST", "/"+g+"/send") != 0 {
+			t.Fatal("sent")
+		}
+		f.want(f.request("DELETE", draftPath(d.ID), subYK, nil, nil), 204, "")
+		if _, ok := f.fake.Message(g); !ok || f.count(`SELECT count(*) FROM drafts WHERE id = $1`, d.ID) != 0 {
+			t.Fatal("deleted from info@, or still recorded")
+		}
+	})
+
+	run("a draft is sent as info@ has it, checked again", func(t *testing.T) {
+		f.later()
+		d := newDraft("Outlook'ta değişen")
+		f.fake.Change(graphID(d.ID), func(m *graph.Message) {
+			m.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Address: ayse}}
+		})
+		f.want(f.request("POST", draftPath(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 403, "mail.from_not_allowed")
+		f.fake.Change(graphID(d.ID), func(m *graph.Message) {
+			m.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Address: kagan}}
+			m.BccRecipients = []graph.Recipient{{EmailAddress: graph.EmailAddress{Address: "kotu adres"}}}
+		})
+		f.want(f.request("POST", draftPath(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 400, "mail.bad_recipient")
+		if len(f.sentCopies("Outlook'ta değişen")) != 0 {
+			t.Fatal("sent")
+		}
+	})
+
+	run("opened: its body made safe", func(t *testing.T) {
+		d := newDraft("Güvenli açılış")
+		f.fake.Change(graphID(d.ID), func(m *graph.Message) {
+			m.Body = &graph.ItemBody{ContentType: "html", Content: `<p onclick="x()">metin<script>alert(1)</script></p>`}
+		})
+		a := f.request("GET", draftPath(d.ID), subYK, nil, nil)
+		f.want(a, 200, "")
+		if b := a.draft(t).Body; b == nil || strings.Contains(b.Content, "script") || strings.Contains(b.Content, "onclick") || !strings.Contains(b.Content, "metin") {
+			t.Fatalf("%s", a.body)
+		}
+	})
+
+	run("a save with the same body: not written, not counted; one that changes nothing does not go to Graph", func(t *testing.T) {
+		f.later()
+		d := newDraft("Aynı gövde")
+		body := map[string]string{"content": "<p>Aynı gövde</p>"}
+		patches, uploads := f.requests("PATCH", "/"+graphID(d.ID)), f.count(`SELECT count(*) FROM send_attempts WHERE NOT message`)
+		a := f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": body})
+		f.want(a, 200, "")
+		var got send.Draft
+		_ = json.Unmarshal([]byte(a.body), &got)
+		if got.Revision != d.Revision || f.requests("PATCH", "/"+graphID(d.ID)) != patches || f.count(`SELECT count(*) FROM send_attempts WHERE NOT message`) != uploads {
+			t.Fatalf("%s", a.body)
+		}
+		a = f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": body, "subject": "Aynı gövde, yeni konu"})
+		f.want(a, 200, "")
+		var patch map[string]json.RawMessage
+		_ = json.Unmarshal(f.lastBody("PATCH", "/"+graphID(d.ID)), &patch)
+		if _, ok := patch["body"]; ok || f.count(`SELECT count(*) FROM send_attempts WHERE NOT message`) != uploads {
+			t.Fatalf("the body written again: %v", patch)
+		}
+		f.want(f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": map[string]string{"content": "<p>yeni</p>"}}), 200, "")
+		if f.count(`SELECT count(*) FROM send_attempts WHERE NOT message`) != uploads+1 {
+			t.Fatal("a new body not counted")
+		}
+	})
+
+	run("a reply's draft with a long quote is saved again", func(t *testing.T) {
+		f.later()
+		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}},
+			Subject: "Uzun", HTML: "<p>" + strings.Repeat("uzun metin ", 150_000) + "</p>"})
+		f.clock = f.clock.Add(2 * time.Minute)
+		f.poll()
+		a := f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": f.messageID(subYK, "Uzun"), "mode": "reply"},
+			"body": map[string]string{"content": "<p>Kısa yanıt</p>"}})
+		f.want(a, 201, "")
+		d := a.draft(t)
+		if len(d.Body.Content) <= send.MaxBody || !strings.Contains(d.Body.Content, "uzun metin") {
+			t.Fatalf("the quote: %d bytes", len(d.Body.Content))
+		}
+		f.clock = f.clock.Add(5 * time.Minute)
+		edited := strings.Replace(d.Body.Content, "Kısa yanıt", "Biraz daha uzun yanıt", 1)
+		f.want(f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": map[string]string{"content": edited}}), 200, "")
+	})
+
+	run("a forward's draft: a large carried attachment counted once; one refused by its content is 400", func(t *testing.T) {
+		f.later()
+		big := append([]byte("%PDF "), bytes.Repeat([]byte("b"), 13<<20)...)
+		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}},
+			Subject: "Büyük ek", HTML: "<p>b</p>", Attachments: []graph.Attachment{{Name: "buyuk.pdf", ContentType: "application/pdf", ContentBytes: big}}})
+		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}},
+			Subject: "Program ekli", HTML: "<p>p</p>", Attachments: []graph.Attachment{{Name: "fatura.pdf", ContentType: "application/pdf", ContentBytes: []byte("MZ\x90\x00program")}}})
+		f.clock = f.clock.Add(2 * time.Minute)
+		f.poll()
+		a := f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": f.messageID(subYK, "Büyük ek"), "mode": "forward"}})
+		f.want(a, 201, "")
+		if d := a.draft(t); len(d.Attachments) != 1 || d.Attachments[0].Size != int64(len(big)) {
+			t.Fatalf("%s", a.body)
+		}
+		f.clock = f.clock.Add(5 * time.Minute)
+		a = f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": f.messageID(subYK, "Program ekli"), "mode": "forward"}})
+		f.want(a, 400, "mail.attachment_blocked")
+	})
+}
+
+func ptrTo[T any](v T) *T { return &v }
