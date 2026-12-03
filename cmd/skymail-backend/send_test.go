@@ -510,10 +510,20 @@ func TestSending(t *testing.T) {
 			}()
 		}
 		wg.Wait()
+		// Each request counts against the minute (3 here): the same key
+		// again is no way around it.
+		limited := 0
 		for _, s := range statuses {
-			if s != 202 && s != 409 {
+			switch s {
+			case 202, 409:
+			case 429:
+				limited++
+			default:
 				t.Fatalf("statuses %v", statuses)
 			}
+		}
+		if limited != 3 {
+			t.Fatalf("statuses %v", statuses)
 		}
 		if n := len(f.sentCopies("Aynı anda")); n != 1 {
 			t.Fatalf("sent %d times", n)
@@ -591,7 +601,8 @@ func TestSending(t *testing.T) {
 		}
 		var m strings.Builder
 		_, _ = f.metrics.WriteTo(&m)
-		if !strings.Contains(m.String(), `skymail_send_total{result="rate_limited"} 4`) {
+		// 3 of the same key at once (above) and 4 here.
+		if !strings.Contains(m.String(), `skymail_send_total{result="rate_limited"} 7`) {
 			t.Fatalf("metrics:\n%s", m.String())
 		}
 	})
@@ -615,12 +626,20 @@ func TestSending(t *testing.T) {
 		if _, ok := f.fake.Message(*draft); ok {
 			t.Fatal("the draft was left in info@")
 		}
-		// The same request again: nothing went out, so it is tried again,
-		// under the same record.
-		sendsBefore := f.requests("POST", "/send")
-		f.want(f.post(subMember, key, msg(yeniUye, "Yeni adres", sponsor)), 409, "mail.send_as_denied")
-		if f.requests("POST", "/send") != sendsBefore+1 || f.count(`SELECT count(*) FROM sends WHERE sender_sub = $1`, subMember) != 1 {
-			t.Fatal("the failed send was not tried again under its record")
+		// Graph refused the address: the same request is only answered
+		// again, never sent to Graph; and each counts against the minute.
+		sendsBefore, draftsBefore := f.requests("POST", "/send"), f.requests("POST", "/messages")
+		for range 2 {
+			a := f.post(subMember, key, msg(yeniUye, "Yeni adres", sponsor))
+			f.want(a, 409, "mail.send_as_denied")
+			if a.header.Get("Retry-After") != "" || !strings.Contains(a.body, `"retryable":false`) {
+				t.Fatalf("a refusal that does not pass: %v %s", a.header, a.body)
+			}
+		}
+		a = f.post(subMember, key, msg(yeniUye, "Yeni adres", sponsor))
+		f.want(a, 429, "mail.rate_limited")
+		if f.requests("POST", "/send") != sendsBefore || f.requests("POST", "/messages") != draftsBefore {
+			t.Fatal("a refused send went to Graph again")
 		}
 		if !strings.Contains(f.logs.String(), `"event":"send_as_denied"`) {
 			t.Fatalf("log: %s", f.logs.String())
@@ -691,35 +710,82 @@ func TestSending(t *testing.T) {
 		f.noContent("Belirsiz", "Yükleme olmadı", "buyuk.pdf", sponsor)
 	})
 
-	run("a failed send is tried again with the same key; a sent one never", func(t *testing.T) {
+	run("a passing failure is tried again by the same request, 30 s apart, 3 times at most; a refusal never", func(t *testing.T) {
 		f.later()
+		t0 := f.clock
+		at := func(seconds int) { f.clock = t0.Add(time.Duration(seconds) * time.Second) }
 		key := f.key()
 		// Graph throttles the draft four times: nothing went out.
 		f.fake.FailNextOn("/messages", 4, 429, "ApplicationThrottled", "1")
 		a := f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
 		f.want(a, 503, "mail.graph_busy")
+		if a.header.Get("Retry-After") != "30" || !strings.Contains(a.body, `"retryable":true`) {
+			t.Fatalf("%v %s", a.header, a.body)
+		}
 		var first string
 		if err := f.db.Pool.QueryRow(ctx, `SELECT id::text FROM sends WHERE idempotency_key = $1 AND state = 'failed'`, key).Scan(&first); err != nil {
 			t.Fatal(err)
 		}
+		// At once: answered again, Graph not asked.
+		drafts := f.requests("POST", "/messages")
+		a = f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
+		f.want(a, 503, "mail.graph_busy")
+		if a.header.Get("Retry-After") != "30" || f.requests("POST", "/messages") != drafts {
+			t.Fatalf("too soon: %v, %d drafts", a.header, f.requests("POST", "/messages")-drafts)
+		}
+		// 30 s on: tried again under the same record.
+		at(31)
 		a = f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
 		f.want(a, 202, "")
-		if s := a.send(t); s.ID.String() != first || s.State != send.StateSent || s.Error != "" || a.header.Get("Idempotent-Replayed") != "" {
+		if s := a.send(t); s.ID.String() != first || s.State != send.StateSent || s.Attempts != 2 || s.Error != "" || a.header.Get("Idempotent-Replayed") != "" {
 			t.Fatalf("tried again: %s", a.body)
 		}
 		if len(f.sentCopies("Yoğun")) != 1 || f.count(`SELECT count(*) FROM sends WHERE idempotency_key = $1`, key) != 1 {
 			t.Fatal("one record, one message")
 		}
 		// Sent now: the same request again sends nothing.
+		at(62)
 		again := f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
 		if again.status != 202 || again.header.Get("Idempotent-Replayed") != "true" || len(f.sentCopies("Yoğun")) != 1 {
 			t.Fatalf("%d %v", again.status, again.header)
 		}
-		// Another message under the failed key is still refused.
+
+		// A failure that keeps passing stops after three tries.
 		key = f.key()
-		f.fake.FailNextOn("/messages", 4, 429, "", "1")
-		f.want(f.post(subUse, key, msg(ayse, "Yoğun 2", sponsor)), 503, "mail.graph_busy")
+		for i, second := range []int{62, 93, 124} {
+			at(second)
+			// A POST is not tried again after a 503: one failure per try.
+			f.fake.FailNextOn("/messages", 1, 503, "ServiceUnavailable", "")
+			a = f.post(subUse, key, msg(ayse, "Hep meşgul", sponsor))
+			f.want(a, 502, "mail.send_failed")
+			if s := f.count(`SELECT attempts FROM sends WHERE idempotency_key = $1`, key); s != i+1 {
+				t.Fatalf("try %d: %d attempts", i+1, s)
+			}
+		}
+		if a.header.Get("Retry-After") != "" || !strings.Contains(a.body, `"retryable":false`) {
+			t.Fatalf("the last try: %v %s", a.header, a.body)
+		}
+		at(155)
+		drafts = f.requests("POST", "/messages")
+		f.want(f.post(subUse, key, msg(ayse, "Hep meşgul", sponsor)), 502, "mail.send_failed")
+		if f.requests("POST", "/messages") != drafts {
+			t.Fatal("a fourth try")
+		}
+		// Another message under the key is still refused.
 		f.want(f.post(subUse, key, msg(ayse, "Başka", sponsor)), 422, "mail.idempotency_key_reused")
+
+		// Graph refuses the message itself (a 400): never tried again.
+		at(186)
+		key = f.key()
+		f.fake.FailNextOn("/messages", 1, 400, "ErrorInvalidRecipients", "")
+		f.want(f.post(subUse, key, msg(ayse, "Geçersiz", sponsor)), 502, "mail.send_failed")
+		at(217)
+		drafts = f.requests("POST", "/messages")
+		a = f.post(subUse, key, msg(ayse, "Geçersiz", sponsor))
+		f.want(a, 502, "mail.send_failed")
+		if f.requests("POST", "/messages") != drafts || a.header.Get("Retry-After") != "" {
+			t.Fatal("a refused message was tried again")
+		}
 	})
 
 	run("Graph's time runs out: how the send ended is still recorded, never left sending", func(t *testing.T) {

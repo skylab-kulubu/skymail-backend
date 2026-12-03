@@ -1,6 +1,10 @@
+DROP TABLE send_requests;
 DROP INDEX sends_sender_recent;
 DROP INDEX sends_idempotency;
 ALTER TABLE sends
+    DROP COLUMN retryable,
+    DROP COLUMN last_attempt_at,
+    DROP COLUMN attempts,
     DROP COLUMN updated_at,
     DROP COLUMN message_id,
     DROP COLUMN checked_at,

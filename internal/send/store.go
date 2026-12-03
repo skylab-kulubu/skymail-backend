@@ -62,10 +62,28 @@ type Send struct {
 	// MessageID is the sent copy in the index (GET /v1/me/messages/{id}),
 	// once the reader found it.
 	MessageID *int64 `json:"message_id,omitempty" example:"42"`
+	// Attempts are the tries Graph was asked to send it in (a passing
+	// failure is tried again by the same request, at most MaxAttempts).
+	Attempts int `json:"attempts" example:"1"`
+	// Retryable: it failed passingly (Graph busy or down, a timeout, the
+	// network) and the same request may try it again (after RetryGap,
+	// while Attempts < MaxAttempts).
+	Retryable bool `json:"retryable,omitempty"`
 
-	hash    []byte
-	draftID string
+	hash        []byte
+	draftID     string
+	lastAttempt time.Time
 }
+
+// A failed send whose failure was passing is tried again by the same
+// request (the same Idempotency-Key and message): at most MaxAttempts in
+// all, RetryGap apart. Any other failure (Graph refusing the message or
+// the address, the address gone) is only answered again: nothing goes to
+// Graph.
+const (
+	MaxAttempts = 3
+	RetryGap    = 30 * time.Second
+)
 
 // SendPage is a page of a sender's sends, newest first.
 type SendPage struct {
@@ -84,13 +102,16 @@ type Store struct {
 func NewStore(db *pgxpool.Pool) *Store { return &Store{db: db} }
 
 const sendColumns = `id, state, from_address, recipients, attachments, size_bytes, coalesce(error, ''),
-	created_at, sent_at, checked_at, message_id, request_hash, coalesce(draft_id, '')`
+	created_at, sent_at, checked_at, message_id, request_hash, coalesce(draft_id, ''),
+	attempts, retryable, coalesce(last_attempt_at, created_at)`
 
 func scanSend(row pgx.Row) (Send, error) {
 	var s Send
 	err := row.Scan(&s.ID, &s.State, &s.From, &s.Recipients, &s.Attachments, &s.SizeBytes, &s.Error,
-		&s.CreatedAt, &s.SentAt, &s.CheckedAt, &s.MessageID, &s.hash, &s.draftID)
+		&s.CreatedAt, &s.SentAt, &s.CheckedAt, &s.MessageID, &s.hash, &s.draftID,
+		&s.Attempts, &s.Retryable, &s.lastAttempt)
 	s.CreatedAt = s.CreatedAt.UTC()
+	s.lastAttempt = s.lastAttempt.UTC()
 	for _, t := range []*time.Time{s.SentAt, s.CheckedAt} {
 		if t != nil {
 			*t = t.UTC()
@@ -105,19 +126,21 @@ func scanSend(row pgx.Row) (Send, error) {
 //
 //   - a send of the sender's still sending after staleAfter was cut off:
 //     unknown;
+//   - the per-minute limit counts every send request taken (send_requests):
+//     a new send, the same one again, a retry. Over it, ErrRateLimited
+//     with when one fits again;
 //   - an earlier send of key answers instead (replayed true): the same
 //     request is never sent twice; key used for another message is
-//     ErrKeyReused. A failed one sent nothing: the same request takes its
-//     record back to sending and tries again (the checks below apply as
-//     to a new send);
+//     ErrKeyReused. A failed one whose failure was passing is tried again
+//     under its record (at most MaxAttempts, RetryGap after the last), the
+//     checks below applying as to a new send; any other answers again;
 //   - from must still be sub's active address (mail.ErrNoActiveAddress,
 //     ErrFromNotAllowed);
-//   - the limits: messages in the last minute (every send counts) and
-//     recipients in the last 24 hours (a failed send reached nobody and
-//     does not count); ErrRateLimited with when it fits again.
+//   - recipients in the last 24 hours (a failed send reached nobody and
+//     does not count): ErrRateLimited with when it fits.
 func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits Limits, now time.Time) (Send, bool, error) {
 	var out Send
-	replayed := false
+	replayed, reused := false, false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('skymail send ' || $1, 0))`, sub); err != nil {
 			return err
@@ -129,14 +152,24 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			WHERE sender_sub = $1 AND state = 'sending' AND created_at < $2`, sub, now.Add(-staleAfter), now); err != nil {
 			return err
 		}
+		if err := checkMinute(ctx, tx, sub, limits, now); err != nil {
+			return err
+		}
+		// Taken: it counts, whatever it turns out to be.
+		if _, err := tx.Exec(ctx, `INSERT INTO send_requests (sender_sub, at) VALUES ($1, $2)`, sub, now); err != nil {
+			return err
+		}
+
 		earlier, err := scanSend(tx.QueryRow(ctx, `SELECT `+sendColumns+` FROM sends WHERE sender_sub = $1 AND idempotency_key = $2`, sub, key))
 		retry := uuid.Nil
 		switch {
 		case err == nil:
 			if !bytes.Equal(earlier.hash, p.Hash) {
-				return ErrKeyReused
+				// Answered after the commit: the request still counts.
+				reused = true
+				return nil
 			}
-			if earlier.State != StateFailed {
+			if !earlier.mayRetry(now) {
 				out, replayed = earlier, true
 				return nil
 			}
@@ -156,102 +189,107 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return ErrFromNotAllowed
 		}
 
-		if err := checkLimits(ctx, tx, sub, p, limits, now, retry); err != nil {
+		if err := checkDay(ctx, tx, sub, p, limits, now); err != nil {
 			return err
 		}
 
 		if retry != uuid.Nil {
-			// The same UUID: a draft of the failed try left behind is never
-			// sent, and the reader reads no draft.
+			// The same record and UUID: a draft of the failed try left
+			// behind is never sent, and the reader reads no draft.
 			out, err = scanSend(tx.QueryRow(ctx, `
-				UPDATE sends SET state = 'sending', error = NULL, draft_id = NULL, sent_at = NULL,
-					recipients = $2, attachments = $3, size_bytes = $4, created_at = $5, updated_at = $5
+				UPDATE sends SET state = 'sending', error = NULL, retryable = false, draft_id = NULL, sent_at = NULL,
+					attempts = attempts + 1, last_attempt_at = $2, updated_at = $2
 				WHERE id = $1 AND state = 'failed'
-				RETURNING `+sendColumns, retry, p.Recipients, len(p.Files), p.Size, now))
+				RETURNING `+sendColumns, retry, now))
 			return err
 		}
 
 		out, err = scanSend(tx.QueryRow(ctx, `
 			INSERT INTO sends (id, sender_sub, from_address, state, idempotency_key, request_hash,
-				recipients, attachments, size_bytes, created_at, updated_at)
-			VALUES ($1, $2, $3, 'sending', $4, $5, $6, $7, $8, $9, $9)
+				recipients, attachments, size_bytes, created_at, last_attempt_at, updated_at)
+			VALUES ($1, $2, $3, 'sending', $4, $5, $6, $7, $8, $9, $9, $9)
 			RETURNING `+sendColumns,
 			uuid.New(), sub, p.From, key, p.Hash, p.Recipients, len(p.Files), p.Size, now))
 		return err
 	})
+	if err == nil && reused {
+		err = ErrKeyReused
+	}
 	return out, replayed, err
 }
 
-// checkLimits refuses a send that would go over a limit, saying when it
-// would fit. retry is the failed record tried again (uuid.Nil: none): it
-// counts as the new send, not as an earlier one.
-func checkLimits(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time, retry uuid.UUID) error {
+// mayRetry says the same request may try the failed send again now.
+func (s Send) mayRetry(now time.Time) bool {
+	return s.State == StateFailed && s.Retryable && s.Attempts < MaxAttempts && !now.Before(s.lastAttempt.Add(RetryGap))
+}
+
+// checkMinute refuses a request over the per-minute limit: every request
+// taken in the last minute counts (send_requests), and the ones older are
+// deleted.
+func checkMinute(ctx context.Context, tx pgx.Tx, sub string, limits Limits, now time.Time) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM send_requests WHERE at <= $1`, now.Add(-time.Minute)); err != nil {
+		return err
+	}
+	var n int
+	var oldest *time.Time
+	if err := tx.QueryRow(ctx, `SELECT count(*), min(at) FROM send_requests WHERE sender_sub = $1 AND at > $2`,
+		sub, now.Add(-time.Minute)).Scan(&n, &oldest); err != nil {
+		return err
+	}
+	if n+1 <= limits.MessagesPerMinute {
+		return nil
+	}
+	// The oldest of the minute leaves it first.
+	return rateLimited("messages_per_minute", limits.MessagesPerMinute,
+		fmt.Sprintf("Dakikada en çok %d ileti gönderebilirsin.", limits.MessagesPerMinute),
+		oldest.Add(time.Minute).Sub(now))
+}
+
+// checkDay refuses a send that would go over the recipients of 24 hours,
+// saying when it would fit. A send counts from its last attempt; a failed
+// one (the one tried again included) not at all.
+func checkDay(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time) error {
 	rows, err := tx.Query(ctx, `
-		SELECT created_at, recipients, state FROM sends
-		WHERE sender_sub = $1 AND created_at > $2 AND id <> $3
-		ORDER BY created_at`, sub, now.Add(-24*time.Hour), retry)
+		SELECT coalesce(last_attempt_at, created_at) AS at, recipients FROM sends
+		WHERE sender_sub = $1 AND state <> 'failed' AND coalesce(last_attempt_at, created_at) > $2
+		ORDER BY at`, sub, now.Add(-24*time.Hour))
 	if err != nil {
 		return err
 	}
 	type earlier struct {
 		at         time.Time
 		recipients int
-		counts     bool
 	}
 	var list []earlier
-	minute, day := 0, 0
+	day := 0
 	for rows.Next() {
 		var e earlier
-		var state string
-		if err := rows.Scan(&e.at, &e.recipients, &state); err != nil {
+		if err := rows.Scan(&e.at, &e.recipients); err != nil {
 			rows.Close()
 			return err
 		}
-		e.counts = state != StateFailed
 		list = append(list, e)
-		if e.at.After(now.Add(-time.Minute)) {
-			minute++
-		}
-		if e.counts {
-			day += e.recipients
-		}
+		day += e.recipients
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-
-	if minute+1 > limits.MessagesPerMinute {
-		// The oldest of the minute leaves it first.
-		var oldest time.Time
-		for _, e := range list {
-			if e.at.After(now.Add(-time.Minute)) {
-				oldest = e.at
-				break
-			}
-		}
-		return rateLimited("messages_per_minute", limits.MessagesPerMinute,
-			fmt.Sprintf("Dakikada en çok %d ileti gönderebilirsin.", limits.MessagesPerMinute),
-			oldest.Add(time.Minute).Sub(now))
+	if day+p.Recipients <= limits.RecipientsPerDay {
+		return nil
 	}
-	if day+p.Recipients > limits.RecipientsPerDay {
-		// When enough of the day's recipients have left the 24 hours.
-		wait := 24 * time.Hour
-		left := day
-		for _, e := range list {
-			if !e.counts {
-				continue
-			}
-			left -= e.recipients
-			if left+p.Recipients <= limits.RecipientsPerDay {
-				wait = e.at.Add(24 * time.Hour).Sub(now)
-				break
-			}
+	// When enough of the day's recipients have left the 24 hours.
+	wait := 24 * time.Hour
+	left := day
+	for _, e := range list {
+		left -= e.recipients
+		if left+p.Recipients <= limits.RecipientsPerDay {
+			wait = e.at.Add(24 * time.Hour).Sub(now)
+			break
 		}
-		return rateLimited("recipients_per_day", limits.RecipientsPerDay,
-			fmt.Sprintf("24 saatte en çok %d alıcıya gönderebilirsin.", limits.RecipientsPerDay), wait)
 	}
-	return nil
+	return rateLimited("recipients_per_day", limits.RecipientsPerDay,
+		fmt.Sprintf("24 saatte en çok %d alıcıya gönderebilirsin.", limits.RecipientsPerDay), wait)
 }
 
 func rateLimited(limit string, max int, message string, wait time.Duration) error {
@@ -281,10 +319,11 @@ func (s *Store) SetDraft(ctx context.Context, id uuid.UUID, draftID string, now 
 	return err
 }
 
-// Finish records how the send ended: sent, unknown or failed (with why).
-// Only a send still sending changes: one the reader has checked already
-// keeps what the reader found.
-func (s *Store) Finish(ctx context.Context, id uuid.UUID, state, failure string, now time.Time) (Send, error) {
+// Finish records how the send ended: sent, unknown or failed (with why,
+// and whether the failure was passing: retryable). Only a send still
+// sending changes: one the reader has checked already keeps what the
+// reader found.
+func (s *Store) Finish(ctx context.Context, id uuid.UUID, state, failure string, retryable bool, now time.Time) (Send, error) {
 	var sentAt *time.Time
 	if state == StateSent {
 		sentAt = &now
@@ -294,8 +333,8 @@ func (s *Store) Finish(ctx context.Context, id uuid.UUID, state, failure string,
 		errText = &failure
 	}
 	_, err := s.db.Exec(ctx, `
-		UPDATE sends SET state = $2, error = $3, sent_at = coalesce(sent_at, $4), updated_at = $5
-		WHERE id = $1 AND state = 'sending'`, id, state, errText, sentAt, now)
+		UPDATE sends SET state = $2, error = $3, sent_at = coalesce(sent_at, $4), updated_at = $5, retryable = $6
+		WHERE id = $1 AND state = 'sending'`, id, state, errText, sentAt, now, retryable && state == StateFailed)
 	if err != nil {
 		return Send{}, err
 	}

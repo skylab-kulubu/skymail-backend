@@ -107,6 +107,11 @@ func TestADraftItsAttachmentsAndItsSend(t *testing.T) {
 	if from, _ := body["from"].(map[string]any); from == nil {
 		t.Fatalf("no from: %v", body)
 	}
+	for _, r := range fake.Requests() {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/messages") && !bytes.Contains(r.Body, []byte("<p>Merhaba</p>")) {
+			t.Fatalf("the HTML body was escaped: %s", r.Body)
+		}
+	}
 }
 
 func TestOnlyAThrottleRetriesAPost(t *testing.T) {

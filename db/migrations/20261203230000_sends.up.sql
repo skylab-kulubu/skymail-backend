@@ -22,6 +22,10 @@
 -- idempotency_key is the client's Idempotency-Key, one per sender:
 -- request_hash is what the request asked for, so a key used again for
 -- another message is refused instead of answering the first.
+-- attempts, last_attempt_at, retryable: a failed send whose failure was
+-- passing (Graph busy or down, a timeout, the network) may be tried again
+-- by the same request, at most 3 times in all, 30 s apart; any other
+-- failure is only answered again.
 ALTER TABLE sends
     ADD COLUMN state text NOT NULL DEFAULT 'sending'
         CONSTRAINT sends_state CHECK (state IN ('sending', 'sent', 'unknown', 'failed', 'confirmed', 'from_mismatch')),
@@ -36,8 +40,23 @@ ALTER TABLE sends
     ADD COLUMN sent_at timestamptz,
     ADD COLUMN checked_at timestamptz,
     ADD COLUMN message_id bigint REFERENCES messages (id) ON DELETE SET NULL,
-    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now();
+    ADD COLUMN updated_at timestamptz NOT NULL DEFAULT now(),
+    ADD COLUMN attempts integer NOT NULL DEFAULT 1 CONSTRAINT sends_attempts CHECK (attempts >= 1),
+    ADD COLUMN last_attempt_at timestamptz,
+    ADD COLUMN retryable boolean NOT NULL DEFAULT false;
 
 CREATE UNIQUE INDEX sends_idempotency ON sends (sender_sub, idempotency_key) WHERE idempotency_key IS NOT NULL;
 -- A sender's sends of the last minute and day: the limits.
 CREATE INDEX sends_sender_recent ON sends (sender_sub, created_at);
+
+-- Every send request a person made in the last minute that SkyMail took
+-- (a new send, the same one again, a retry): the per-minute limit counts
+-- them, so sending the same key over and over is held like any other
+-- send. Kept a minute, then deleted.
+CREATE TABLE send_requests (
+    sender_sub text NOT NULL,
+    at timestamptz NOT NULL
+);
+
+CREATE INDEX send_requests_sender ON send_requests (sender_sub, at);
+CREATE INDEX send_requests_at ON send_requests (at);

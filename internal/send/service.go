@@ -3,6 +3,7 @@ package send
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 
@@ -109,7 +110,10 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	}
 	if replayed {
 		s.metrics.count("replayed")
-		return rec, true, Outcome(rec)
+		return rec, true, Outcome(rec, s.now())
+	}
+	if rec.Attempts > 1 {
+		s.metrics.count("retried")
 	}
 
 	// Graph's part runs to its end whatever the client does.
@@ -164,7 +168,7 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	err = s.graph.SendDraft(gctx, s.mailbox, draftID)
 	switch {
 	case err == nil:
-		if err := s.finish(ctx, &rec, StateSent, ""); err != nil {
+		if err := s.finish(ctx, &rec, StateSent, "", false); err != nil {
 			return Send{}, false, err
 		}
 		s.metrics.count("sent")
@@ -176,7 +180,7 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	class := reader.FailureClass(err)
 	s.logger.Warn().Str("event", "send_unknown").Str("send_id", rec.ID.String()).Str("error", class).Msg("Graph gave no clear answer to a send; the reader will find it if it went")
 	s.metrics.count("unknown")
-	if err := s.finish(ctx, &rec, StateUnknown, class); err != nil {
+	if err := s.finish(ctx, &rec, StateUnknown, class, false); err != nil {
 		return Send{}, false, err
 	}
 	return rec, false, nil
@@ -192,9 +196,9 @@ func (s *Service) record(ctx context.Context, write func(context.Context) error)
 }
 
 // finish records how the send ended into rec.
-func (s *Service) finish(ctx context.Context, rec *Send, state, failure string) error {
+func (s *Service) finish(ctx context.Context, rec *Send, state, failure string, retryable bool) error {
 	return s.record(ctx, func(ctx context.Context) error {
-		got, err := s.store.Finish(ctx, rec.ID, state, failure, s.now())
+		got, err := s.store.Finish(ctx, rec.ID, state, failure, retryable, s.now())
 		if err == nil {
 			*rec = got
 		}
@@ -221,18 +225,41 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 			s.logger.Warn().Str("event", "send_draft_left").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the failed send's draft was not deleted")
 		}
 	}
-	if err := s.finish(ctx, &rec, StateFailed, class); err != nil {
+	if err := s.finish(ctx, &rec, StateFailed, class, passing(cause)); err != nil {
 		return Send{}, false, err
 	}
-	return rec, false, Outcome(rec)
+	return rec, false, Outcome(rec, s.now())
 }
 
-// Outcome is the error a send's record answers with: nil while it went or
-// may have gone (sent, unknown, confirmed, from_mismatch), the reason it
-// did not (failed; the same request again tries it again), or that it is
-// still being sent.
-func Outcome(rec Send) error {
-	params := map[string]any{"send_id": rec.ID.String()}
+// passing says a failure may pass: Graph throttled (429), timed out (408)
+// or could not serve (5xx), the request timed out, the network or the
+// token failed, the database did. The same request may try such a send
+// again. Graph refusing the message or the address (another 4xx,
+// ErrorSendAsDenied), the address gone, a file too large or an upload
+// URL off Graph's do not pass: they are only answered again.
+func passing(err error) bool {
+	var refused *graph.Error
+	if errors.As(err, &refused) {
+		return refused.Status == 429 || refused.Status == 408 || refused.Status >= 500
+	}
+	if errors.Is(err, errAddressGone) || errors.Is(err, graph.ErrTooLarge) || errors.Is(err, graph.ErrForeignUpload) {
+		return false
+	}
+	switch class := reader.FailureClass(err); {
+	case class == "timeout", class == "graph: network", class == "graph token", strings.HasPrefix(class, "database"):
+		return true
+	}
+	return false
+}
+
+// Outcome is the error a send's record answers with at now: nil while it
+// went or may have gone (sent, unknown, confirmed, from_mismatch), the
+// reason it did not (failed), or that it is still being sent. A failure
+// the same request may try again (retryable, attempts left) says when
+// (Retry-After); one it may not has no Retry-After: a new message needs a
+// new key.
+func Outcome(rec Send, now time.Time) error {
+	params := map[string]any{"send_id": rec.ID.String(), "attempts": rec.Attempts}
 	switch rec.State {
 	case StateSending:
 		return ErrInProgress.WithParams(params).WithRetryAfter(2)
@@ -240,15 +267,24 @@ func Outcome(rec Send) error {
 	default:
 		return nil
 	}
+	retry := rec.Retryable && rec.Attempts < MaxAttempts
+	params["retryable"] = retry
+	var e *apperrors.AppError
 	switch {
 	case strings.Contains(rec.Error, "ErrorSendAsDenied"):
 		return ErrSendAsDenied.WithParams(params)
 	case rec.Error == errAddressGone.Error():
 		return mail.ErrNoActiveAddress.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
-		return ErrGraphBusy.WithParams(params).WithRetryAfter(30)
+		e = ErrGraphBusy.WithParams(params)
+	default:
+		e = ErrSendFailed.WithParams(params)
 	}
-	return ErrSendFailed.WithParams(params)
+	if !retry {
+		return e
+	}
+	wait := int(math.Ceil(rec.lastAttempt.Add(RetryGap).Sub(now).Seconds()))
+	return e.WithRetryAfter(max(wait, 1))
 }
 
 // displayName is the caller's name as the From's display name: their

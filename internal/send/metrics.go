@@ -35,7 +35,7 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var n int64
-	k, _ := fmt.Fprintf(w, "# HELP skymail_send_total Sends by how they ended (sent; unknown: Graph gave no clear answer; failed; send_as_denied: the address is not an alias in Exchange; rate_limited; replayed: the same Idempotency-Key again).\n# TYPE skymail_send_total counter\n")
+	k, _ := fmt.Fprintf(w, "# HELP skymail_send_total Sends by how they ended (sent; unknown: Graph gave no clear answer; failed; send_as_denied: the address is not an alias in Exchange; rate_limited; replayed: the same Idempotency-Key answered again; retried: a passing failure tried again by the same request).\n# TYPE skymail_send_total counter\n")
 	n += int64(k)
 	keys := make([]string, 0, len(m.results))
 	for key := range m.results {

@@ -58,10 +58,15 @@ func SendAsDenied(err error) bool {
 // its id. m names its from explicitly (D2: without it Graph sends as the
 // mailbox).
 func (c *Client) CreateDraft(ctx context.Context, mailbox string, m Message) (string, error) {
-	payload, err := json.Marshal(m)
-	if err != nil {
+	// <, > and & as they are, not \u003c: an HTML body is not six times
+	// longer against Graph's 4 MB request.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
 		return "", err
 	}
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	raw, err := c.do(ctx, http.MethodPost, c.user(mailbox)+"/messages", payload, MaxBody, "", retryThrottled)
 	if err != nil {
 		return "", err

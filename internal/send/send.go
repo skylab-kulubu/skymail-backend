@@ -307,9 +307,10 @@ func headerText(s string) bool {
 // FileName is an attachment's name as SkyMail sends it: its last path
 // part, without format characters (the bidirectional controls that make
 // "fatura\u202efdp.exe" read as "fatura.pdf", zero-width ones) or control
-// characters, without the dots and spaces Windows drops at its end; ok is
-// false when nothing is left, it is longer than MaxFileName bytes, or it
-// has a colon (an NTFS stream name: "rapor.pdf:x.exe").
+// characters, without the dots and spaces Windows drops at its end, a
+// colon made "_" (an NTFS stream name: "rapor.pdf:x.exe" is
+// "rapor.pdf_x.exe", whose extension is what is checked); ok is false when
+// nothing is left or it is longer than MaxFileName bytes.
 func FileName(raw string) (string, bool) {
 	if i := strings.LastIndexAny(raw, `/\`); i >= 0 {
 		raw = raw[i+1:]
@@ -320,8 +321,9 @@ func FileName(raw string) (string, bool) {
 		}
 		return r
 	}, raw)
+	clean = strings.ReplaceAll(clean, ":", "_")
 	clean = strings.TrimRight(strings.TrimSpace(clean), ". ")
-	if clean == "" || len(clean) > MaxFileName || strings.ContainsRune(clean, ':') {
+	if clean == "" || len(clean) > MaxFileName {
 		return "", false
 	}
 	return clean, true

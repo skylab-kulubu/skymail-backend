@@ -194,14 +194,14 @@ func TestAttachments(t *testing.T) {
 		"a program as .pdf": {Name: "rapor.pdf", Data: []byte("MZ\x90\x00")},
 		"ELF as .txt":       {Name: "not.txt", Data: []byte("\x7fELF\x02")},
 		"Mach-O":            {Name: "a.bin", Data: []byte{0xcf, 0xfa, 0xed, 0xfe, 7}},
+		"an NTFS stream":    {Name: "rapor.pdf:gizli.exe", Data: []byte("x")},
 	} {
 		m := message()
 		if _, err := Prepare(m, []File{{Name: "ok.pdf", Data: pdf}, f}, own, DefaultLimits()); code(err) != "mail.attachment_blocked" {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for name, raw := range map[string]string{"empty": "", "only controls": "\u202e\u200b", "dots": "...", "too long": strings.Repeat("a", MaxFileName+1),
-		"an NTFS stream": "rapor.pdf:gizli.exe", "a colon": "Toplantı: notlar.pdf"} {
+	for name, raw := range map[string]string{"empty": "", "only controls": "\u202e\u200b", "dots": "...", "too long": strings.Repeat("a", MaxFileName+1)} {
 		if _, err := Prepare(message(), []File{{Name: raw, Data: pdf}}, own, DefaultLimits()); code(err) != "mail.bad_attachment" {
 			t.Errorf("name %s: %v", name, err)
 		}
@@ -214,6 +214,7 @@ func TestAttachments(t *testing.T) {
 		{Name: "ek.pdf", ContentType: "multipart/mixed; boundary=x", Data: pdf},
 		{Name: "ileti.txt", ContentType: "message/rfc822", Data: []byte("x")},
 		{Name: "kutu", ContentType: "message/partial", Data: []byte("x")},
+		{Name: "Toplantı: notlar.pdf", Data: []byte("x")},
 	}, own, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -225,13 +226,14 @@ func TestAttachments(t *testing.T) {
 		{Name: "ek.pdf", ContentType: "application/pdf"},
 		{Name: "ileti.txt", ContentType: "text/plain"},
 		{Name: "kutu", ContentType: "application/octet-stream"},
+		{Name: "Toplantı_ notlar.pdf", ContentType: "application/pdf"},
 	}
 	for i, w := range want {
 		if p.Files[i].Name != w.Name || p.Files[i].ContentType != w.ContentType {
 			t.Errorf("file %d: %q %q, want %q %q", i, p.Files[i].Name, p.Files[i].ContentType, w.Name, w.ContentType)
 		}
 	}
-	if p.AttachmentSum != int64(2*len(pdf)+7) {
+	if p.AttachmentSum != int64(2*len(pdf)+8) {
 		t.Fatalf("sum %d", p.AttachmentSum)
 	}
 
