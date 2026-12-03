@@ -35,6 +35,10 @@ var Roles = []string{RoleUse, RoleManage, RoleRead}
 // and nothing else, never the token, a subject or an address.
 const AudienceMissingEvent = "v1_token_audience_missing"
 
+// ForeignClientEvent is the event of the line Authenticate writes for a token
+// whose azp is not SkyMail's own client: the caller's client and nothing else.
+const ForeignClientEvent = "v1_token_foreign_client"
+
 // Caller is who a request on /v1 comes from, as Authenticate found it.
 type Caller struct {
 	Subject string   `json:"sub"`
@@ -54,7 +58,10 @@ func CallerOf(c fiber.Ctx) (Caller, bool) {
 // Auth authenticates /v1: Keycloak's userinfo must accept the bearer (it is
 // live and the realm's), its aud must name SkyMail's client (RFC 9068 §4: a
 // resource server takes only tokens issued for it; SkyMail is new, so there
-// is no log-only phase), and it must carry at least one SkyMail role.
+// is no log-only phase), its azp must be that same client (the API is the
+// BFF's alone: a member's token from another full-scope client carries the
+// SkyMail roles and, through Keycloak's audience resolve, aud skymail too),
+// and it must carry at least one SkyMail role.
 type Auth struct {
 	clientID string
 	realmURL string
@@ -82,8 +89,9 @@ type userInfo struct {
 	PreferredUsername string `json:"preferred_username"`
 }
 
-// Authenticate is the check: 401 for a missing, refused or foreign token,
-// 403 for one without a SkyMail role, 503 when Keycloak cannot be asked.
+// Authenticate is the check: 401 for a missing, refused or foreign token
+// (another aud or another azp), 403 for one without a SkyMail role, 503 when
+// Keycloak cannot be asked.
 func (a *Auth) Authenticate(c fiber.Ctx) error {
 	header := c.Get(fiber.HeaderAuthorization)
 	if !strings.HasPrefix(header, "Bearer ") || len(header) == len("Bearer ") {
@@ -112,6 +120,14 @@ func (a *Auth) Authenticate(c fiber.Ctx) error {
 			azp = "none"
 		}
 		a.logger.Warn().Str("event", AudienceMissingEvent).Str("azp", azp).Msg("v1 token aud does not name SkyMail")
+		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
+		return apperrors.ErrUnauthorized
+	}
+	if azp, _ := claims["azp"].(string); azp != a.clientID {
+		if azp == "" {
+			azp = "none"
+		}
+		a.logger.Warn().Str("event", ForeignClientEvent).Str("azp", azp).Msg("v1 token was not issued to SkyMail's client")
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}

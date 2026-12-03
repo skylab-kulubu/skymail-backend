@@ -36,6 +36,16 @@ func claimsFor(sub string, aud any, roles ...string) map[string]any {
 	return map[string]any{"sub": sub, "aud": aud, "azp": "skymail", "resource_access": map[string]any{"skymail": map[string]any{"roles": r}}}
 }
 
+// withAzp sets the token's azp; nil leaves it out.
+func withAzp(claims map[string]any, azp any) map[string]any {
+	if azp == nil {
+		delete(claims, "azp")
+	} else {
+		claims["azp"] = azp
+	}
+	return claims
+}
+
 // keycloak answers userinfo for tokens whose sub is in live, 401 otherwise.
 func keycloak(t *testing.T, live map[string]string) *httptest.Server {
 	t.Helper()
@@ -108,6 +118,9 @@ func TestAuthenticate(t *testing.T) {
 		{"not a bearer Keycloak accepts", token(t, claimsFor("gone", "skymail", RoleUse)), "/v1/me", 401},
 		{"issued for another client", token(t, claimsFor("ayse", "skynotify", RoleUse)), "/v1/me", 401},
 		{"no aud at all", token(t, claimsFor("ayse", nil, RoleUse)), "/v1/me", 401},
+		{"another client's token", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse, RoleManage), "sky-app")), "/v1/me", 401},
+		{"no azp at all", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse, RoleManage), nil)), "/v1/me", 401},
+		{"SkyMail's own client", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse), "skymail")), "/v1/me", 200},
 		{"no SkyMail role", token(t, claimsFor("other", "skymail", "skynotify:access")), "/v1/me", 403},
 		{"a YK member", token(t, claimsFor("ayse", []any{"account", "skymail"}, RoleUse, RoleManage)), "/v1/me", 200},
 		{"YK reaches the team inbox", token(t, claimsFor("ayse", "skymail", RoleUse, RoleManage)), "/v1/team", 204},
