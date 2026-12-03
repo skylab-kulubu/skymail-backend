@@ -232,9 +232,22 @@ func errorHandler(c fiber.Ctx, err error) error {
 	}
 	if appError.Status >= 500 {
 		// An IP address is personal data: the line names the kind of client.
-		log.Error().Str("path", c.Path()).Str("client", clientClass(c.IP())).Str("type", fmt.Sprintf("%T", err)).Err(err).Send()
+		// The path names people, messages and attachments: the line names
+		// the route.
+		log.Error().Str("method", c.Method()).Str("route", routePattern(c)).Str("client", clientClass(c.IP())).
+			Str("type", fmt.Sprintf("%T", err)).Err(err).Send()
 	}
 	return apperrors.WriteProblem(c, appError.Status, appError)
+}
+
+// routePattern is the pattern of the route c matched (/v1/people/:sub/...),
+// or "unmatched" before routing: Fiber's stand-in route then carries the
+// path itself.
+func routePattern(c fiber.Ctx) string {
+	if r := c.Route(); r != nil && len(r.Handlers) > 0 {
+		return r.Path
+	}
+	return "unmatched"
 }
 
 func serverRequestID() fiber.Handler {

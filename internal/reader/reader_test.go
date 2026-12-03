@@ -918,6 +918,89 @@ func TestReader(t *testing.T) {
 		e.metric(`skymail_reader_messages_total{mode="on",result="outbox"} 1`)
 	})
 
+	t.Run("a reply on the page of the message it answers: one conversation, whatever the order; forged References pull in nobody's mail", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
+		// kagan's message, and his reply from Outlook in the same second,
+		// ayse a Bcc: the sent copy (Sent Items, read first) and the copy
+		// delivered back for the Bcc.
+		e.clock = now0.Add(-40 * time.Minute)
+		parent := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Ana", InternetMessageID: "<ana@example.com>"})
+		e.fake.DeliveryDelay(0)
+		e.graphCall("POST", "/sendMail", map[string]any{"message": map[string]any{
+			"subject": "Re: Ana", "from": map[string]any{"emailAddress": map[string]string{"address": kagan}},
+			"toRecipients":                  []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
+			"bccRecipients":                 []map[string]any{{"emailAddress": map[string]string{"address": ayse}}},
+			"singleValueExtendedProperties": []map[string]string{{"id": graph.InReplyToProperty, "value": "<ana@example.com>"}},
+		}})
+		var sentReply, deliveredReply string
+		for _, m := range e.fake.Messages() {
+			switch {
+			case *m.Subject != "Re: Ana":
+			case m.ParentFolderID == fakegraph.FolderID(graph.FolderSentItems):
+				sentReply = m.ID
+			default:
+				deliveredReply = m.ID
+			}
+		}
+		// Graph lists a reply to info@ before ayse's message it answers
+		// (the same second).
+		e.clock = now0.Add(-30 * time.Minute)
+		answer := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Re: Soru", InReplyTo: "<soru@example.com>"})
+		question := e.deliver(fakegraph.Inbound{To: addr(ayse), Subject: "Soru", InternetMessageID: "<soru@example.com>"})
+		// A message to kagan whose References are forged to ayse's message
+		// listed after it, and two that name each other.
+		e.clock = now0.Add(-20 * time.Minute)
+		forged := e.deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "kotu@example.org"}, To: addr(kagan),
+			Subject: "Sahte bag", References: []string{"<gizli@example.com>"}})
+		private := e.deliver(fakegraph.Inbound{To: addr(ayse), Subject: "Gizli", InternetMessageID: "<gizli@example.com>"})
+		x := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "X", InternetMessageID: "<x@example.com>", References: []string{"<y@example.com>"}})
+		y := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Y", InternetMessageID: "<y@example.com>", References: []string{"<x@example.com>"}})
+		e.clock = now0
+		e.poll()
+
+		// One conversation for kagan's message and both copies of his reply;
+		// each copy classified as when read on its own.
+		thread := e.row(parent).Thread
+		for _, id := range []string{sentReply, deliveredReply} {
+			if e.row(id).Thread != thread {
+				t.Fatalf("%s is not in the conversation", id)
+			}
+		}
+		eq(t, "the message", e.views(parent), []string{"person:" + subK + " to"})
+		eq(t, "the sent reply", e.views(sentReply), []string{"person:" + subK + " from"})
+		eq(t, "its delivered copy", e.views(deliveredReply), []string{"person:" + subA + " bcc"})
+		if r := e.row(deliveredReply); r.Duplicate || r.Direction != DirectionReceived {
+			t.Fatalf("delivered copy: %+v", r)
+		}
+		// The answer listed first joins ayse's conversation, as it would a
+		// poll later.
+		if e.row(answer).Thread != e.row(question).Thread {
+			t.Fatal("the answer is not in the conversation of the message it answers")
+		}
+		eq(t, "the question", e.views(question), []string{"person:" + subA + " to"})
+		eq(t, "the answer", e.views(answer), []string{"person:" + subA + " thread", "team info"})
+		// The forged References put kagan's message in ayse's conversation;
+		// nobody sees the other's message.
+		if e.row(forged).Thread != e.row(private).Thread {
+			t.Fatal("the forged message is not where its References say")
+		}
+		eq(t, "the forged message", e.views(forged), []string{"person:" + subK + " to"})
+		eq(t, "ayse's private message", e.views(private), []string{"person:" + subA + " to"})
+		eq(t, "kagan sees", e.seenBy(PersonView(subK)), sorted(parent, sentReply, forged))
+		eq(t, "ayse sees", e.seenBy(PersonView(subA)), sorted(deliveredReply, question, answer, private))
+		// Two messages naming each other: both read, one conversation.
+		if rx, ry := e.row(x), e.row(y); !rx.Indexed || !ry.Indexed || rx.Thread != ry.Thread {
+			t.Fatalf("x %+v, y %+v", rx, ry)
+		}
+		eq(t, "the team sees", e.seenBy(TeamView), sorted(answer, x, y))
+		if n := e.count(`SELECT count(*) FROM threads`); n != 4 {
+			t.Fatalf("%d conversations, want 4", n)
+		}
+	})
+
 	t.Run("plus addressing: kagan.kivanc+x@ is kagan's, INFO+x@ the team's; the index keeps the address as it came", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))

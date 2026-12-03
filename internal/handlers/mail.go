@@ -680,7 +680,7 @@ func ServedType(contentType string) string {
 }
 
 // CleanFileName is an attachment's name without format characters (Unicode
-// Cf: the bidirectional controls that can make "fatura‮fdp.exe" read as
+// Cf: the bidirectional controls that can make "fatura\u202efdp.exe" read as
 // "fatura.pdf", U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, and the
 // zero-width and soft-hyphen ones) and without control characters.
 func CleanFileName(name string) string {

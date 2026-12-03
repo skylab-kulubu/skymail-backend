@@ -137,8 +137,8 @@ func (n namesOf) Of(_ context.Context, subs []string) map[string]string {
 
 var coreNames = namesOf{subUse: "Ayşe Yılmaz", subYK: "Kağan Kıvanç"}
 
-// newMailFixture indexes, through the real reader and the fake Graph (polls
-// at 08:25 and 10:00), the mail of a morning in info@ (times UTC,
+// newMailFixture indexes, through the real reader and the fake Graph (one
+// poll at 10:00), the mail of a morning in info@ (times UTC,
 // 2026-12-03):
 //
 //	08:00 m1        dis@example.com → Ayşe, with attachments: T1
@@ -196,7 +196,7 @@ func newMailFixture(t *testing.T) *mailFixture {
 			{Name: "logo.png", ContentType: "image/png", IsInline: true, ContentID: "<logo@x>", ContentBytes: pngBytes},
 			{Name: "rapor.pdf", ContentType: "application/pdf", ContentBytes: []byte("%PDF-1.7 rapor")},
 			{Name: "resim.svg", ContentType: "image/svg+xml", ContentBytes: []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`)},
-			{Name: "fatura‮fdp.exe", ContentType: "application/x-msdownload", ContentBytes: []byte("MZ")},
+			{Name: "fatura\u202efdp.exe", ContentType: "application/x-msdownload", ContentBytes: []byte("MZ")},
 		},
 	}
 	f.fake.Deliver(m1)
@@ -208,12 +208,8 @@ func newMailFixture(t *testing.T) *mailFixture {
 	seven := 7
 	f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "spam@example.com"}, To: []graph.EmailAddress{{Address: ayse}},
 		Subject: "Kazandınız", SCL: &seven, ReceivedAt: at(8, 20), HTML: "<p>ödül</p>"})
-	// m1 is indexed before the reply is sent: a reply's sent copy and its
-	// parent in one page do not meet (the reader takes Sent Items first).
-	f.clock = at(8, 25)
-	if err := r.Poll(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// m1 and the reply are read in one poll, on one page: the reply's sent
+	// copy still joins m1's conversation.
 	f.clock = at(8, 30)
 	reply := map[string]any{"message": map[string]any{
 		"subject":       "Re: Sponsor görüşmesi",
@@ -493,7 +489,7 @@ func TestMailRoutes(t *testing.T) {
 		check(svg.URL+"?inline=1", "application/octet-stream", "attachment", true, []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`))
 		check(exe.URL, "application/octet-stream", "attachment", true, []byte("MZ"))
 		resp, _ := f.fetch("GET", exe.URL, subUse, "")
-		if d := resp.Header.Get("Content-Disposition"); !strings.Contains(d, "faturafdp.exe") || strings.ContainsRune(d, '‮') {
+		if d := resp.Header.Get("Content-Disposition"); !strings.Contains(d, "faturafdp.exe") || strings.ContainsRune(d, '\u202e') {
 			t.Errorf("bidi name: %q", d)
 		}
 		f.status("GET", base+"/attachments/fake-attachment-999999", subUse, "", 404, "mail.attachment_not_found")
