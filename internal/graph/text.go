@@ -2,6 +2,7 @@ package graph
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/net/html"
@@ -57,11 +58,11 @@ func HTMLText(source string) string {
 					}
 					continue
 				}
-				if t[0] == ' ' || t[0] == '\n' || t[0] == '\t' {
+				if first, _ := utf8.DecodeRuneInString(t); unicode.IsSpace(first) {
 					out.WriteByte(' ')
 				}
 				out.WriteString(strings.Join(strings.Fields(t), " "))
-				if last := t[len(t)-1]; last == ' ' || last == '\n' || last == '\t' {
+				if last, _ := utf8.DecodeLastRuneInString(t); unicode.IsSpace(last) {
 					out.WriteByte(' ')
 				}
 			}
