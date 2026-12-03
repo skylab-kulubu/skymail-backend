@@ -18,6 +18,7 @@ type Metrics struct {
 	messages    map[string]int64
 	classes     map[string]int64
 	hints       map[string]int64
+	sends       map[string]int64
 	reconciled  int64
 	lagSeconds  float64
 	lastSuccess time.Time
@@ -25,7 +26,7 @@ type Metrics struct {
 
 // NewMetrics counts for a reader in mode.
 func NewMetrics(mode Mode) *Metrics {
-	return &Metrics{mode: mode, polls: map[string]int64{}, messages: map[string]int64{}, classes: map[string]int64{}, hints: map[string]int64{}}
+	return &Metrics{mode: mode, polls: map[string]int64{}, messages: map[string]int64{}, classes: map[string]int64{}, hints: map[string]int64{}, sends: map[string]int64{}}
 }
 
 func (m *Metrics) poll(result string, at time.Time) {
@@ -64,6 +65,9 @@ func (m *Metrics) add(c Counts) {
 	for k, v := range c.Hints {
 		m.hints[k] += v
 	}
+	for k, v := range c.Sends {
+		m.sends[k] += v
+	}
 	if c.lagSet {
 		m.lagSeconds = c.Lag.Seconds()
 	}
@@ -96,6 +100,7 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	family("skymail_reader_messages_total", "Messages the reader listed, by what became of them (indexed, duplicate, known, draft, outbox, before_opening, gone, body_too_large, junk_changed, unindexable; dry-run: would_index).", m.messages, "result")
 	family("skymail_reader_classified_total", "Indexed messages by class (person, team, person_team).", m.classes, "class")
 	family("skymail_reader_hints_total", "Team-view hints given (bcc, released_address).", m.hints, "hint")
+	family("skymail_reader_send_checks_total", "SkyMail's sends checked against their sent copies: confirmed, or from_mismatch (the alarm: it left from another address than asked).", m.sends, "result")
 	write("# HELP skymail_reader_reconciliations_total Nightly 7-day passes done.\n# TYPE skymail_reader_reconciliations_total counter\n")
 	write("skymail_reader_reconciliations_total{mode=%q} %d\n", string(m.mode), m.reconciled)
 	write("# HELP skymail_reader_lag_seconds How long after it arrived the newest message of the last poll that indexed one was indexed.\n# TYPE skymail_reader_lag_seconds gauge\n")

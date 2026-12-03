@@ -58,7 +58,19 @@ func NewMail(store *mail.Store, client *graph.Client, mailbox string, images *im
 	return &Mail{store: store, graph: client, mailbox: mailbox, images: images, now: now, remote: newRemoteCache()}
 }
 
-const scopeKey = "skymail_mail_scope"
+const (
+	scopeKey   = "skymail_mail_scope"
+	addressKey = "skymail_mail_address"
+)
+
+// ownAddress is the caller's active club address, as Own found it.
+func ownAddress(c fiber.Ctx) (string, error) {
+	address, ok := c.Locals(addressKey).(string)
+	if !ok || address == "" {
+		return "", mail.ErrNoActiveAddress
+	}
+	return address, nil
+}
 
 func scopeOf(c fiber.Ctx) (mail.Scope, error) {
 	scope, ok := c.Locals(scopeKey).(mail.Scope)
@@ -76,10 +88,12 @@ func (h *Mail) Own(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if _, err := h.store.ActiveAddress(c.Context(), who); err != nil {
+	address, err := h.store.ActiveAddress(c.Context(), who)
+	if err != nil {
 		return err
 	}
 	c.Locals(scopeKey, mail.PersonScope(who, true, "/v1/me"))
+	c.Locals(addressKey, address)
 	return c.Next()
 }
 

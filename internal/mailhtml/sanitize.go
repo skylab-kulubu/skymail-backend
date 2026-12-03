@@ -42,6 +42,11 @@ type Options struct {
 	// RemoteImage is the address SkyMail serves the nth remote image of the
 	// message at (the proxy); the original address never reaches the page.
 	RemoteImage func(n int) string
+	// Outgoing: the body is one a person sends (SPEC §7, ticket 15), not
+	// one shown. The same allow-list applies; a remote image keeps its
+	// http or https address (the recipient's client fetches it, SkyMail
+	// does not), off SkyMail's own site. RemoteImage is not used.
+	Outgoing bool
 }
 
 // Result is a safe body.
@@ -219,7 +224,16 @@ func (s *sanitizer) image(el *html.Node, raw string) {
 		return
 	}
 	host, ok := canonicalHost(u)
-	if !ok || hosts.Club(host) {
+	if !ok {
+		return
+	}
+	if s.opts.Outgoing {
+		if !contains(OwnHosts, host) {
+			el.Attr = append(el.Attr, html.Attribute{Key: "src", Val: u.String()})
+		}
+		return
+	}
+	if hosts.Club(host) {
 		return
 	}
 	if s.opts.RemoteImage == nil || len(s.result.RemoteImages) >= MaxRemoteImages {

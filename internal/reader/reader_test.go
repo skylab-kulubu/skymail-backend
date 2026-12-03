@@ -525,6 +525,107 @@ func TestReader(t *testing.T) {
 		eq(t, "ayse sees", e.seenBy(PersonView(subA)), sorted(outlookIn, bccIn))
 	})
 
+	t.Run("every SkyMail send is checked against its sent copy: confirmed, or from_mismatch and the alarm", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
+		state := func(id string) (string, bool, bool) {
+			t.Helper()
+			var st string
+			var checked, linked bool
+			if err := db.Pool.QueryRow(ctx, `SELECT state, checked_at IS NOT NULL, message_id IS NOT NULL FROM sends WHERE id = $1`, id).Scan(&st, &checked, &linked); err != nil {
+				t.Fatal(err)
+			}
+			return st, checked, linked
+		}
+		// send writes a send row and sends a draft carrying its UUID, as
+		// internal/send does.
+		send := func(id, from, to, subject string) {
+			t.Helper()
+			if _, err := db.Pool.Exec(ctx, `INSERT INTO sends (id, sender_sub, from_address, state) VALUES ($1, $2, $3, 'sent')`, id, subK, from); err != nil {
+				t.Fatal(err)
+			}
+			draft := e.graphCall("POST", "/messages", map[string]any{
+				"subject": subject, "from": map[string]any{"emailAddress": map[string]string{"address": from}},
+				"toRecipients":                  []map[string]any{{"emailAddress": map[string]string{"address": to}}},
+				"singleValueExtendedProperties": []map[string]string{{"id": graph.SendIDProperty, "value": id}},
+			})["id"].(string)
+			e.graphCall("POST", "/messages/"+draft+"/send", nil)
+		}
+		const good, bad, forged = "0b6f2d36-7a1e-4c55-9a51-6c9e0f6c0001", "0b6f2d36-7a1e-4c55-9a51-6c9e0f6c0002", "0b6f2d36-7a1e-4c55-9a51-6c9e0f6c0003"
+		e.clock = now0.Add(-20 * time.Minute)
+		// kagan to ayse: the sent copy and the copy delivered back.
+		send(good, kagan, ayse, "Dogru adres")
+		// Microsoft changes what sending as an alias does: info@ it is.
+		e.fake.IgnoreFrom(true)
+		e.clock = now0.Add(-15 * time.Minute)
+		send(bad, kagan, dis, "Yanlis adres")
+		e.fake.IgnoreFrom(false)
+		// Someone who learnt a send's UUID mails it in: a received message
+		// never checks or opens a send.
+		if _, err := db.Pool.Exec(ctx, `INSERT INTO sends (id, sender_sub, from_address, state) VALUES ($1, $2, $3, 'sent')`, forged, subK, kagan); err != nil {
+			t.Fatal(err)
+		}
+		forgedIn := e.deliver(fakegraph.Inbound{To: addr(ayse), Subject: "Sahte UUID",
+			Properties: []graph.ExtendedProperty{{ID: graph.SendIDProperty, Value: forged}}})
+		e.clock = now0
+		e.poll()
+
+		var goodSent, goodIn, badSent string
+		for _, m := range e.fake.Messages() {
+			sent := m.ParentFolderID == fakegraph.FolderID(graph.FolderSentItems)
+			switch {
+			case *m.Subject == "Dogru adres" && sent:
+				goodSent = m.ID
+			case *m.Subject == "Dogru adres":
+				goodIn = m.ID
+				if m.Property(graph.SendIDProperty) != "" {
+					t.Fatal("the delivered copy carries the send UUID")
+				}
+			case *m.Subject == "Yanlis adres":
+				badSent = m.ID
+				if m.From.EmailAddress.Address != info {
+					t.Fatalf("IgnoreFrom: %v", m.From)
+				}
+			}
+		}
+		if st, checked, linked := state(good); st != "confirmed" || !checked || !linked {
+			t.Fatalf("the good send: %s %v %v", st, checked, linked)
+		}
+		eq(t, "its sent copy: kagan's, by the UUID", e.views(goodSent), []string{"person:" + subK + " sent"})
+		eq(t, "its delivered copy: ayse's, not by the UUID", e.views(goodIn), []string{"person:" + subA + " to"})
+		if n := e.count(`SELECT count(*) FROM messages WHERE send_id IS NOT NULL`); n != 2 {
+			t.Fatalf("%d messages carry a send UUID; only the two sent copies may", n)
+		}
+		if st, checked, linked := state(bad); st != "from_mismatch" || !checked || !linked {
+			t.Fatalf("the bad send: %s %v %v", st, checked, linked)
+		}
+		eq(t, "the mismatched copy stays its sender's", e.views(badSent), []string{"person:" + subK + " sent"})
+		if st, checked, _ := state(forged); st != "sent" || checked {
+			t.Fatalf("a received message changed a send: %s %v", st, checked)
+		}
+		eq(t, "the forged UUID opens nothing", e.views(forgedIn), []string{"person:" + subA + " to"})
+		e.metric(`skymail_reader_send_checks_total{mode="on",result="confirmed"} 1`,
+			`skymail_reader_send_checks_total{mode="on",result="from_mismatch"} 1`)
+		logs := e.logs.String()
+		if !strings.Contains(logs, `"event":"send_from_mismatch"`) || !strings.Contains(logs, bad) || strings.Count(logs, "send_from_mismatch") != 1 {
+			t.Fatalf("the alarm: %s", logs)
+		}
+		e.noPersonalData("Dogru adres", "Yanlis adres", "Sahte UUID")
+
+		// The nightly pass reads them again: the first check stands, no
+		// second alarm.
+		if _, err := db.Pool.Exec(ctx, `UPDATE reader_state SET last_reconciled_at = $1`, now0.Add(-48*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		e.clock = now0.Add(20 * time.Hour)
+		e.poll()
+		if st, _, _ := state(bad); st != "from_mismatch" || strings.Count(e.logs.String(), "send_from_mismatch") != 1 {
+			t.Fatalf("checked again: %s", st)
+		}
+	})
+
 	t.Run("Graph throttled, unavailable, then back; the failure is recorded without names", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))

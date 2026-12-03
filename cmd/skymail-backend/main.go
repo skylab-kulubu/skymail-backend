@@ -1,7 +1,8 @@
 // Command skymail-backend is SkyMail's API: the club addresses of YK members
 // and the shared info@ mailbox (e-skylab ADR-0100). So far:
 // liveness, readiness, metrics, the API docs, /v1/me, the club address
-// mapping behind Keycloak, and the reader that indexes info@.
+// mapping behind Keycloak, the reader that indexes info@, reading
+// "Benim postalarım" and sending from it.
 package main
 
 import (
@@ -27,6 +28,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
+	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/pkg/validator"
 )
 
@@ -69,6 +71,10 @@ func main() {
 	readerMode, err := reader.ModeFromEnv(config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid reader configuration")
+	}
+	sendLimits, err := send.LimitsFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid sending limits")
 	}
 	graphClient, err := newGraphClient(cfg.Graph, readerMode, config.Value)
 	if err != nil {
@@ -118,6 +124,11 @@ func main() {
 		go mailReader.Run(stop)
 	}
 
+	// Sending from a person's club address (ticket 15).
+	sendMetrics := send.NewMetrics()
+	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
+		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
+
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:      readiness,
@@ -125,6 +136,8 @@ func main() {
 		Addresses:      handlers.NewAddresses(addressStore, time.Now),
 		ReaderMetrics:  readerMetrics,
 		Mail:           handlers.NewMail(mail.NewStore(db), graphClient, addresses.Mailbox, imageproxy.New(), time.Now),
+		Send:           handlers.NewSend(sendService),
+		SendMetrics:    sendMetrics,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -157,8 +170,8 @@ const (
 // application's certificate (graph; production). The certificate
 // (GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_KEY, GRAPH_CLIENT_CERT) is
 // required by the reader unless it is off; with the reader off and no
-// certificate there is no client, and the bodies and attachments of the
-// mail routes answer 503.
+// certificate there is no client: the bodies and attachments of the mail
+// routes and sending answer 503.
 func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) string) (*graph.Client, error) {
 	if mode == config.GraphFake {
 		return fakegraph.New(addresses.Mailbox).Graph(), nil

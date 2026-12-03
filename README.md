@@ -4,7 +4,7 @@ SkyMail'in arka ucu: YK üyelerinin kulüp adresleri (`ad.soyad@yildizskylab.com
 
 SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
 
-Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür) ve "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur). Gönderim ve ekip kutusu sıradaki biletlerle gelir.
+Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür), "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur) ve kişinin kendi kulüp adresinden yeni posta göndermesi (ekler, sınırlar, gönderim sonrası `from` denetimi). Yanıt/ilet, taslak/imza ve ekip kutusu (`info@` adına gönderim dahil) sıradaki biletlerle gelir.
 
 ## Uçlar
 
@@ -34,6 +34,8 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 | `POST /v1/me/trash/empty` | Çöpteki iletileri görünümden kalıcı gizler; `info@`'da kalırlar. |
 | `GET /v1/me/search?q=…` | Tam metin arama (konu, gönderen, Kime/Bilgi, düz metin) + listenin süzgeçleri; konuşma döner. |
 | `GET /v1/me/counts` | Görünüm başına okunmamış konuşma sayısı (rozetler). |
+| `POST /v1/me/messages` | Yeni posta, çağıranın kendi etkin kulüp adresinden: `application/json` ya da `multipart/form-data` (`message` parçası + `attachments` dosyaları). `Idempotency-Key` başlığı zorunlu. 202 ve gönderim kaydı. |
+| `GET /v1/me/sends?state=…`, `GET /v1/me/sends/{id}` | Çağıranın gönderimleri: durum (`sending`, `sent`, `unknown`, `failed`, `confirmed`, `from_mismatch`), sayılar, bulunduysa gönderilmiş kopyanın ileti kimliği. İçerik yok. |
 | `GET /v1/people` | DK: etkin adresi olan herkes. `skymail:read`. |
 | `GET /v1/people/{sub}/threads`, `…/threads/{id}`, `…/messages/{id}`, `…/messages/{id}/attachments/{aid}`, `…/messages/{id}/remote-images/{n}`, `…/search` | DK: bir kişinin "Benim postalarım"ı, salt okur; açış denetim kaydına. `skymail:read`. |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (OpenAPI 3.1, `docs/` koddaki açıklamalardan üretilir). |
@@ -101,7 +103,7 @@ Kulüp alan adındaki adresler karşılaştırılırken yerel kısım ilk `+`'da
 
 #### Tablolar
 
-`address_periods`, `sends` (bilet 15 genişletir), `threads`, `messages` (değişmez kimlik, `internetMessageId`, yön, konuşma, tarih, konu, gönderen, alıcılar, Bcc yalnız gönderilmiş kopyada, ön izleme, düz metin, ekli, önem, junk, SCL, ipucu, sınıf, gönderim UUID'si (yalnız gönderilmiş kopyada), `In-Reply-To`, `References`), `access`, `reader_state` (kip başına açılış (yalnız `on`), işaret, son yoklama, son hata, son gece uzlaştırması).
+`address_periods`, `sends` (gönderim UUID'si, gönderen, `from`; bilet 15: durum, hata, taslak kimliği, `Idempotency-Key` ve istek özeti, alıcı/ek sayısı, boyut, gönderim ve denetim zamanı, bulunan gönderilmiş kopya), `threads`, `messages` (değişmez kimlik, `internetMessageId`, yön, konuşma, tarih, konu, gönderen, alıcılar, Bcc yalnız gönderilmiş kopyada, ön izleme, düz metin, ekli, önem, junk, SCL, ipucu, sınıf, gönderim UUID'si (yalnız gönderilmiş kopyada), `In-Reply-To`, `References`), `access`, `reader_state` (kip başına açılış (yalnız `on`), işaret, son yoklama, son hata, son gece uzlaştırması).
 
 #### Metrikler
 
@@ -136,9 +138,25 @@ SPEC §6.4–6.6, bilet 14; `internal/mail`, `internal/mailhtml`, `internal/imag
 
 **Graph:** gövde ve ekler her açışta Graph'tan (`SKYMAIL_GRAPH`); ileti `info@`'da yoksa dizindeki düz metin `body_unavailable: true` ile döner; Graph cevap vermezse 503 (`Retry-After: 5`). `SKYMAIL_GRAPH=graph`, okuyucu kapalı ve sertifika yokken gövde ve ekler 503.
 
+### Gönderme (yeni posta)
+
+SPEC §7.1, ADR-0100 karar 7, bilet 15; `internal/send`, `internal/graph/send.go`, `internal/handlers/send.go`. `info@` adına ve ekip gönderimi bilet 18, yanıt/ilet 16, taslak 17.
+
+- **Kimden:** yalnız çağıranın kendi **etkin** kulüp adresi, olduğu gibi (`from`; başka adres, `info@` ya da işlev adı, artı etiketi, görünen adlı biçim 403 `mail.from_not_allowed`). Adres `send`'den hemen önce yeniden denetlenir: taslak yazılırken bırakıldıysa hiçbir şey gitmez, taslak silinir (403 `mail.no_active_address`). Görünen ad çağıranın token'daki `name`'i; `@` (tam genişlikli ve küçük biçimleri dahil), `<`, `>`, `"` ya da kodlanmış sözcük (`=?`) içeriyorsa konmaz. Reply-To, Sender ya da başka başlık alınmaz: bilinmeyen alan 400 `mail.bad_message`. Adresi olan DK üyesi kendi adresinden gönderir; başkası adına hiç (`/v1/people` altında yazma 403).
+- **Graph:** JSON taslak (`POST /users/info@/messages`, `from` açıkça, gönderim UUID'si genişletilmiş özellikte) → ekler (3 MB'tan küçüğü tek istekte, 3 MB ve üstü upload session, parçalar 3,2 MB; upload adresi yalnız Graph/Exchange'inse, token gitmez) → `send`. MIME yok. POST'lar yalnız 429'da yeniden denenir: 5xx ya da kopan bağlantıdan sonra yeniden göndermek çift taslak ya da çift posta olur.
+- **Başlık enjeksiyonu:** konu, alıcı adları ve adresleri satır sonu ve denetim karakteri (C0, DEL, C1, U+2028/2029) taşıyamaz (400); adres çıplak `ad@alan` olmalı (görünen ad, grup, köşeli ayraç yok), yerel kısım ≤ 64, toplam ≤ 254.
+- **Gövde:** HTML okuma bölmesinin izin listesinden geçer (`mailhtml`, `Outgoing`: betik, olay, form, çerçeve yok; bağlantı http/https/mailto, SkyMail'in kendi sitesine değil; görsel yalnız uzak http/https, `cid:`/`data:`/göreli atılır). Düz metin de olur. En çok 1 MB.
+- **Ekler:** en çok 25 ek; ekler ve gövde birlikte 25 MB (413 `mail.too_large`). Program ve betik gönderilmez (400 `mail.attachment_blocked`): uzantı Gmail'in ve Exchange Online Protection'ın varsayılan ortak ek süzgecinin birleşimi (`exe`, `js`, `ps1`, `lnk`, `iso`, `docm` …; son uzantı, büyük/küçük harf fark etmez), içerik PE/ELF/Mach-O ile başlıyorsa adı ne olursa olsun. Arşiv açılmaz; giden her postayı EOP zararlı yazılım için tarar (SkyMail'de ClamAV yok). Dosya adından yol, biçim (yön denetimleri) ve denetim karakterleri atılır, `:` `_` olur (NTFS akış adı: `rapor.pdf:x.exe` → `rapor.pdf_x.exe`, uzantısıyla reddedilir); içerik türü yalnız ortam türü olarak okunabiliyorsa alınır (parametresiz; `multipart/*` ve `message/*` alınmaz), yoksa uzantıdan. Upload parçasında yönlendirme izlenmez. Taslak JSON'unda HTML kaçışlanmaz (`<` olduğu gibi: Graph'ın 4 MB isteğine karşı).
+- **Sınırlar** (kişi başına, ayar): dakikada 10 gönderim isteği (yeni gönderim, aynı anahtarla tekrar ya da yeniden deneme: alınan her istek `send_requests`'e yazılır, kişinin bir dakikadan eski satırları bir sonraki isteğinde silinir; hâlâ gönderilmekte olanın tekrarı sayılmaz), herhangi 24 saatte 300 alıcı (Exchange'in alıcı oranı sınırı gibi kayan pencere; başarısız gönderim sayılmaz), iletide 100 alıcı (To+Cc+Bcc, tekilleştirilmiş; 400 `mail.too_many_recipients`). Aşınca 429 `mail.rate_limited`, Türkçe ileti, `params.limit` ve ne zaman sığacağını söyleyen `Retry-After`. Kişinin kilidi altında sayılır: aynı anda gelen istekler sınırı aşamaz.
+- **Çift gönderim yok:** `Idempotency-Key` zorunlu (ileti başına yeni, ör. UUID; kişiye göre). Aynı anahtar ve aynı istek ilk gönderimin sonucunu döner (`Idempotent-Replayed: true`), Graph'a yeniden gitmez; başka bir iletiyle 422 `mail.idempotency_key_reused`; ilk gönderim sürerken 409 `mail.send_in_progress` (`Retry-After`). `failed` kayıt, hata geçici ise (Graph 429/408/5xx, zaman aşımı, ağ, token, veritabanı) aynı istek ve aynı anahtarla yeniden denenir: aynı kayıt ve UUID, son denemeden en az 30 sn sonra, toplam en çok 3 deneme; erken gelen istek `Retry-After` ile yanıtlanır. Kalıcı hata (Graph'ın başka 4xx'i, `ErrorSendAsDenied`, adres bırakıldı) yalnız yeniden yanıtlanır, Graph'a gitmez (`Retry-After` yok; yeni ileti yeni anahtar ister). Kayıtta `attempts`, `retryable`. Kayıt Graph'a gitmeden yazılır.
+- **Sonuç:** 202 ve kayıt. `sent`: Graph aldı. `unknown`: `send` net yanıt almadı (5xx, zaman aşımı); gitmiş olabilir, yeniden gönderilmez, okuyucu gönderilmiş kopyayı bulursa kapatır. `failed`: Graph bir adımı reddetti, hiçbir şey gitmedi, taslak silinir (502 `mail.send_failed`, 429'da 503 `mail.graph_busy`). Graph `ErrorSendAsDenied` → 409 `mail.send_as_denied` "Adresin Exchange'te henüz yok." (adres burada etkin ama takma ad Exchange'te değil). Sonuç kendi süresiyle (30 sn) kaydedilir, Graph'ın 10 dakikasından kalanla değil: süresi dolan gönderim de `unknown`/`failed` olarak yazılır. Yarıda kesilen (görev durdu) `sending` kayıt, son denemesinden 11 dk sonra kişinin bir sonraki gönderiminde `unknown` olur.
+- **Gönderim sonrası denetim:** okuyucu Gönderilmiş Öğeler'deki kopyayı UUID ile bulur (UUID yalnız gönderilmiş kopyada okunur; gelen iletideki UUID hiçbir şey açmaz ve kayda dokunmaz), `from`'unu istenenle karşılaştırır: `confirmed` ya da `from_mismatch` (alarm: `send_from_mismatch` hata satırı, yalnız gönderim UUID'si; `skymail_reader_send_checks_total{result="from_mismatch"}`). İlk bulunan kopya karar verir. Ön yüz kalıcı uyarıyı `GET /v1/me/sends?state=from_mismatch` ile gösterir.
+- **İçerik yok:** `sends` ve günlük konu, gövde, alıcı adresi ya da dosya adı tutmaz: durum, sayılar, boyut, `from`, Graph durum ve hata kodu, taslak kimliği.
+- **Metrik:** `skymail_send_total{result=sent|unknown|failed|send_as_denied|address_not_active|rate_limited|replayed|retried}`.
+
 ### Sahte Graph
 
-`SKYMAIL_GRAPH=fake` (`internal/graph/fakegraph`): bellek içi `info@` kutusu, Graph'ın HTTP dilini süreç içinde konuşur; gerçek `internal/graph` istemcisi ona karşı çalışır. Liste sorgusu (`$filter`, `$orderby`, `$select`, `$expand`, `$top`, `$skip`), taslak, `sendMail`, `send`, `createReply`/`createReplyAll`/`createForward`, ek (doğrudan en çok 3 MB, 3–150 MB upload session), ileti en çok 25 MB. Kiracı denemesinin bulguları: takma ad gönderebilir, başka adres `ErrorSendAsDenied`; `from` yazılmayan yanıt `info@`'dan, yeni `conversationId` ile (D2); kutuya Bcc ile gelen kopyada takma ad yok, yalnız `X-MS-Exchange-Organization-Recipient-P2-Type: Bcc` (D3); gönderim UUID'si yalnız gönderilmiş kopyada. Sandbox'ta takma ad sihirbazı koşmadığı için alan adındaki her adres takma addır. Kutu bellektedir: görev yeniden başlayınca boşalır, dizin kalır.
+`SKYMAIL_GRAPH=fake` (`internal/graph/fakegraph`): bellek içi `info@` kutusu, Graph'ın HTTP dilini süreç içinde konuşur; gerçek `internal/graph` istemcisi ona karşı çalışır. Liste sorgusu (`$filter`, `$orderby`, `$select`, `$expand`, `$top`, `$skip`), taslak, `sendMail`, `send`, `createReply`/`createReplyAll`/`createForward`, ek (doğrudan en çok 3 MB, 3–150 MB upload session), ileti en çok 25 MB. Testler için: belirli yola hata (`FailNextOn`), gönderimi `from`'a bakmadan kutudan çıkarma (`IgnoreFrom`: gönderim sonrası denetimin yakaladığı durum), gelen iletiye sahte özellik (`Inbound.Properties`). Kiracı denemesinin bulguları: takma ad gönderebilir, başka adres `ErrorSendAsDenied`; `from` yazılmayan yanıt `info@`'dan, yeni `conversationId` ile (D2); kutuya Bcc ile gelen kopyada takma ad yok, yalnız `X-MS-Exchange-Organization-Recipient-P2-Type: Bcc` (D3); gönderim UUID'si yalnız gönderilmiş kopyada. Sandbox'ta takma ad sihirbazı koşmadığı için alan adındaki her adres takma addır. Kutu bellektedir: görev yeniden başlayınca boşalır, dizin kalır.
 
 ## Ortam değişkenleri
 
@@ -153,7 +171,10 @@ SPEC §6.4–6.6, bilet 14; `internal/mail`, `internal/mailhtml`, `internal/imag
 | `TRUSTED_PROXY_RANGES` | | özel ve loopback aralıkları | `X-Forwarded-For`'una inanılan vekil aralıkları (virgülle CIDR ya da adres). |
 
 | `SKYMAIL_READER` | | `off` | Okuyucu: `off`, `dry-run` (okur ve sınıflar, yalnız kendi yerini yazar; sayaçlar ne dizine gireceğini söyler) ya da `on`. Başka değer başlatmayı durdurur. |
-| `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
+| `SKYMAIL_SEND_MESSAGES_PER_MINUTE` | | `10` | Kişinin dakikadaki ileti sınırı (1–30). |
+| `SKYMAIL_SEND_RECIPIENTS_PER_DAY` | | `300` | Kişinin herhangi 24 saatteki alıcı sınırı (1–10 000). |
+| `SKYMAIL_SEND_RECIPIENTS_PER_MESSAGE` | | `100` | İleti başına alıcı (To+Cc+Bcc) sınırı (1–500, günlükten büyük olamaz). |
+| `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri ve gönderim de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 
 ## Yerelde çalıştırma
 
