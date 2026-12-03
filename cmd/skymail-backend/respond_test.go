@@ -291,6 +291,95 @@ func TestRespondingToMessages(t *testing.T) {
 			t.Fatal("the draft was left, or the reply went")
 		}
 	})
+
+	run("a reply to one's own message sent with Bcc: the quote is SkyMail's, its Bcc never in it", func(t *testing.T) {
+		f.later()
+		m := msg(kagan, "Gizli alıcılı", "x@example.com")
+		m["bcc"] = []map[string]string{{"address": "gizli@example.com"}}
+		f.want(f.post(subYK, f.key(), m), 202, "")
+		f.clock = f.clock.Add(2 * time.Minute)
+		f.poll()
+		sent := f.sentCopies("Gizli alıcılı")
+		if len(sent) != 1 || len(sent[0].BccRecipients) != 1 {
+			t.Fatalf("%+v", sent)
+		}
+		// Exchange's own quote of the sender's copy shows its Bcc (the fake
+		// writes it so).
+		probe, err := f.fake.Graph().CreateResponse(ctx, addresses.Mailbox, sent[0].ID, graph.ReplyAll,
+			graph.Recipient{EmailAddress: graph.EmailAddress{Address: kagan}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if d, ok := f.fake.Message(probe); !ok || !strings.Contains(d.Body.Content, "gizli@example.com") {
+			t.Fatalf("the fake's quote: %+v", d.Body)
+		}
+		if err := f.fake.Graph().DeleteMessage(ctx, addresses.Mailbox, probe); err != nil {
+			t.Fatal(err)
+		}
+		var own int64
+		if err := f.db.Pool.QueryRow(ctx, `SELECT m.id FROM messages m JOIN access a ON a.message_id = m.id
+			WHERE m.subject = 'Gizli alıcılı' AND a.view = 'person:' || $1 AND m.direction = 'sent'`, subYK).Scan(&own); err != nil {
+			t.Fatal(err)
+		}
+		for _, kind := range []string{"reply-all", "forward"} {
+			f.clock = f.clock.Add(time.Minute)
+			subject := "Gizli " + kind
+			body := map[string]any{"subject": subject, "to": []map[string]string{{"address": "x@example.com"}}, "body": map[string]string{"content": "<p>Ek bilgi</p>"}}
+			f.want(f.respond(subYK, f.key(), kind, own, body), 202, "")
+			c := f.sentCopies(subject)
+			if len(c) != 1 || strings.Contains(c[0].Body.Content, "gizli@") || strings.Contains(c[0].Body.Content, "Bcc") ||
+				!strings.Contains(c[0].Body.Content, "<b>Kimden:</b>") || !strings.Contains(c[0].Body.Content, "<b>Kime:</b> x@example.com") ||
+				!strings.Contains(c[0].Body.Content, "Gizli alıcılı") || len(c[0].BccRecipients) != 0 {
+				t.Fatalf("%s: %+v\n%s", kind, c, c[0].Body.Content)
+			}
+		}
+	})
+
+	run("a forward whose draft's attachments come in pages: every one Graph put on it is taken off", func(t *testing.T) {
+		f.later()
+		f.fake.PageAttachments(1)
+		defer f.fake.PageAttachments(0)
+		m := map[string]any{"subject": "Sayfalı", "to": []map[string]string{{"address": "x@example.com"}}, "body": map[string]string{"content": "<p>x</p>"}}
+		f.want(f.respond(subYK, f.key(), "forward", teklif, m), 202, "")
+		c := f.sentCopies("Sayfalı")
+		if len(c) != 1 || len(c[0].Attachments) != 1 || c[0].Attachments[0].Name != "teklif.pdf" {
+			t.Fatalf("%+v", c)
+		}
+	})
+
+	run("an attachment SkyMail did not put on the draft: nothing goes, the draft is deleted", func(t *testing.T) {
+		f.later()
+		// Graph answers one taking-off as done but keeps the attachment.
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if r.Method == "DELETE" && strings.Contains(r.URL.Path, "/attachments/") {
+				f.fake.FailNext(1, 404, "ErrorItemNotFound", "")
+			}
+			return nil
+		}))
+		m := map[string]any{"subject": "Fazla ekli", "to": []map[string]string{{"address": "x@example.com"}}, "body": map[string]string{"content": "<p>x</p>"}}
+		a := f.respond(subYK, f.key(), "forward", teklif, m)
+		restore()
+		f.want(a, 502, "mail.send_failed")
+		var failure, draft string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT coalesce(error, ''), coalesce(draft_id, '') FROM sends WHERE state = 'failed' AND sender_sub = $1
+			ORDER BY created_at DESC LIMIT 1`, subYK).Scan(&failure, &draft); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f.fake.Message(draft); ok || failure != "unexpected_attachment" || len(f.sentCopies("Fazla ekli")) != 0 || strings.Contains(a.body, `"retryable":true`) {
+			t.Fatalf("%s %s: %s", failure, draft, a.body)
+		}
+	})
+
+	run("a quote counts in the person's bytes", func(t *testing.T) {
+		f.later()
+		before := f.count(`SELECT coalesce(sum(size_bytes), 0)::int FROM sends WHERE sender_sub = $1`, subYK)
+		a := f.respond(subYK, f.key(), "reply", teklif, map[string]any{"subject": "Boyut", "body": map[string]string{"content": "x"}})
+		f.want(a, 202, "")
+		size := f.count(`SELECT coalesce(sum(size_bytes), 0)::int FROM sends WHERE sender_sub = $1`, subYK) - before
+		if c := f.sentCopies("Boyut"); len(c) != 1 || size < len(c[0].Body.Content)-100 {
+			t.Fatalf("%d bytes recorded for a body of %d", size, len(c[0].Body.Content))
+		}
+	})
 }
 
 // postResponseForm posts m with files as sub's reply (kind) to the message

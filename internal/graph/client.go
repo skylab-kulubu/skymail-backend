@@ -275,23 +275,44 @@ func (c *Client) attachmentsLink(mailbox, messageID string) string {
 	return c.user(mailbox) + "/messages/" + url.PathEscape(messageID) + "/attachments"
 }
 
-// Attachments are a message's attachments without their content. ErrGone
-// when the message is no longer there.
+// maxAttachmentPages bounds the pages of one message's attachment list:
+// Graph pages it (@odata.nextLink); a longer one is an error, never a list
+// cut short (a forward takes off every attachment Graph put on its draft).
+const maxAttachmentPages = 50
+
+// ErrTooManyPages is a list longer than SkyMail reads.
+var ErrTooManyPages = errors.New("graph: a list longer than SkyMail reads")
+
+// Attachments are a message's attachments without their content, every
+// page of them. ErrGone when the message is no longer there.
 func (c *Client) Attachments(ctx context.Context, mailbox, messageID string) ([]Attachment, error) {
-	raw, err := c.get(ctx, c.attachmentsLink(mailbox, messageID)+"?$select="+attachmentSelect, maxMeta, "")
-	if err != nil {
-		return nil, err
+	var all []Attachment
+	link := c.attachmentsLink(mailbox, messageID) + "?$select=" + attachmentSelect
+	for range maxAttachmentPages {
+		raw, err := c.get(ctx, link, maxMeta, "")
+		if err != nil {
+			return nil, err
+		}
+		var page struct {
+			Value []Attachment `json:"value"`
+			Next  string       `json:"@odata.nextLink"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			return nil, errors.New("graph: an attachment list that is not JSON")
+		}
+		for i := range page.Value {
+			page.Value[i].ContentBytes = nil
+		}
+		all = append(all, page.Value...)
+		if page.Next == "" {
+			return all, nil
+		}
+		if !strings.HasPrefix(page.Next, c.base+"/") {
+			return nil, ErrForeignLink
+		}
+		link = page.Next
 	}
-	var page struct {
-		Value []Attachment `json:"value"`
-	}
-	if err := json.Unmarshal(raw, &page); err != nil {
-		return nil, errors.New("graph: an attachment list that is not JSON")
-	}
-	for i := range page.Value {
-		page.Value[i].ContentBytes = nil
-	}
-	return page.Value, nil
+	return nil, ErrTooManyPages
 }
 
 // Attachment is one attachment of a message, its Content-ID and content

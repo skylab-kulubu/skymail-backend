@@ -20,6 +20,8 @@ type Metrics struct {
 	results map[string]int64
 	limited map[string]int64
 	near    map[string]int64
+	// left counts drafts a failed send left in info@'s Drafts.
+	left int64
 	// usage reads the mailbox's use and limits now (the service's store).
 	usage func(context.Context) (Usage, MailboxLimits, error)
 }
@@ -72,6 +74,17 @@ func (m *Metrics) nearLimit(limit string) {
 	m.near[limit]++
 }
 
+// draftLeft counts a draft a send left in Drafts: not deleted after a
+// failure, or made by Graph without its id read.
+func (m *Metrics) draftLeft() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.left++
+}
+
 // watch reads the mailbox's use through usage.
 func (m *Metrics) watch(usage func(context.Context) (Usage, MailboxLimits, error)) {
 	if m == nil {
@@ -111,6 +124,8 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	for _, name := range limitNames {
 		write("skymail_send_mailbox_near_limit_total{limit=%q} %d\n", name, m.near[name])
 	}
+	write("# HELP skymail_send_draft_left_total Drafts a failed send left in the mailbox's Drafts (not deleted, or made by Graph without its id read).\n# TYPE skymail_send_draft_left_total counter\n")
+	write("skymail_send_draft_left_total %d\n", m.left)
 	return n, nil
 }
 
