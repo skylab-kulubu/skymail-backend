@@ -93,9 +93,7 @@ func (r *Reader) Run(ctx context.Context) {
 	ticker := time.NewTicker(r.every)
 	defer ticker.Stop()
 	for {
-		if err := r.Poll(ctx); err != nil && ctx.Err() == nil {
-			r.logger.Warn().Str("error", FailureClass(err)).Msg("reader: the poll failed; the next one tries again")
-		}
+		_ = r.Poll(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -143,6 +141,9 @@ func (r *Reader) Poll(ctx context.Context) error {
 		r.logger.Debug().Msg("reader: another task is polling")
 	case err != nil:
 		r.metrics.poll("failed", r.now())
+		if ctx.Err() == nil {
+			r.logger.Warn().Str("error", FailureClass(err)).Msg("reader: the poll failed; the next one tries again")
+		}
 	default:
 		r.metrics.poll("ok", r.now())
 	}
