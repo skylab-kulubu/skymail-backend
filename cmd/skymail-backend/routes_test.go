@@ -12,6 +12,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 )
 
 type fakeDB struct{ err error }
@@ -112,5 +113,48 @@ func TestHealthcheckCommand(t *testing.T) {
 	}
 	if code := runHealthcheck([]string{"extra"}, func(string) string { return "" }, &stderr); code != 1 {
 		t.Fatalf("an argument was accepted: %d", code)
+	}
+}
+
+func TestMetricsCarryTheReader(t *testing.T) {
+	app := newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", "http://127.0.0.1:1/realms/e-skylab"),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		ReaderMetrics:  reader.NewMetrics(reader.ModeOn),
+	})
+	status, body := get(t, app, "/v1/metrics")
+	if status != 200 || !strings.Contains(body, `skymail_reader_reconciliations_total{mode="on"} 0`) || !strings.Contains(body, "skymail_ready 1") {
+		t.Fatalf("%d %s", status, body)
+	}
+}
+
+func TestGraphClientChoice(t *testing.T) {
+	env := func(values map[string]string) func(string) string {
+		return func(k string) string { return values[k] }
+	}
+	if c, err := newGraphClient("fake", reader.ModeOn, env(nil)); err != nil || c == nil {
+		t.Fatalf("fake: %v %v", c, err)
+	}
+	// Real Graph with the reader off needs no certificate yet.
+	if c, err := newGraphClient("graph", reader.ModeOff, env(nil)); err != nil || c != nil {
+		t.Fatalf("graph, reader off: %v %v", c, err)
+	}
+	// With the reader on, a missing certificate stops startup, naming the
+	// variable, never a value.
+	_, err := newGraphClient("graph", reader.ModeDryRun, env(map[string]string{"GRAPH_TENANT_ID": "tenant.example", "GRAPH_CLIENT_ID": "x"}))
+	if err == nil || !strings.Contains(err.Error(), "GRAPH_CLIENT_KEY is required") {
+		t.Fatalf("graph, reader dry-run, no key: %v", err)
+	}
+}
+
+func TestReaderMode(t *testing.T) {
+	for raw, want := range map[string]reader.Mode{"": reader.ModeOff, "off": reader.ModeOff, " on ": reader.ModeOn, "dry-run": reader.ModeDryRun} {
+		if got, err := reader.ModeFromEnv(func(string) string { return raw }); err != nil || got != want {
+			t.Fatalf("%q: %q %v", raw, got, err)
+		}
+	}
+	if _, err := reader.ModeFromEnv(func(string) string { return "yes" }); err == nil {
+		t.Fatal("an unknown mode was accepted")
 	}
 }

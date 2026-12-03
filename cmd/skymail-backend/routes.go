@@ -20,6 +20,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/yokeTH/gofiber-scalar/scalar/v3"
 )
 
@@ -33,6 +34,9 @@ type appDeps struct {
 	// Addresses serves the club address mapping; nil leaves its routes out
 	// (the tests that need no database).
 	Addresses *handlers.Addresses
+	// ReaderMetrics are the reader's counts on /v1/metrics; nil leaves them
+	// out.
+	ReaderMetrics *reader.Metrics
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -66,7 +70,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics))
 
 	v1 := app.Group("/v1", deps.Auth.Authenticate)
 	v1.Get("/me", me)
@@ -118,20 +122,23 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 	}
 }
 
-// metrics serves the Prometheus text format: whether the task serves and
-// whether its database answers.
-func metrics(readiness *health.Readiness) fiber.Handler {
+// metrics serves the Prometheus text format: whether the task serves,
+// whether its database answers, and what the reader did.
+func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
 			ready = 1
 		}
-		c.Set(fiber.HeaderCacheControl, "no-store")
-		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
-		return c.SendString(fmt.Sprintf(
+		var body strings.Builder
+		fmt.Fprintf(&body,
 			"# HELP skymail_up 1 while the process answers.\n# TYPE skymail_up gauge\nskymail_up 1\n"+
 				"# HELP skymail_ready 1 when the task is not shutting down and its database answers.\n# TYPE skymail_ready gauge\nskymail_ready %d\n",
-			ready))
+			ready)
+		_, _ = readerMetrics.WriteTo(&body)
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
+		return c.SendString(body.String())
 	}
 }
 

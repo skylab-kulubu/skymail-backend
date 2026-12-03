@@ -5,6 +5,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
+	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/source/iofs"
+	"github.com/jackc/pgx/v5"
+	dbmigrations "github.com/skylab-kulubu/skymail-backend/db/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -44,5 +49,56 @@ func TestRunRefusesADatabaseThatIsNotSkyMails(t *testing.T) {
 	_, err := migrations.Run(context.Background(), db.URL)
 	if err == nil || !strings.Contains(err.Error(), "not SkyMail's") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The reader's migration gives the addresses ticket 12 made their current
+// stretch: an active one open, a released one closed at its release.
+func TestReaderMigrationBackfillsAddressPeriods(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	source, err := iofs.New(dbmigrations.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrate.NewWithSourceInstance("iofs", source, db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = runner.Close() }()
+	if err := runner.Migrate(20261203170000); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO addresses (address, owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at, quarantine_until) VALUES
+			('aktif@yildizskylab.com', 'a', 'active', 'yk', '2026-01-01Z', '2026-01-02Z', NULL, NULL),
+			('birakilan@yildizskylab.com', 'b', 'released', 'yk', '2026-01-01Z', '2026-01-03Z', '2026-06-01Z', '2027-06-01Z'),
+			('bekleyen@yildizskylab.com', 'c', 'pending', 'yk', '2026-01-01Z', NULL, NULL, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.Run(ctx, db.URL); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Pool.Query(ctx, `SELECT address || ' ' || owner_sub || ' ' || to_char(active_from AT TIME ZONE 'UTC', 'MM-DD') || ' ' ||
+		coalesce(to_char(active_until AT TIME ZONE 'UTC', 'MM-DD'), 'open') FROM address_periods ORDER BY address`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"aktif@yildizskylab.com a 01-02 open", "birakilan@yildizskylab.com b 01-03 06-01"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("periods %q", got)
+	}
+	// And down again, every table of the reader gone.
+	if err := runner.Migrate(20261203170000); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE tablename IN
+		('address_periods', 'sends', 'threads', 'messages', 'access', 'reader_state')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d tables left %v", n, err)
 	}
 }
