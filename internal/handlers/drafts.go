@@ -147,16 +147,20 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 		if err != nil {
 			return err
 		}
-		orig, attachments, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward)
+		quote := a.Quote == nil || *a.Quote
+		orig, attachments, body, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward, quote)
 		if err != nil {
 			return err
 		}
 		base.To, base.Cc, base.Subject = send.Defaults(kind, orig, own, h.service.Mailbox())
-		answer = &send.Response{Kind: kind, Original: m.GraphID(), Quote: a.Quote == nil || *a.Quote}
+		answer = &send.Response{Kind: kind, Original: m.GraphID(), Quote: quote}
 		originalID = &a.MessageID
 		message, _ := r.Merge(base)
 		p, err := send.PrepareDraft(message, own, h.service.Limits())
 		if err != nil {
+			return err
+		}
+		if p, *answer, err = send.WithQuote(p, *answer, orig, body); err != nil {
 			return err
 		}
 		if kind == graph.Forward {

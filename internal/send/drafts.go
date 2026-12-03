@@ -181,7 +181,9 @@ func (r DraftRequest) Merge(d Draft) (m Message, body bool) {
 // d's, all of it uploaded when it was saved; its hash names the draft and
 // the revision sent.
 func (p Prepared) Saved(d Draft) Prepared {
-	p.Size, p.uploaded, p.carried = d.SizeBytes, d.SizeBytes, d.AttachmentCount
+	// Nothing more goes to Graph but the send UUID: all of it was counted
+	// as it was saved.
+	p.Size, p.uploaded, p.carried = d.SizeBytes, p.Outgoing, d.AttachmentCount
 	p.origin = "draft " + d.graphID + " revision " + strconv.Itoa(d.Revision)
 	p.Hash = p.hash()
 	return p
@@ -420,39 +422,44 @@ func attachmentsSize(list []DraftAttachment) int64 {
 
 // answerDraft writes a reply's or a forward's draft from from (as a send's,
 // but no UUID: that is written when it is sent) and answers its id, its
-// body and the bytes it carried.
+// body (the text, the original quoted below it as SkyMail writes it) and the
+// bytes it carried.
 func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepared, r Response) (string, graph.ItemBody, int64, error) {
-	draft, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
+	id, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
+	if errors.Is(err, graph.ErrDraftUnread) {
+		s.logger.Warn().Str("event", "draft_orphaned").Msg("Graph made a draft but its id was not read; it is left in Drafts")
+		s.metrics.draftLeft()
+	}
 	if err != nil {
 		return "", graph.ItemBody{}, 0, err
 	}
-	put, err := s.graph.Attachments(ctx, s.mailbox, draft.ID)
+	put, err := s.graph.Attachments(ctx, s.mailbox, id)
 	if err != nil {
-		return draft.ID, graph.ItemBody{}, 0, err
+		return id, graph.ItemBody{}, 0, err
 	}
 	for _, a := range put {
-		if err := s.graph.DeleteAttachment(ctx, s.mailbox, draft.ID, a.ID); err != nil {
-			return draft.ID, graph.ItemBody{}, 0, err
+		if err := s.graph.DeleteAttachment(ctx, s.mailbox, id, a.ID); err != nil {
+			return id, graph.ItemBody{}, 0, err
 		}
 	}
 	var size int64
 	for _, a := range r.Carried {
 		f, err := s.carried(ctx, r.Original, a, MaxMessageSize-size-p.Size)
 		if err != nil {
-			return draft.ID, graph.ItemBody{}, 0, err
+			return id, graph.ItemBody{}, 0, err
 		}
 		size += int64(len(f.Data))
-		if err := s.attach(ctx, draft.ID, f); err != nil {
-			return draft.ID, graph.ItemBody{}, 0, err
+		if err := s.attach(ctx, id, f); err != nil {
+			return id, graph.ItemBody{}, 0, err
 		}
 	}
 	body := p.Body
 	if r.Quote {
-		body = Quoted(p.Body, draft.Body)
+		body = Quoted(p.Body, r.quoted)
 	} else if body.ContentType != ContentHTML {
 		body = graph.ItemBody{ContentType: ContentHTML, Content: plainHTML(body.Content)}
 	}
-	return draft.ID, body, size, s.graph.UpdateDraft(ctx, s.mailbox, draft.ID, graph.DraftChange{
+	return id, body, size, s.graph.UpdateDraft(ctx, s.mailbox, id, graph.DraftChange{
 		ToRecipients: p.To, CcRecipients: p.Cc, BccRecipients: p.Bcc, Subject: p.Subject, Body: &body, Importance: p.Importance,
 	})
 }

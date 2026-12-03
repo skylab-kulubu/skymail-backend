@@ -40,7 +40,7 @@ var (
 	ErrMailboxRateLimited = apperrors.New("mail.mailbox_rate_limited", "Kulüp kutusunun gönderim sınırı doldu.", fiber.StatusTooManyRequests)
 	// ErrConcurrent is a send while another of the same person's is still
 	// being sent: one at a time (ticket 40).
-	ErrConcurrent = rateLimited("concurrent_sends", 1, "Önceki iletin hâlâ gönderiliyor; o gidince yenisini gönder.", concurrentWait)
+	ErrConcurrent = concurrent(concurrentWait)
 	// ErrKeyReused is an Idempotency-Key the sender used for another
 	// message.
 	ErrKeyReused = apperrors.New("mail.idempotency_key_reused",
@@ -92,9 +92,17 @@ const (
 	RetryGap    = 30 * time.Second
 )
 
-// concurrentWait is the Retry-After of a send refused while another of the
-// person's is being sent: a guess (a large upload takes longer).
+// concurrentWait is the Retry-After of a send refused while this task
+// serves another of the person's: a guess (a large upload takes longer).
+// One refused for a record only (sending, served by no request here: cut
+// off, or another task's) waits until that record would be cut off
+// (staleAfter after its last attempt).
 const concurrentWait = 5 * time.Second
+
+// concurrent is ErrConcurrent with Retry-After wait.
+func concurrent(wait time.Duration) error {
+	return rateLimited("concurrent_sends", 1, "Önceki iletin hâlâ gönderiliyor; o gidince yenisini gönder.", wait)
+}
 
 // The windows of the limits.
 const (
@@ -142,6 +150,7 @@ func scanSend(row pgx.Row) (Send, error) {
 // their windows.
 type Usage struct {
 	MessagesPerMinute        int
+	RecipientsPerDay         int
 	ExternalRecipientsPerDay int
 	BytesPerFiveMinutes      int64
 }
@@ -171,7 +180,8 @@ type Reservation struct {
 //     under its record (at most MaxAttempts, RetryGap after the last), the
 //     checks below applying as to a new send; any other answers again;
 //   - one send at a time: another of the sender's still sending is
-//     ErrConcurrent;
+//     ErrConcurrent, with Retry-After until it would be cut off (nothing
+//     is counted: the transaction is rolled back);
 //   - from must still be sub's active address (mail.ErrNoActiveAddress,
 //     ErrFromNotAllowed);
 //   - recipients in the last 24 hours (a failed send reached nobody and
@@ -179,8 +189,10 @@ type Reservation struct {
 //     counts: it was uploaded): ErrRateLimited with when it fits;
 //   - the mailbox's limits, everyone's sends together: messages Graph was
 //     asked to take in the last minute, bytes in the last 5 minutes,
-//     external recipients in the last 24 hours (ErrMailboxRateLimited
-//     with when it fits).
+//     recipients and external recipients in the last 24 hours
+//     (ErrMailboxRateLimited with when it fits).
+//
+// Bytes are the send's Outgoing (what goes to Graph), not its Size.
 func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits Limits, now time.Time) (Reservation, error) {
 	var out Reservation
 	reused := false
@@ -231,15 +243,18 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return err
 		}
 
-		// One at a time: a person's uploads (and the memory they take
+		// One at a time: a person's uploads (and the Graph copies of them
 		// here) are one message's (ticket 40). The one being retried is
-		// failed, not sending.
-		var busy bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM sends WHERE sender_sub = $1 AND state = 'sending')`, sub).Scan(&busy); err != nil {
+		// failed, not sending. This task serves none of the sender's (the
+		// handler holds a second one first): the record may be cut off, so
+		// it fits again when the record would be (no sooner, when it is
+		// another task's that is still sending).
+		var busySince *time.Time
+		if err := tx.QueryRow(ctx, `SELECT max(coalesce(last_attempt_at, created_at)) FROM sends WHERE sender_sub = $1 AND state = 'sending'`, sub).Scan(&busySince); err != nil {
 			return err
 		}
-		if busy {
-			return ErrConcurrent
+		if busySince != nil {
+			return concurrent(busySince.Add(staleAfter).Sub(now))
 		}
 
 		var address string
@@ -279,8 +294,9 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 		if err != nil {
 			return err
 		}
-		// Graph is asked: the mailbox's minute and the uploads count it.
-		_, err = tx.Exec(ctx, `INSERT INTO send_attempts (sender_sub, at, bytes) VALUES ($1, $2, $3)`, sub, now, p.Size-p.uploaded)
+		// Graph is asked: the mailbox's minute and the uploads count it, as
+		// it goes; what its draft uploaded when it was saved was counted then.
+		_, err = tx.Exec(ctx, `INSERT INTO send_attempts (sender_sub, at, bytes) VALUES ($1, $2, $3)`, sub, now, max(p.Outgoing-p.uploaded, 0))
 		return err
 	})
 	if err == nil && reused {
@@ -337,18 +353,18 @@ func checkDay(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Lim
 // checkUploadsAndMailbox refuses a send over the person's bytes of 5
 // minutes (ErrRateLimited) or over one of the mailbox's limits, everyone's
 // sends together (ErrMailboxRateLimited): the messages Graph was asked to
-// take in the last minute, the bytes of 5 minutes, the external recipients
-// of 24 hours (a failed send reached nobody: not counted). Each says when it
-// would fit. It answers the mailbox's use with the send; the tries older
-// than 5 minutes are deleted (under the mailbox's lock). What a send
-// uploads is its size but what its draft uploaded when it was saved
-// (p.uploaded, counted then).
+// take in the last minute, the bytes of 5 minutes (as they go: Outgoing),
+// the recipients and the external recipients of 24 hours (a failed send
+// reached nobody: not counted). Each says when it would fit. It answers the
+// mailbox's use with the send; the tries older than 5 minutes are deleted
+// (under the mailbox's lock). What a send uploads is what goes to Graph but
+// what its draft uploaded when it was saved (p.uploaded, counted then).
 func checkUploadsAndMailbox(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time) (Usage, error) {
 	mine, all, minute, err := uploadWindowOf(ctx, tx, sub, now)
 	if err != nil {
 		return Usage{}, err
 	}
-	upload := p.Size - p.uploaded
+	upload := max(p.Outgoing-p.uploaded, 0)
 	if err := checkBytes(mine, all, upload, limits, now); err != nil {
 		return Usage{}, err
 	}
@@ -357,20 +373,22 @@ func checkUploadsAndMailbox(ctx context.Context, tx pgx.Tx, sub string, p Prepar
 		return Usage{}, mailboxLimited(LimitMessagesPerMinute, box.MessagesPerMinute,
 			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutudan dakikada en çok %d ileti gidebilir.", box.MessagesPerMinute), wait)
 	}
-	day, err := uses(ctx, tx, `
-		SELECT coalesce(last_attempt_at, created_at) AS at, external_recipients FROM sends
-		WHERE state <> 'failed' AND external_recipients > 0 AND coalesce(last_attempt_at, created_at) > $1
-		ORDER BY at`, now.Add(-dayWindow))
+	day, external, err := recipientsOfDay(ctx, tx, now)
 	if err != nil {
 		return Usage{}, err
 	}
-	if wait, ok := fit(day, int64(p.External), int64(box.ExternalRecipientsPerDay), dayWindow, now); !ok {
+	if wait, ok := fit(day, int64(p.Recipients), int64(box.RecipientsPerDay), dayWindow, now); !ok {
+		return Usage{}, mailboxLimited(LimitRecipientsPerDay, box.RecipientsPerDay,
+			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutudan 24 saatte en çok %d alıcıya gönderilebilir.", box.RecipientsPerDay), wait)
+	}
+	if wait, ok := fit(external, int64(p.External), int64(box.ExternalRecipientsPerDay), dayWindow, now); !ok {
 		return Usage{}, mailboxLimited(LimitExternalRecipientsPerDay, box.ExternalRecipientsPerDay,
 			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutudan 24 saatte en çok %d dış alıcıya gönderilebilir.", box.ExternalRecipientsPerDay), wait)
 	}
 	return Usage{
 		MessagesPerMinute:        len(minute) + 1,
-		ExternalRecipientsPerDay: int(total(day)) + p.External,
+		RecipientsPerDay:         int(total(day)) + p.Recipients,
+		ExternalRecipientsPerDay: int(total(external)) + p.External,
 		BytesPerFiveMinutes:      total(all) + upload,
 	}, nil
 }
@@ -444,6 +462,32 @@ func (s *Store) ReserveUpload(ctx context.Context, sub string, n int64, limits L
 	})
 }
 
+// recipientsOfDay reads everyone's sends of the last 24 hours that may have
+// gone out (a failed one reached nobody), oldest first: their recipients,
+// and their external recipients (only the sends that had any).
+func recipientsOfDay(ctx context.Context, tx pgx.Tx, now time.Time) (all, external []use, err error) {
+	rows, err := tx.Query(ctx, `
+		SELECT coalesce(last_attempt_at, created_at) AS at, recipients, external_recipients FROM sends
+		WHERE state <> 'failed' AND coalesce(last_attempt_at, created_at) > $1
+		ORDER BY at`, now.Add(-dayWindow))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var at time.Time
+		var n, ext int64
+		if err := rows.Scan(&at, &n, &ext); err != nil {
+			return nil, nil, err
+		}
+		all = append(all, use{at: at, n: n})
+		if ext > 0 {
+			external = append(external, use{at: at, n: ext})
+		}
+	}
+	return all, external, rows.Err()
+}
+
 // MailboxUsage is how much of the mailbox's limits is used now, for the
 // metrics.
 func (s *Store) MailboxUsage(ctx context.Context, now time.Time) (Usage, error) {
@@ -451,10 +495,10 @@ func (s *Store) MailboxUsage(ctx context.Context, now time.Time) (Usage, error) 
 	err := s.db.QueryRow(ctx, `
 		SELECT (SELECT count(*) FROM send_attempts WHERE message AND at > $1),
 			(SELECT coalesce(sum(bytes), 0) FROM send_attempts WHERE at > $2),
-			(SELECT coalesce(sum(external_recipients), 0) FROM sends
-				WHERE state <> 'failed' AND external_recipients > 0 AND coalesce(last_attempt_at, created_at) > $3)`,
+			coalesce(sum(recipients), 0), coalesce(sum(external_recipients), 0)
+		FROM sends WHERE state <> 'failed' AND coalesce(last_attempt_at, created_at) > $3`,
 		now.Add(-minuteWindow), now.Add(-uploadWindow), now.Add(-dayWindow)).
-		Scan(&u.MessagesPerMinute, &u.BytesPerFiveMinutes, &u.ExternalRecipientsPerDay)
+		Scan(&u.MessagesPerMinute, &u.BytesPerFiveMinutes, &u.RecipientsPerDay, &u.ExternalRecipientsPerDay)
 	return u, err
 }
 

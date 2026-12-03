@@ -16,7 +16,8 @@ ALTER TABLE sends
 CREATE INDEX sends_attempted ON sends ((coalesce(last_attempt_at, created_at))) WHERE state <> 'failed';
 
 -- Every time Graph was asked to take a send (a new send, a retry), with
--- what it uploaded (body and attachments): the mailbox's messages a minute,
+-- what it uploaded (body and attachments as they went: an attachment under
+-- 3 MB in base64, a larger one as it is): the mailbox's messages a minute,
 -- and the bytes of 5 minutes, a person's and the mailbox's. A failed try
 -- counts too: Graph counts the upload, not the send. Rows older than 5
 -- minutes are deleted at the next send.
