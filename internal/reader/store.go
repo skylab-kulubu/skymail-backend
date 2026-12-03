@@ -131,10 +131,10 @@ func (s *Store) RecordPoll(ctx context.Context, mailbox string, mode Mode, t tim
 	}
 	_, err := s.db.Exec(ctx, `
 		INSERT INTO reader_state (mailbox, mode, last_poll_at, last_success_at, last_error)
-		VALUES ($1, $2, $3, CASE WHEN $4::text IS NULL THEN $3 END, $4)
-		ON CONFLICT (mailbox, mode) DO UPDATE SET last_poll_at = $3,
-			last_success_at = CASE WHEN $4::text IS NULL THEN $3 ELSE reader_state.last_success_at END,
-			last_error = $4`,
+		VALUES ($1, $2, $3::timestamptz, CASE WHEN $4::text IS NULL THEN $3::timestamptz END, $4::text)
+		ON CONFLICT (mailbox, mode) DO UPDATE SET last_poll_at = $3::timestamptz,
+			last_success_at = CASE WHEN $4::text IS NULL THEN $3::timestamptz ELSE reader_state.last_success_at END,
+			last_error = $4::text`,
 		mailbox, string(mode), t, errText)
 	return err
 }
