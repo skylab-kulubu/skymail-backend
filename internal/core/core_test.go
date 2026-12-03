@@ -269,3 +269,34 @@ func TestFromEnv(t *testing.T) {
 		t.Fatalf("configured: %v %v", n, err)
 	}
 }
+
+// A redirect from the token endpoint or core is not followed: the secret
+// and the token go to the configured address only.
+func TestRedirectsAreNotFollowed(t *testing.T) {
+	var mu sync.Mutex
+	elsewhere := 0
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		elsewhere++
+		mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "x", "expires_in": 300, "results": []any{}})
+	}))
+	t.Cleanup(other.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirect.Close)
+	env := map[string]string{"CORE_URL": redirect.URL, "KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}
+	names, err := FromEnv(func(key string) string { return env[key] }, redirect.URL+"/realms/e-skylab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := names.Of(context.Background(), []string{ayse}); len(got) != 0 {
+		t.Fatalf("names %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if elsewhere != 0 {
+		t.Fatalf("the redirect was followed %d times", elsewhere)
+	}
+}

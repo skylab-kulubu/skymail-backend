@@ -88,7 +88,12 @@ func FromEnv(value func(string) string, realmURL string, opts ...Option) (*Names
 	for _, opt := range opts {
 		opt(n)
 	}
-	httpClient := &http.Client{Timeout: 10 * time.Second}
+	httpClient := &http.Client{
+		Timeout: 10 * time.Second,
+		// A redirect is not followed: the secret (token form) and the
+		// token (core) go to the configured address only.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	n.client = &Client{
 		base: base,
 		http: httpClient,

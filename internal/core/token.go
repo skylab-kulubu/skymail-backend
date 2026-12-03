@@ -28,8 +28,9 @@ const maxTokenAnswer = 64 << 10
 // endpoint, kept until 30 seconds before it expires. A failure keeps
 // nothing; Invalidate forgets the token when core refuses it.
 //
-// It never holds the secret: Keycloak client secrets rotate nightly
-// (ADR-0050), so every token request reads it again.
+// It never holds the secret: every token request reads it from Secret. The
+// environment comes at deploy, so after a rotation of skymail-service's
+// secret (ADR-0050) SkyMail is deployed again.
 type Tokens struct {
 	TokenURL string
 	ClientID string
