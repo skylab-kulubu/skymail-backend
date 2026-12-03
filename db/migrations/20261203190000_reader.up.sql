@@ -102,15 +102,17 @@ CREATE INDEX messages_send ON messages (send_id) WHERE send_id IS NOT NULL;
 
 -- Who sees a message: view is person:<sub> ("Benim postalarım") or team
 -- ("info@ / Sahipsiz"); via is why (SPEC §6.2): sent (SkyMail's send),
--- from (sent from a club address in Outlook), to, cc, thread (a reply to a
--- message the view had), info (info@ was a recipient, or sent as info@),
--- unowned (no owner: Bcc, a released address, nobody), assigned (ticket 18).
+-- from (sent from a club address in Outlook), to, cc, bcc (a Bcc of a
+-- message sent from info@ itself, known from its sent copy), thread (a reply
+-- to a message the view had), info (info@ was a recipient, or sent as
+-- info@), unowned (no owner: Bcc, a released address, nobody), assigned
+-- (ticket 18).
 -- A view without a row does not see the message, in a conversation either.
 CREATE TABLE access (
     message_id bigint NOT NULL REFERENCES messages (id) ON DELETE CASCADE,
     view text NOT NULL CONSTRAINT access_view CHECK (view = 'team' OR view ~ '^person:.+$'),
     via text NOT NULL
-        CONSTRAINT access_via CHECK (via IN ('sent', 'from', 'to', 'cc', 'thread', 'info', 'unowned', 'assigned')),
+        CONSTRAINT access_via CHECK (via IN ('sent', 'from', 'to', 'cc', 'bcc', 'thread', 'info', 'unowned', 'assigned')),
     created_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (message_id, view)
 );

@@ -239,8 +239,13 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			return out, err
 		}
 	}
-	club := clubAddresses(mailbox, it)
 	var err error
+	if it.Direction == DirectionReceived && it.InternetMessageID != "" {
+		if l.SentBcc, err = sentBcc(ctx, tx, it.InternetMessageID); err != nil {
+			return out, err
+		}
+	}
+	club := clubAddresses(mailbox, it, l.SentBcc)
 	if l.Periods, err = addresses.PeriodsOf(ctx, tx, club); err != nil {
 		return out, err
 	}
@@ -307,12 +312,24 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 	return out, nil
 }
 
-// clubAddresses are the addresses of From, To and Cc on the mailbox's
-// domain, the mailbox itself left out.
-func clubAddresses(mailbox string, it Item) []string {
+// sentBcc are the Bcc addresses of the indexed sent copies of a message.
+func sentBcc(ctx context.Context, tx pgx.Tx, internetMessageID string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT lower(b->>'address') FROM messages m, jsonb_array_elements(m.bcc_recipients) b
+		WHERE m.internet_message_id = $1 AND m.direction = 'sent' AND m.duplicate_of IS NULL
+		ORDER BY 1`, internetMessageID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+// clubAddresses are the addresses of From, To, Cc and extra on the
+// mailbox's domain, the mailbox itself left out.
+func clubAddresses(mailbox string, it Item, extra []string) []string {
 	_, domain, _ := strings.Cut(mailbox, "@")
 	var out []string
-	for _, a := range slices.Concat([]string{it.From}, addressesOf(it.To), addressesOf(it.Cc)) {
+	for _, a := range slices.Concat([]string{it.From}, addressesOf(it.To), addressesOf(it.Cc), extra) {
 		if a != mailbox && strings.HasSuffix(a, "@"+domain) && !slices.Contains(out, a) {
 			out = append(out, a)
 		}

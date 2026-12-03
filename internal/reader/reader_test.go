@@ -413,6 +413,21 @@ func TestReader(t *testing.T) {
 			"bccRecipients": []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
 		}})
 
+		// kagan writes to the sponsor with ayse as a Bcc; info@ writes to the
+		// sponsor with kagan as a Bcc. The copies delivered back name no
+		// Bcc; the sent copies do.
+		e.clock = now0.Add(-35 * time.Minute)
+		e.graphCall("POST", "/sendMail", map[string]any{"message": map[string]any{
+			"subject": "Gizli kopya", "from": map[string]any{"emailAddress": map[string]string{"address": kagan}},
+			"toRecipients":  []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
+			"bccRecipients": []map[string]any{{"emailAddress": map[string]string{"address": ayse}}},
+		}})
+		e.graphCall("POST", "/sendMail", map[string]any{"message": map[string]any{
+			"subject":       "Info gizli",
+			"toRecipients":  []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
+			"bccRecipients": []map[string]any{{"emailAddress": map[string]string{"address": kagan}}},
+		}})
+
 		// The sponsor answers: to info@, and a Bcc'd copy that only refers.
 		e.clock = now0.Add(-30 * time.Minute)
 		answer := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "RE: Teklif", InReplyTo: "<teklif@example.com>",
@@ -421,17 +436,30 @@ func TestReader(t *testing.T) {
 		e.clock = now0
 		e.poll()
 
-		var reply, outlookSent, outlookIn string
+		var reply, outlookSent, outlookIn, bccSent, bccIn, infoSent, infoIn string
 		for _, m := range e.fake.Messages() {
+			sent := m.ParentFolderID == fakegraph.FolderID(graph.FolderSentItems)
 			switch {
 			case m.Property(graph.SendIDProperty) == sendID:
 				reply = m.ID
-			case *m.Subject == "Toplanti" && m.ParentFolderID == fakegraph.FolderID(graph.FolderSentItems):
+			case *m.Subject == "Toplanti" && sent:
 				outlookSent = m.ID
 			case *m.Subject == "Toplanti":
 				outlookIn = m.ID
+			case *m.Subject == "Gizli kopya" && sent:
+				bccSent = m.ID
+			case *m.Subject == "Gizli kopya":
+				bccIn = m.ID
+			case *m.Subject == "Info gizli" && sent:
+				infoSent = m.ID
+			case *m.Subject == "Info gizli":
+				infoIn = m.ID
 			}
 		}
+		eq(t, "kagan's sent copy with a Bcc", e.views(bccSent), []string{"person:" + subK + " from"})
+		eq(t, "its delivered copy: ayse, not the team", e.views(bccIn), []string{"person:" + subA + " bcc"})
+		eq(t, "info@'s sent copy with a Bcc", e.views(infoSent), []string{"team info"})
+		eq(t, "its delivered copy: kagan", e.views(infoIn), []string{"person:" + subK + " bcc"})
 		thread := e.row(first).Thread
 		eq(t, "SkyMail's reply", e.views(reply), []string{"person:" + subK + " sent"})
 		if r := e.row(reply); r.Thread != thread || r.Direction != DirectionSent {
@@ -449,7 +477,7 @@ func TestReader(t *testing.T) {
 				t.Fatalf("%s is not in the conversation", id)
 			}
 		}
-		eq(t, "ayse sees", e.seenBy(PersonView(subA)), []string{outlookIn})
+		eq(t, "ayse sees", e.seenBy(PersonView(subA)), sorted(outlookIn, bccIn))
 	})
 
 	t.Run("Graph throttled, unavailable, then back; the failure is recorded without names", func(t *testing.T) {

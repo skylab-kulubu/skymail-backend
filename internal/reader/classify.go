@@ -21,6 +21,7 @@ const (
 	ViaFrom     = "from"     // sent from a club address in Outlook
 	ViaTo       = "to"       // the view's address is in To
 	ViaCc       = "cc"       // … in Cc
+	ViaBcc      = "bcc"      // … a Bcc of a message sent from info@ itself
 	ViaThread   = "thread"   // a reply to a message the view had
 	ViaInfo     = "info"     // info@ was a recipient, or it was sent as info@
 	ViaUnowned  = "unowned"  // nobody's: a Bcc, a released address, no address
@@ -80,6 +81,10 @@ type Lookups struct {
 	// OwnerPeriods are the stretches the people of Parent's views had an
 	// address for, by subject.
 	OwnerPeriods map[string][]addresses.Period
+	// SentBcc are the Bcc addresses (lower-case) of the sent copy of the
+	// same message, when info@ sent it (as itself or a club address): the
+	// delivered copy names them nowhere (D3), the sent copy does.
+	SentBcc []string
 }
 
 // Result is a message's classification: who sees it, the team view's hint,
@@ -100,7 +105,8 @@ type Result struct {
 //  2. A sent item (Sent Items) from a club address that was active then: its
 //     owner's view. Of a sent item no recipient gets anything: whoever of
 //     them is the mailbox gets the delivered copy.
-//  3. A received message with active club addresses in To or Cc: each
+//  3. A received message with active club addresses in To or Cc, or in the
+//     Bcc of its own sent copy (a message info@ sent to itself): each
 //     owner's view.
 //  4. A reply to a known message: each view that had it, a person only
 //     while they had an address.
@@ -123,7 +129,7 @@ func Classify(mailbox string, f Facts, l Lookups) Result {
 		r.Access = append(r.Access, Access{View: view, Via: via})
 	}
 	recipients := slices.Concat(f.To, f.Cc)
-	toInfo := slices.Contains(recipients, mailbox)
+	toInfo := slices.Contains(recipients, mailbox) || (f.Direction == DirectionReceived && slices.Contains(l.SentBcc, mailbox))
 	finish := func() Result {
 		person, team := false, false
 		for _, a := range r.Access {
@@ -175,11 +181,11 @@ func Classify(mailbox string, f Facts, l Lookups) Result {
 		return finish()
 	}
 
-	// 3. Active club addresses in To, then Cc.
+	// 3. Active club addresses in To, then Cc, then the sent copy's Bcc.
 	for _, list := range []struct {
 		addresses []string
 		via       string
-	}{{f.To, ViaTo}, {f.Cc, ViaCc}} {
+	}{{f.To, ViaTo}, {f.Cc, ViaCc}, {l.SentBcc, ViaBcc}} {
 		for _, a := range list.addresses {
 			if owner, ok := ownerAt(l.Periods[a], f.ReceivedAt); ok {
 				add(PersonView(owner), list.via)

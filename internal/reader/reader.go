@@ -167,9 +167,11 @@ func (r *Reader) poll(ctx context.Context) (Counts, error) {
 	if err != nil {
 		return fail(err)
 	}
-	first := state.Watermark == nil
+	// The very first poll reads the last ReconcileWindow and counts as the
+	// night's pass; an empty mailbox keeps no watermark and is read whole.
+	first := state.Watermark == nil && state.LastReconciledAt == nil
 	since := started.Add(-ReconcileWindow)
-	if !first {
+	if state.Watermark != nil {
 		since = state.Watermark.Add(-Overlap)
 	}
 	if err := r.pass(ctx, since, state.Watermark, &counts); err != nil {
