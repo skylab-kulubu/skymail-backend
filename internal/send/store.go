@@ -127,8 +127,9 @@ func scanSend(row pgx.Row) (Send, error) {
 //   - a send of the sender's still sending after staleAfter was cut off:
 //     unknown;
 //   - the per-minute limit counts every send request taken (send_requests):
-//     a new send, the same one again, a retry. Over it, ErrRateLimited
-//     with when one fits again;
+//     a new send, the same one again, a retry; not the same one again
+//     while it is still being sent (answered at once, Graph not asked).
+//     Over it, ErrRateLimited with when one fits again;
 //   - an earlier send of key answers instead (replayed true): the same
 //     request is never sent twice; key used for another message is
 //     ErrKeyReused. A failed one whose failure was passing is tried again
@@ -146,11 +147,21 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return err
 		}
 		// A send cut off while sending (the task stopped) may have gone
-		// out: unknown, never sending for ever.
+		// out: unknown, never sending for ever. Its time is its last
+		// attempt's: a retry of an old send is not cut off.
 		if _, err := tx.Exec(ctx, `
 			UPDATE sends SET state = 'unknown', error = 'interrupted', updated_at = $3
-			WHERE sender_sub = $1 AND state = 'sending' AND created_at < $2`, sub, now.Add(-staleAfter), now); err != nil {
+			WHERE sender_sub = $1 AND state = 'sending' AND coalesce(last_attempt_at, created_at) < $2`,
+			sub, now.Add(-staleAfter), now); err != nil {
 			return err
+		}
+
+		earlier, err := scanSend(tx.QueryRow(ctx, `SELECT `+sendColumns+` FROM sends WHERE sender_sub = $1 AND idempotency_key = $2`, sub, key))
+		if err == nil && earlier.State == StateSending && bytes.Equal(earlier.hash, p.Hash) {
+			// Still being sent: answered at once, and it takes nothing of
+			// the minute (Graph is not asked).
+			out, replayed = earlier, true
+			return nil
 		}
 		if err := checkMinute(ctx, tx, sub, limits, now); err != nil {
 			return err
@@ -160,7 +171,6 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return err
 		}
 
-		earlier, err := scanSend(tx.QueryRow(ctx, `SELECT `+sendColumns+` FROM sends WHERE sender_sub = $1 AND idempotency_key = $2`, sub, key))
 		retry := uuid.Nil
 		switch {
 		case err == nil:
@@ -224,10 +234,11 @@ func (s Send) mayRetry(now time.Time) bool {
 }
 
 // checkMinute refuses a request over the per-minute limit: every request
-// taken in the last minute counts (send_requests), and the ones older are
-// deleted.
+// taken in the last minute counts (send_requests), and the sender's older
+// ones are deleted (only the sender's: under the sender's lock, no wait on
+// anyone else's rows).
 func checkMinute(ctx context.Context, tx pgx.Tx, sub string, limits Limits, now time.Time) error {
-	if _, err := tx.Exec(ctx, `DELETE FROM send_requests WHERE at <= $1`, now.Add(-time.Minute)); err != nil {
+	if _, err := tx.Exec(ctx, `DELETE FROM send_requests WHERE sender_sub = $1 AND at <= $2`, sub, now.Add(-time.Minute)); err != nil {
 		return err
 	}
 	var n int

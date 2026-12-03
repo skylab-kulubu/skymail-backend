@@ -1265,25 +1265,26 @@ paths:
         An HTML body goes through the reading pane''s allow-list (no script, event
         handler, form or frame; links http, https, mailto; images only remote http/https).
         Limits: To, Cc and Bcc together 1 to 100 distinct addresses (400 mail.too_many_recipients);
-        10 send requests a minute (the same key again counts too) and 300 recipients
-        in any 24 hours per person (429 mail.rate_limited, params.limit and Retry-After);
-        attachments and body 25 MB (413 mail.too_large), body 1 MB, 25 attachments;
-        programs and scripts are not sent (400 mail.attachment_blocked: by extension,
-        as Gmail and Exchange Online Protection block them, or by content). Idempotency-Key
-        is required, one per message: the same key with the same message again answers
-        the first send (header Idempotent-Replayed: true) and never sends twice; one
-        that failed passingly (Graph busy or down, a timeout: params.retryable, Retry-After)
-        is tried again by the same request, 30 s after the last try, 3 tries at most,
-        any other failure is only answered again; with another message it is 422 mail.idempotency_key_reused;
-        while the first is still being sent, 409 mail.send_in_progress. Answers 202
-        with the send''s record: sent, or unknown when Graph gave no clear answer
-        (it may have gone out; do not send it again: the reader settles it). The reader
-        later finds the sent copy by its UUID and checks its from: confirmed, or from_mismatch
-        (the alarm; see GET /v1/me/sends). Graph refusing the address (ErrorSendAsDenied):
-        409 mail.send_as_denied ("Adresin Exchange''te henüz yok."). The request is
-        application/json (a message without attachments, as handlers.SendRequest)
-        or multipart/form-data: a part message (that JSON) and any number of parts
-        attachments (files). Needs an active club address.'
+        10 send requests a minute (the same key again counts too, unless it is still
+        being sent) and 300 recipients in any 24 hours per person (429 mail.rate_limited,
+        params.limit and Retry-After); attachments and body 25 MB (413 mail.too_large),
+        body 1 MB, 25 attachments; programs and scripts are not sent (400 mail.attachment_blocked:
+        by extension, as Gmail and Exchange Online Protection block them, or by content).
+        Idempotency-Key is required, one per message: the same key with the same message
+        again answers the first send (header Idempotent-Replayed: true) and never
+        sends twice; one that failed passingly (Graph busy or down, a timeout: params.retryable,
+        Retry-After) is tried again by the same request, 30 s after the last try,
+        3 tries at most, any other failure is only answered again; with another message
+        it is 422 mail.idempotency_key_reused; while the first is still being sent,
+        409 mail.send_in_progress. Answers 202 with the send''s record: sent, or unknown
+        when Graph gave no clear answer (it may have gone out; do not send it again:
+        the reader settles it). The reader later finds the sent copy by its UUID and
+        checks its from: confirmed, or from_mismatch (the alarm; see GET /v1/me/sends).
+        Graph refusing the address (ErrorSendAsDenied): 409 mail.send_as_denied ("Adresin
+        Exchange''te henüz yok."). The request is application/json (a message without
+        attachments, as handlers.SendRequest) or multipart/form-data: a part message
+        (that JSON) and any number of parts attachments (files). Needs an active club
+        address.'
       parameters:
       - description: A new key per message (a UUID)
         in: header

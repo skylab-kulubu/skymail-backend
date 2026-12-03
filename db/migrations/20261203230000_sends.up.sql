@@ -50,13 +50,13 @@ CREATE UNIQUE INDEX sends_idempotency ON sends (sender_sub, idempotency_key) WHE
 CREATE INDEX sends_sender_recent ON sends (sender_sub, created_at);
 
 -- Every send request a person made in the last minute that SkyMail took
--- (a new send, the same one again, a retry): the per-minute limit counts
--- them, so sending the same key over and over is held like any other
--- send. Kept a minute, then deleted.
+-- (a new send, the same one again, a retry; not the same one again while
+-- it is still being sent): the per-minute limit counts them, so sending
+-- the same key over and over is held like any other send. A person's rows
+-- older than a minute are deleted at their next request.
 CREATE TABLE send_requests (
     sender_sub text NOT NULL,
     at timestamptz NOT NULL
 );
 
 CREATE INDEX send_requests_sender ON send_requests (sender_sub, at);
-CREATE INDEX send_requests_at ON send_requests (at);

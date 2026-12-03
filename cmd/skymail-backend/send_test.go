@@ -510,20 +510,14 @@ func TestSending(t *testing.T) {
 			}()
 		}
 		wg.Wait()
-		// Each request counts against the minute (3 here): the same key
-		// again is no way around it.
-		limited := 0
+		// The minute (3 here) holds the same key too, but not while it is
+		// still being sent: how many are held depends on timing.
 		for _, s := range statuses {
 			switch s {
-			case 202, 409:
-			case 429:
-				limited++
+			case 202, 409, 429:
 			default:
 				t.Fatalf("statuses %v", statuses)
 			}
-		}
-		if limited != 3 {
-			t.Fatalf("statuses %v", statuses)
 		}
 		if n := len(f.sentCopies("Aynı anda")); n != 1 {
 			t.Fatalf("sent %d times", n)
@@ -601,8 +595,9 @@ func TestSending(t *testing.T) {
 		}
 		var m strings.Builder
 		_, _ = f.metrics.WriteTo(&m)
-		// 3 of the same key at once (above) and 4 here.
-		if !strings.Contains(m.String(), `skymail_send_total{result="rate_limited"} 7`) {
+		// 4 here, and up to 3 of the same key at once above.
+		var limitedTotal int
+		if _, err := fmt.Sscanf(m.String()[strings.Index(m.String(), `{result="rate_limited"} `)+len(`{result="rate_limited"} `):], "%d", &limitedTotal); err != nil || limitedTotal < 4 || limitedTotal > 7 {
 			t.Fatalf("metrics:\n%s", m.String())
 		}
 	})
@@ -915,10 +910,52 @@ func TestSending(t *testing.T) {
 			VALUES (gen_random_uuid(), $1, $2, 'sending', 'suruyor', $3, $4)`, subYK, kagan, sha(t, f, msg(kagan, "Süren", sponsor)), f.clock); err != nil {
 			t.Fatal(err)
 		}
-		a := f.post(subYK, "suruyor", msg(kagan, "Süren", sponsor))
-		f.want(a, 409, "mail.send_in_progress")
-		if a.header.Get("Retry-After") == "" {
-			t.Fatal("no Retry-After")
+		// Answered at once, as often as asked: it takes nothing of the
+		// minute (3 here; "Sonraki" took one).
+		for range 4 {
+			a := f.post(subYK, "suruyor", msg(kagan, "Süren", sponsor))
+			f.want(a, 409, "mail.send_in_progress")
+			if a.header.Get("Retry-After") == "" {
+				t.Fatal("no Retry-After")
+			}
+		}
+		f.want(f.post(subYK, f.key(), msg(kagan, "Yine de", sponsor)), 202, "")
+	})
+
+	run("a retry of an old send is not cut off by the sender's next request", func(t *testing.T) {
+		f.later()
+		// Failed passingly 20 minutes ago (its first try); tried again now.
+		old := f.clock.Add(-20 * time.Minute)
+		if _, err := f.db.Pool.Exec(ctx, `INSERT INTO sends (id, sender_sub, from_address, state, idempotency_key, request_hash,
+				recipients, created_at, last_attempt_at, attempts, retryable, error)
+			VALUES (gen_random_uuid(), $1, $2, 'failed', 'eski', $3, 1, $4, $4, 1, true, 'graph: 503 ServiceUnavailable')`,
+			subYK, kagan, sha(t, f, msg(kagan, "Eski deneme", sponsor)), old); err != nil {
+			t.Fatal(err)
+		}
+		var during string
+		nested := false
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if on(r, "/send") && !nested {
+				nested = true
+				// While the retry is being sent, the same person sends
+				// another message.
+				if a := f.post(subYK, f.key(), msg(kagan, "Arada", sponsor)); a.status != 202 {
+					return fmt.Errorf("the other send: %d %s", a.status, a.body)
+				}
+				if err := f.db.Pool.QueryRow(context.Background(), `SELECT state FROM sends WHERE idempotency_key = 'eski'`).Scan(&during); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		a := f.post(subYK, "eski", msg(kagan, "Eski deneme", sponsor))
+		restore()
+		f.want(a, 202, "")
+		if s := a.send(t); during != send.StateSending || s.State != send.StateSent || s.Attempts != 2 {
+			t.Fatalf("while the other was sent: %s; then %s", during, a.body)
+		}
+		if len(f.sentCopies("Eski deneme")) != 1 || len(f.sentCopies("Arada")) != 1 {
+			t.Fatal("both go, once each")
 		}
 	})
 }
