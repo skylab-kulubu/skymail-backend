@@ -225,7 +225,8 @@ func file(a graph.Attachment) bool {
 // one Carryable lists. Each is checked by its name as a new attachment is
 // (400 mail.attachment_blocked, mail.bad_attachment; params.attachment_id),
 // its content when it is read again; with p's own they count against the
-// message's size and number. p is answered with their sizes.
+// message's size and number. p is answered with their sizes (Size, and
+// Outgoing as Graph gets them).
 func Carry(p Prepared, all []graph.Attachment, ids *[]string) (Prepared, []graph.Attachment, error) {
 	var chosen []graph.Attachment
 	if ids == nil {
@@ -269,6 +270,7 @@ func Carry(p Prepared, all []graph.Attachment, ids *[]string) (Prepared, []graph
 		}
 		p.AttachmentSum += a.Size
 		p.Size += a.Size
+		p.Outgoing += outgoing(int(a.Size))
 		if p.Size > MaxMessageSize {
 			return p, nil, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 		}
@@ -374,8 +376,9 @@ func quoteNames(list []graph.Recipient) string {
 
 // WithQuote is p answering r with the original o (body: its body, nil when
 // too long to read) quoted below the text when r.Quote: the quote counts
-// in the message's size (the person's and the mailbox's bytes, the 25 MB of
-// a message; 413 mail.too_large past it). Without r.Quote both are as they
+// in the message's size (the 25 MB of a message; 413 mail.too_large past
+// it) and in what goes to Graph (Outgoing: the person's and the mailbox's
+// bytes). Without r.Quote both are as they
 // were.
 func WithQuote(p Prepared, r Response, o graph.Message, body *graph.ItemBody) (Prepared, Response, error) {
 	if !r.Quote {
@@ -383,6 +386,7 @@ func WithQuote(p Prepared, r Response, o graph.Message, body *graph.ItemBody) (P
 	}
 	r.quoted = QuoteOf(o, body)
 	p.Size += int64(len(r.quoted))
+	p.Outgoing += int64(len(r.quoted))
 	if p.Size > MaxMessageSize {
 		return p, r, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 	}

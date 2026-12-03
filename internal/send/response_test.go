@@ -130,7 +130,7 @@ func TestCarry(t *testing.T) {
 		t.Fatal(err)
 	}
 	q, carried, err := Carry(p, all, nil)
-	if err != nil || len(carried) != 2 || carried[1].Name != "faturaexe.pdf" || q.Size != p.Size+1020 || carried[0].ContentBytes != nil {
+	if err != nil || len(carried) != 2 || carried[1].Name != "faturaexe.pdf" || q.Size != p.Size+1020 || q.Outgoing != p.Outgoing+4*334+4*7 || carried[0].ContentBytes != nil {
 		t.Fatalf("by default: %+v %v", carried, err)
 	}
 	if _, carried, err = Carry(p, all, &[]string{"a2", "a2"}); err != nil || len(carried) != 1 {
@@ -231,7 +231,8 @@ func TestAQuoteCountsInTheMessagesSize(t *testing.T) {
 	}
 	body := &graph.ItemBody{ContentType: "html", Content: "<p>" + strings.Repeat("a", 1000) + "</p>"}
 	got, r, err := WithQuote(p, Response{Kind: graph.Reply, Original: "m1", Quote: true}, graph.Message{}, body)
-	if err != nil || got.Size <= p.Size+1000 || got.Size != p.Size+int64(len(r.quoted)) || !bytes.Equal(got.Hash, p.Hash) {
+	if err != nil || got.Size <= p.Size+1000 || got.Size != p.Size+int64(len(r.quoted)) || got.Outgoing != p.Outgoing+int64(len(r.quoted)) ||
+		!bytes.Equal(got.Hash, p.Hash) {
 		t.Fatalf("%d after %d: %v", got.Size, p.Size, err)
 	}
 	if got, _, err := WithQuote(p, Response{Kind: graph.Reply, Original: "m1"}, graph.Message{}, body); err != nil || got.Size != p.Size {
