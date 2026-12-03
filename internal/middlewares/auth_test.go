@@ -139,6 +139,19 @@ func TestAuthenticateKeepsTheCaller(t *testing.T) {
 	}
 }
 
+// A token whose sub is not the one userinfo answered for is refused: the
+// claims read afterwards must be the accepted token's.
+func TestAuthenticateRefusesASubjectUserinfoDidNotAnswerFor(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"sub": "someone-else", "name": "Başka"})
+	}))
+	t.Cleanup(server.Close)
+	status, body := call(t, app(server.URL), "/v1/me", token(t, claimsFor("ayse", "skymail", RoleUse)))
+	if status != 401 {
+		t.Fatalf("status %d, want 401: %s", status, body)
+	}
+}
+
 func TestAuthenticateWhenKeycloakIsDown(t *testing.T) {
 	kc := keycloak(t, nil)
 	url := kc.URL

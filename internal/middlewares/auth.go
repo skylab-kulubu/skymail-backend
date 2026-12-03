@@ -7,6 +7,7 @@ package middlewares
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/client"
@@ -61,12 +62,16 @@ type Auth struct {
 	logger   zerolog.Logger
 }
 
+// UserinfoTimeout bounds one userinfo call: a Keycloak that hangs answers the
+// caller 503 instead of holding the request.
+const UserinfoTimeout = 5 * time.Second
+
 // NewAuth checks tokens against realmURL and reads the roles on clientID.
 func NewAuth(clientID, realmURL string) *Auth {
 	return &Auth{
 		clientID: clientID,
 		realmURL: strings.TrimRight(realmURL, "/"),
-		client:   client.New(),
+		client:   client.New().SetTimeout(UserinfoTimeout),
 		logger:   log.Logger.With().Str("service", "auth").Logger(),
 	}
 }

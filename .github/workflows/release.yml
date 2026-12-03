@@ -118,7 +118,7 @@ jobs:
             HOOK="$PRODUCTION_HOOK"
           fi
           if [ -z "$HOOK" ]; then
-            echo "Dokploy hook unset for ${REF_NAME}; skip"
+            echo "::warning::Dokploy deploy hook secret is unset for ${REF_NAME}: the image was pushed but nothing was deployed"
             exit 0
           fi
           curl -fsS -X POST "$HOOK"
