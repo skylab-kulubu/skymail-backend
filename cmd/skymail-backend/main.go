@@ -1,6 +1,7 @@
 // Command skymail-backend is SkyMail's API: the club addresses of YK members
-// and the shared info@ mailbox (e-skylab ADR-0100). This is the skeleton:
-// liveness, readiness, metrics, the API docs and /v1/me behind Keycloak.
+// and the shared info@ mailbox (e-skylab ADR-0100). So far:
+// liveness, readiness, metrics, the API docs, /v1/me and the club address
+// mapping behind Keycloak.
 package main
 
 import (
@@ -12,7 +13,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
+	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
@@ -79,10 +82,23 @@ func main() {
 		Logf: func(format string, args ...any) { log.Warn().Msgf(format, args...) },
 	})
 
+	addressStore := addresses.NewStore(db)
+	// Released addresses become available once their 12 months are over.
+	go addresses.Sweep(stop, addressStore, addresses.SweepInterval, time.Now, func(ended []string, err error) {
+		if err != nil {
+			log.Error().Err(err).Msg("ending address quarantines failed")
+			return
+		}
+		if len(ended) > 0 {
+			log.Info().Int("count", len(ended)).Msg("address quarantines ended; the addresses are available")
+		}
+	})
+
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:      readiness,
 		TrustedProxies: trustedProxies,
+		Addresses:      handlers.NewAddresses(addressStore, time.Now),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))

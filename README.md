@@ -4,7 +4,7 @@ SkyMail'in arka ucu: YK üyelerinin kulüp adresleri (`ad.soyad@yildizskylab.com
 
 SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
 
-Bu sürüm iskelettir: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`. Posta işleri sıradaki biletlerle gelir (adres eşlemesi, okuyucu, gönderim).
+Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me` ve adres eşlemesi (kim hangi kulüp adresini kullanıyor). Posta işleri sıradaki biletlerle gelir (okuyucu, gönderim).
 
 ## Uçlar
 
@@ -14,6 +14,16 @@ Bu sürüm iskelettir: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1
 | `GET /readyz` | Hazırlık: görev kapanmıyor ve veritabanı cevap veriyorsa 204, değilse 503. Konteynerin sağlık denetimi (`skymail-backend healthcheck`) bunu sorar. |
 | `GET /v1/metrics` | Prometheus metni (`skymail_up`, `skymail_ready`). Yalnız Docker ağından: dış girişten gelen istek (`X-Forwarded-*`, `Forwarded`, `X-Real-IP` başlığı) 404 alır. |
 | `GET /v1/me` | Çağıran: Keycloak `sub`, ad ve SkyMail rolleri. |
+| `GET /v1/me/address` | Çağıranın `pending` ya da `active` adresi; yoksa 404 `address.not_assigned` ("Adresin henüz atanmadı."). `skymail:use`. |
+| `GET /v1/addresses?state=pending,active` | Bütün adresler (durum süzgeci isteğe bağlı), adrese göre sıralı. `skymail:manage` ya da `skymail:read` (DK salt okur). |
+| `POST /v1/addresses` | Adres ata: `{"address", "owner_sub"}`. `skymail:manage`. |
+| `POST /v1/addresses/suggestions` | Ad ve soyaddan adres önerisi, her biri boş mu: `{"given_name", "family_name", "owner_sub"?}`. Adlar URL'de değil gövdede. `skymail:manage`. |
+| `POST /v1/addresses/{address}/confirm-exchange` | `pending` → `active`: takma ad Exchange'te. `skymail:manage`. |
+| `POST /v1/addresses/{address}/release` | `active` → `released` (12 ay karantina). `skymail:manage`. |
+| `POST /v1/addresses/{address}/request-removal` | `released`/`available` adresin takma adının Exchange'ten kaldırılmasını iste. `skymail:manage`. |
+| `POST /v1/addresses/{address}/confirm-removed` | Kaldırma istenmiş adres → `removed`. `skymail:manage`. |
+| `DELETE /v1/addresses/{address}` | `pending` atamayı geri al. Yeni adres silinir (karantina yok); `released`/`available`/`removed`'dan yeniden atanmış adres önceki hâline döner, karantina ve kaldırma isteği dahil. `skymail:manage`. |
+| `GET /v1/addresses/exchange-plan` | Takma ad sihirbazının girdisi: eklenecek (`pending`) ve kaldırılacak (kaldırması istenmiş) adresler, `generated_at` ile. `skymail:manage` ya da `skymail:read`. |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (OpenAPI 3.1, `docs/` koddaki açıklamalardan üretilir). |
 
 ### Kimlik
@@ -25,6 +35,24 @@ Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın
 | `skymail:use` | YK | Benim postalarım |
 | `skymail:manage` | bütün YK | info@ / Sahipsiz, adresler |
 | `skymail:read` | DK | her şeyi salt okur |
+
+### Adres eşlemesi
+
+Kulüp adresi `ad.soyad@yildizskylab.com`, `info@`'nun Exchange takma adıdır (SPEC §5, ADR-0100 karar 3). Tablo `addresses`; adres küçük harf, harf/rakam/nokta/tire, `@`'ten önce en çok 64, yalnız `yildizskylab.com` (veritabanında da CHECK). Kulübün işlev adları ve kiracıdaki kutular (`info`, `postmaster`, `yk`, `dk`, `bildirim`, `kvkk` …) kişiye verilmez (400 `address.reserved`). Kişi başına en çok bir `pending` ya da `active` adres (benzersiz dizin).
+
+| Durum | Anlamı | Nereden |
+|---|---|---|
+| `pending` | YK atadı, Exchange'te yok | yeni ya da `removed` adres atanınca; kaldırması istenmiş `released`/`available` adres atanınca |
+| `active` | takma ad Exchange'te | `confirm-exchange`; `released`/`available` adres atanınca doğrudan (takma ad Exchange'te duruyor) |
+| `released` | kişi YK'dan çıktı ya da YK bıraktı; takma ad Exchange'te kalır, gelen posta sahipsiz, 12 ay (`quarantine_until`) yalnız aynı kişi geri alabilir | `release` |
+| `available` | karantina bitti; herkese atanabilir | gece işi (her saat koşar, `EndQuarantines`) |
+| `removed` | takma ad Exchange'ten kaldırıldı; posta geri döner. Süren karantina korunur | `request-removal` → sihirbaz → `confirm-removed` |
+
+Karantinadaki adres başkasına 409 `address.quarantined` (`params.quarantine_until`); kullanılan adres 409 `address.taken`; kişinin zaten adresi varsa 409 `address.owner_has_address`; adımın durumu tutmuyorsa 409 `address.wrong_state` (`params.state`).
+
+Her değişiklik aynı işlemde `audit_log`'a yazılır: kim (`actor_sub`; gece işi için boş), ne (`address.assigned`, `address.exchange_confirmed`, `address.released`, `address.removal_requested`, `address.removed`, `address.cancelled`, `address.quarantine_ended`), hangi adres, ayrıntı (sahip, önceki durum, karantina sonu). Saklama 3 yıl (SPEC §10; silme işi ayrı bilet).
+
+YK'da olmayan kişiye atama denetimi ve adresi olmayan YK üyeleri core'dan gelir (bilet 11); gece YK'dan çıkış denetimi bilet 20.
 
 Hatalar `application/problem+json` (RFC 9457, ADR-0010): `type`, `title`, `status`, `detail`, `instance` ve uzantı olarak `code`, `message`, `params`.
 

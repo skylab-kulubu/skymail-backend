@@ -1,6 +1,117 @@
 {
     "components": {
         "schemas": {
+            "addresses.Address": {
+                "properties": {
+                    "address": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "assigned_at": {
+                        "type": "string"
+                    },
+                    "assigned_by": {
+                        "description": "The YK member who assigned it last, and when.",
+                        "type": "string"
+                    },
+                    "exchange_confirmed_at": {
+                        "description": "When a YK member said the alias was added in Exchange.",
+                        "type": "string"
+                    },
+                    "owner_sub": {
+                        "description": "The Keycloak subject of the person it is (or last was) assigned to;\nnull only after that person's account erasure.",
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    },
+                    "quarantine_until": {
+                        "type": "string"
+                    },
+                    "released_at": {
+                        "description": "When it was released, and until when nobody else may be given it.",
+                        "type": "string"
+                    },
+                    "removal_requested_at": {
+                        "description": "When and by whom YK asked for the alias to be taken off Exchange;\nthe exchange plan lists it until confirm-removed.",
+                        "type": "string"
+                    },
+                    "removal_requested_by": {
+                        "type": "string"
+                    },
+                    "removed_at": {
+                        "description": "When a YK member said the alias was taken off Exchange.",
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "pending",
+                            "active",
+                            "released",
+                            "available",
+                            "removed"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "addresses.ExchangePlan": {
+                "properties": {
+                    "add": {
+                        "items": {
+                            "$ref": "#/components/schemas/addresses.PlanAdd"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "generated_at": {
+                        "type": "string"
+                    },
+                    "mailbox": {
+                        "example": "info@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "remove": {
+                        "items": {
+                            "$ref": "#/components/schemas/addresses.PlanRemove"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "addresses.PlanAdd": {
+                "properties": {
+                    "address": {
+                        "type": "string"
+                    },
+                    "assigned_at": {
+                        "type": "string"
+                    },
+                    "owner_sub": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "addresses.PlanRemove": {
+                "properties": {
+                    "address": {
+                        "type": "string"
+                    },
+                    "removal_requested_at": {
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "released",
+                            "available"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "apperrors.Problem": {
                 "properties": {
                     "code": {
@@ -30,6 +141,74 @@
                     },
                     "type": {
                         "description": "Type is about:blank: the problem is what the status says (§4.2.1);\nwhat SkyMail means is code.",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.AssignRequest": {
+                "properties": {
+                    "address": {
+                        "description": "The club address; trimmed and lower-cased.",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "owner_sub": {
+                        "description": "The YK member's Keycloak subject.",
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.SuggestRequest": {
+                "properties": {
+                    "family_name": {
+                        "example": "Kıvanç",
+                        "type": "string"
+                    },
+                    "given_name": {
+                        "example": "Kağan",
+                        "type": "string"
+                    },
+                    "owner_sub": {
+                        "description": "When set, an address this person had and is in quarantine counts as\nfree for them.",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.SuggestResponse": {
+                "properties": {
+                    "suggestions": {
+                        "items": {
+                            "$ref": "#/components/schemas/handlers.Suggestion"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.Suggestion": {
+                "properties": {
+                    "address": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "available": {
+                        "type": "boolean"
+                    },
+                    "quarantine_until": {
+                        "description": "For address.quarantined: until when.",
+                        "type": "string"
+                    },
+                    "reason": {
+                        "description": "Why it may not be given: address.taken or address.quarantined; empty\nwhen available.",
+                        "enum": [
+                            "address.taken",
+                            "address.quarantined"
+                        ],
                         "type": "string"
                     }
                 },
@@ -111,6 +290,715 @@
                 ]
             }
         },
+        "/v1/addresses": {
+            "get": {
+                "description": "Every club address SkyMail has, by address; state keeps the ones in the listed states. YK members without an address come from core with ticket 11. Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "parameters": [
+                    {
+                        "description": "Comma-separated states",
+                        "example": "pending,active",
+                        "in": "query",
+                        "name": "state",
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/addresses.Address"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.bad_state_filter"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "List the club addresses",
+                "tags": [
+                    "Addresses"
+                ]
+            },
+            "post": {
+                "description": "Gives the address to a YK member. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. Written to the audit log. Needs skymail:manage.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.AssignRequest",
+                                        "summary": "body",
+                                        "description": "Address and person"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "Address and person",
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.bad_request, address.invalid, address.reserved"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.taken, address.quarantined (params.quarantine_until), address.owner_has_address (params.address)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Assign a club address",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/exchange-plan": {
+            "get": {
+                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. Needs skymail:manage or skymail:read (DK, read-only).",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.ExchangePlan"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "The Exchange plan",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/suggestions": {
+            "post": {
+                "description": "ad.soyad@yildizskylab.com from the person's given and family names (from core): Turkish letters folded to ASCII, lower-case, parts joined by dots; then the first given name with the last family name, and the names run together. Reserved addresses are left out; each says whether it may be given now. When none is free YK chooses another form. The names travel in the body, not the URL. Needs skymail:manage.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.SuggestRequest",
+                                        "summary": "body",
+                                        "description": "Names"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "Names",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.SuggestResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.bad_suggestion_request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Suggest club addresses for a name",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}": {
+            "delete": {
+                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.wrong_state (params.state)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Cancel a pending assignment",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/confirm-exchange": {
+            "post": {
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan). Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.wrong_state (params.state)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Say the alias is in Exchange",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/confirm-removed": {
+            "post": {
+                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.wrong_state (params.state, params.reason)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Say the alias is off Exchange",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/release": {
+            "post": {
+                "description": "active → released: the person left YK, or YK lets the address go. The alias stays in Exchange; mail to it is unowned (\"bırakılmış adres\") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.wrong_state (params.state)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Release an address",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/request-removal": {
+            "post": {
+                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.wrong_state (params.state)"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Ask for the alias to be taken off Exchange",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
         "/v1/me": {
             "get": {
                 "description": "The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read).",
@@ -164,6 +1052,62 @@
                 "summary": "Who am I",
                 "tags": [
                     "Me"
+                ]
+            }
+        },
+        "/v1/me/address": {
+            "get": {
+                "description": "The caller's pending or active address. \"Benim postalarım\" opens only when it is active. 404 address.not_assigned (\"Adresin henüz atanmadı.\") when there is none. Needs skymail:use.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_assigned"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "My club address",
+                "tags": [
+                    "Addresses"
                 ]
             }
         }
