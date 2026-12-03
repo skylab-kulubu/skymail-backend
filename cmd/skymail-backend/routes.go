@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/docs"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/yokeTH/gofiber-scalar/scalar/v3"
@@ -29,6 +30,9 @@ type appDeps struct {
 	Auth           *middlewares.Auth
 	Readiness      *health.Readiness
 	TrustedProxies []string
+	// Addresses serves the club address mapping; nil leaves its routes out
+	// (the tests that need no database).
+	Addresses *handlers.Addresses
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -66,6 +70,20 @@ func newApp(deps appDeps) *fiber.App {
 
 	v1 := app.Group("/v1", deps.Auth.Authenticate)
 	v1.Get("/me", me)
+	if h := deps.Addresses; h != nil {
+		manage := middlewares.RequireAnyRole(middlewares.RoleManage)
+		// DK reads the list (ADR-0077); every change is YK's.
+		v1.Get("/addresses", middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead), h.List)
+		v1.Get("/addresses/exchange-plan", manage, h.ExchangePlan)
+		v1.Post("/addresses/suggestions", manage, h.Suggest)
+		v1.Post("/addresses", manage, h.Assign)
+		v1.Delete("/addresses/:address", manage, h.Cancel)
+		v1.Post("/addresses/:address/confirm-exchange", manage, h.ConfirmExchange)
+		v1.Post("/addresses/:address/release", manage, h.Release)
+		v1.Post("/addresses/:address/request-removal", manage, h.RequestRemoval)
+		v1.Post("/addresses/:address/confirm-removed", manage, h.ConfirmRemoved)
+		v1.Get("/me/address", middlewares.RequireAnyRole(middlewares.RoleUse), h.Mine)
+	}
 	return app
 }
 
