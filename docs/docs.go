@@ -168,6 +168,201 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "handlers.AttachmentInfo": {
+                "properties": {
+                    "content_type": {
+                        "description": "ContentType is the type it is served as: an image, a PDF, or\napplication/octet-stream.",
+                        "example": "application/pdf",
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "inline": {
+                        "description": "Inline: an image the body shows (cid:).",
+                        "type": "boolean"
+                    },
+                    "name": {
+                        "description": "Name is the file's name, without bidirectional control characters.",
+                        "example": "rapor.pdf",
+                        "type": "string"
+                    },
+                    "size": {
+                        "example": 48213,
+                        "type": "integer"
+                    },
+                    "url": {
+                        "description": "URL is where it downloads from (a path of this API).",
+                        "example": "/v1/me/messages/42/attachments/AAMkAD…",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.BatchRequest": {
+                "properties": {
+                    "action": {
+                        "enum": [
+                            "read",
+                            "unread",
+                            "star",
+                            "unstar",
+                            "archive",
+                            "unarchive",
+                            "trash",
+                            "restore"
+                        ],
+                        "example": "archive",
+                        "type": "string"
+                    },
+                    "message_ids": {
+                        "description": "Messages, by id.",
+                        "items": {
+                            "type": "integer"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "thread_ids": {
+                        "description": "Conversations: every message the caller sees in each.",
+                        "items": {
+                            "type": "integer"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.BatchResponse": {
+                "properties": {
+                    "changed": {
+                        "example": 3,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.EmptyTrashResponse": {
+                "properties": {
+                    "hidden": {
+                        "example": 4,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.MessageDetail": {
+                "properties": {
+                    "attachments": {
+                        "items": {
+                            "$ref": "#/components/schemas/handlers.AttachmentInfo"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "bcc": {
+                        "description": "Bcc is shown only to the person who sent the message, in their own\nview.",
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "body_unavailable": {
+                        "description": "BodyUnavailable: info@ no longer gives the body; text is the plain\ntext the index keeps.",
+                        "type": "boolean"
+                    },
+                    "cc": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "from": {
+                        "$ref": "#/components/schemas/mail.Address"
+                    },
+                    "has_attachments": {
+                        "type": "boolean"
+                    },
+                    "html": {
+                        "description": "HTML is the body made safe on the server (SPEC §6.6). Its cid: images\npoint at this API's attachment path (?inline=1); a remote image has\nno src, only data-skymail-remote-src, this API's proxy path, which\nthe page puts in src when the reader asks for the images. Every path\nstarts with /v1/: the page's server maps it to its own.",
+                        "type": "string"
+                    },
+                    "id": {
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "importance": {
+                        "enum": [
+                            "low",
+                            "normal",
+                            "high"
+                        ],
+                        "type": "string"
+                    },
+                    "junk": {
+                        "type": "boolean"
+                    },
+                    "preview": {
+                        "description": "Preview is Graph's start of the body.",
+                        "type": "string"
+                    },
+                    "received_at": {
+                        "type": "string"
+                    },
+                    "remote_images": {
+                        "description": "RemoteImages are the proxy paths of the remote images, in order.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "sent": {
+                        "description": "Sent: the view sent it (Gönderilmiş). A copy delivered back into\ninfo@ with the view's address as From is received, not sent: From\ncan be forged.",
+                        "type": "boolean"
+                    },
+                    "state": {
+                        "$ref": "#/components/schemas/mail.State"
+                    },
+                    "subject": {
+                        "type": "string"
+                    },
+                    "text": {
+                        "description": "Text is a plain-text body.",
+                        "type": "string"
+                    },
+                    "thread_id": {
+                        "example": 7,
+                        "type": "integer"
+                    },
+                    "to": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "via": {
+                        "description": "Via is why the view sees it (to, cc, bcc, from, sent, thread,\nassigned); shown only to the view's own person.",
+                        "enum": [
+                            "sent",
+                            "from",
+                            "to",
+                            "cc",
+                            "bcc",
+                            "thread",
+                            "info",
+                            "unowned",
+                            "assigned"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "handlers.SuggestRequest": {
                 "properties": {
                     "family_name": {
@@ -217,6 +412,257 @@ const docTemplate = `{
                             "address.quarantined"
                         ],
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Address": {
+                "properties": {
+                    "address": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "name": {
+                        "example": "Kağan Kıvanç",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Counts": {
+                "properties": {
+                    "archive": {
+                        "type": "integer"
+                    },
+                    "drafts": {
+                        "type": "integer"
+                    },
+                    "inbox": {
+                        "type": "integer"
+                    },
+                    "junk": {
+                        "type": "integer"
+                    },
+                    "sent": {
+                        "type": "integer"
+                    },
+                    "starred": {
+                        "type": "integer"
+                    },
+                    "trash": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Message": {
+                "properties": {
+                    "bcc": {
+                        "description": "Bcc is shown only to the person who sent the message, in their own\nview.",
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "cc": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "from": {
+                        "$ref": "#/components/schemas/mail.Address"
+                    },
+                    "has_attachments": {
+                        "type": "boolean"
+                    },
+                    "id": {
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "importance": {
+                        "enum": [
+                            "low",
+                            "normal",
+                            "high"
+                        ],
+                        "type": "string"
+                    },
+                    "junk": {
+                        "type": "boolean"
+                    },
+                    "preview": {
+                        "description": "Preview is Graph's start of the body.",
+                        "type": "string"
+                    },
+                    "received_at": {
+                        "type": "string"
+                    },
+                    "sent": {
+                        "description": "Sent: the view sent it (Gönderilmiş). A copy delivered back into\ninfo@ with the view's address as From is received, not sent: From\ncan be forged.",
+                        "type": "boolean"
+                    },
+                    "state": {
+                        "$ref": "#/components/schemas/mail.State"
+                    },
+                    "subject": {
+                        "type": "string"
+                    },
+                    "thread_id": {
+                        "example": 7,
+                        "type": "integer"
+                    },
+                    "to": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "via": {
+                        "description": "Via is why the view sees it (to, cc, bcc, from, sent, thread,\nassigned); shown only to the view's own person.",
+                        "enum": [
+                            "sent",
+                            "from",
+                            "to",
+                            "cc",
+                            "bcc",
+                            "thread",
+                            "info",
+                            "unowned",
+                            "assigned"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Person": {
+                "properties": {
+                    "active_since": {
+                        "type": "string"
+                    },
+                    "address": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "sub": {
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.State": {
+                "properties": {
+                    "archived": {
+                        "type": "boolean"
+                    },
+                    "hidden": {
+                        "description": "Hidden: the person emptied the trash; only DK is shown such a message.",
+                        "type": "boolean"
+                    },
+                    "read": {
+                        "description": "Read: a message the view sent is always read.",
+                        "type": "boolean"
+                    },
+                    "starred": {
+                        "type": "boolean"
+                    },
+                    "trashed": {
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Thread": {
+                "properties": {
+                    "id": {
+                        "example": 7,
+                        "type": "integer"
+                    },
+                    "messages": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Message"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "mail.ThreadPage": {
+                "properties": {
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.ThreadSummary"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "page": {
+                        "example": 1,
+                        "type": "integer"
+                    },
+                    "page_size": {
+                        "example": 50,
+                        "type": "integer"
+                    },
+                    "total": {
+                        "description": "Total is how many conversations the list has in all.",
+                        "example": 120,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.ThreadSummary": {
+                "properties": {
+                    "from": {
+                        "$ref": "#/components/schemas/mail.Address"
+                    },
+                    "has_attachments": {
+                        "type": "boolean"
+                    },
+                    "id": {
+                        "example": 7,
+                        "type": "integer"
+                    },
+                    "last_message_at": {
+                        "description": "LastMessageAt is the time of that message.",
+                        "type": "string"
+                    },
+                    "latest_message_id": {
+                        "description": "The latest message the view sees in it (in the trash: the latest\ntrashed one).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "message_count": {
+                        "description": "Counts of the messages the view sees in it.",
+                        "example": 3,
+                        "type": "integer"
+                    },
+                    "preview": {
+                        "type": "string"
+                    },
+                    "starred": {
+                        "type": "boolean"
+                    },
+                    "subject": {
+                        "type": "string"
+                    },
+                    "to": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Address"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "unread_count": {
+                        "example": 1,
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -1115,6 +1561,1650 @@ const docTemplate = `{
                 "summary": "My club address",
                 "tags": [
                     "Addresses"
+                ]
+            }
+        },
+        "/v1/me/counts": {
+            "get": {
+                "description": "The unread conversations of each view: the badges. A message the caller sent is never unread. Needs an active club address.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Counts"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "My unread counts",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/batch": {
+            "post": {
+                "description": "One change (as POST /v1/me/messages/{id}/{action}) for the messages listed and every message the caller sees in the conversations listed, at most 500 ids in all. All or nothing: one the caller does not see (someone else's, hidden, none) is 404 and nothing changes. skymail:read (DK) is refused. Needs an active club address.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.BatchRequest",
+                                        "summary": "body",
+                                        "description": "The change and the messages"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The change and the messages",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.BatchResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_batch"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "server.forbidden (DK), mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Change my state of many messages",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}": {
+            "get": {
+                "description": "The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.MessageDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Graph did not answer; Retry-After"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A message of mine",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/attachments/{aid}": {
+            "get": {
+                "description": "The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image or a PDF in the page (cid: images, preview); anything else, and without inline=1, downloads (Content-Disposition: attachment). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Attachment id (from the message)",
+                        "in": "path",
+                        "name": "aid",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "1: show an image or a PDF in the page",
+                        "in": "query",
+                        "name": "inline",
+                        "schema": {
+                            "enum": [
+                                1
+                            ],
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.attachment_not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "An attachment of my message",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/remote-images/{n}": {
+            "get": {
+                "description": "The nth remote image of the message's body (remote_images), fetched by SkyMail (SPEC §6.6; ticket 23's 03.12 decision): the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The image's number, from 0",
+                        "in": "path",
+                        "name": "n",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.image_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A remote image of my message, through SkyMail",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/{action}": {
+            "post": {
+                "description": "read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. skymail:read (DK) is refused (403) whatever else it holds. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The change",
+                        "in": "path",
+                        "name": "action",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "read",
+                                "unread",
+                                "star",
+                                "unstar",
+                                "archive",
+                                "unarchive",
+                                "trash",
+                                "restore"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Message"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "server.forbidden (DK), mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Change my state of a message",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/search": {
+            "get": {
+                "description": "PostgreSQL full-text search (SPEC §6.5) over the subject, the sender, the To and Cc recipients and the plain text of the body, Turkish letters folded (simple dictionary: whole words; \"phrases\", OR and -word work). Only the messages the caller sees are searched, each by its own access; Bcc lists are not searched. Answers conversations as GET /v1/me/threads does; without view every view but junk and the trash. The filters of the list apply. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Text searched for",
+                        "example": "sponsor görüşmesi",
+                        "in": "query",
+                        "name": "q",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only this view",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "enum": [
+                                "inbox",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only unread",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only starred",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_search, mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Search my mail",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/threads": {
+            "get": {
+                "description": "A page of the caller's conversations in a view, newest first. A conversation is in the view when one of the messages the caller sees in it is; its row (latest message, time, counts) is worked out from those messages alone: someone else's message in the same conversation is never counted or shown. Views: inbox (received, not archived, junk or in the trash; a copy delivered back with the caller's address as From counts as received), starred, sent (what the caller sent), drafts (ticket 17; empty), archive, junk, trash. Filters narrow to conversations with a matching message: unread, starred, has_attachments; from and to match part of a name or an address (Turkish letters folded; to reads To and Cc); after (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address otherwise).",
+                "parameters": [
+                    {
+                        "description": "View",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "default": "inbox",
+                            "enum": [
+                                "inbox",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only conversations with an unread message",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a starred message",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a message with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "example": "2026-12-01",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "example": "2026-12-04",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "My conversations",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/threads/{id}": {
+            "get": {
+                "description": "The messages the caller sees in the conversation, oldest first, without their bodies (GET /v1/me/messages/{id}); trashed ones too, marked. A message of the same conversation the caller does not see is not there: 404 when they see none. bcc only on what the caller sent; via (why they see it) only to them. Opening changes no state. Needs an active club address.",
+                "parameters": [
+                    {
+                        "description": "Conversation id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Thread"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A conversation of mine",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/trash/empty": {
+            "post": {
+                "description": "Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. skymail:read (DK) is refused. Needs an active club address.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.EmptyTrashResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "server.forbidden (DK), mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Empty my trash",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/people": {
+            "get": {
+                "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK). Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/mail.Person"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "The people DK may read",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/messages/{id}": {
+            "get": {
+                "description": "GET /v1/me/messages/{id} of a person, for DK, without bcc and via. Does not mark it read. Written to the audit log before it is served (mail.message_opened: who, when, which message). Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.MessageDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.person_not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A person's message (DK)",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/messages/{id}/attachments/{aid}": {
+            "get": {
+                "description": "GET /v1/me/messages/{id}/attachments/{aid} of a person, for DK. Written to the audit log before it is served (mail.attachment_opened). Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Attachment id",
+                        "in": "path",
+                        "name": "aid",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "1: show an image or a PDF in the page",
+                        "in": "query",
+                        "name": "inline",
+                        "schema": {
+                            "enum": [
+                                1
+                            ],
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.attachment_not_found, mail.person_not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "An attachment of a person's message (DK)",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/messages/{id}/remote-images/{n}": {
+            "get": {
+                "description": "GET /v1/me/messages/{id}/remote-images/{n} of a person, for DK. Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The image's number, from 0",
+                        "in": "path",
+                        "name": "n",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.image_unavailable, mail.person_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A remote image of a person's message (DK)",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/search": {
+            "get": {
+                "description": "GET /v1/me/search over a person's \"Benim postalarım\", for DK. Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Text searched for",
+                        "in": "query",
+                        "name": "q",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only this view",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "enum": [
+                                "inbox",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only unread",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only starred",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_search, mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.person_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Search a person's mail (DK)",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/threads": {
+            "get": {
+                "description": "DK reads a person's \"Benim postalarım\" as GET /v1/me/threads does, with the same views and filters; messages the person hid by emptying the trash are listed in their trash. Reading changes nothing of the person's. Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "View",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "default": "inbox",
+                            "enum": [
+                                "inbox",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only conversations with an unread message",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a starred message",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a message with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.person_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A person's conversations (DK)",
+                "tags": [
+                    "People"
+                ]
+            }
+        },
+        "/v1/people/{sub}/threads/{id}": {
+            "get": {
+                "description": "GET /v1/me/threads/{id} of a person, for DK, without bcc and via. Written to the audit log (mail.thread_opened). Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "The person's Keycloak subject",
+                        "in": "path",
+                        "name": "sub",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Conversation id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Thread"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.person_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A person's conversation (DK)",
+                "tags": [
+                    "People"
                 ]
             }
         }

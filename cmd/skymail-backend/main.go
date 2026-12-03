@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,6 +21,8 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
+	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
+	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
@@ -121,6 +124,7 @@ func main() {
 		TrustedProxies: trustedProxies,
 		Addresses:      handlers.NewAddresses(addressStore, time.Now),
 		ReaderMetrics:  readerMetrics,
+		Mail:           handlers.NewMail(mail.NewStore(db), graphClient, addresses.Mailbox, imageproxy.New(), time.Now),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -152,12 +156,14 @@ const (
 // sandbox, e2e, local) or Microsoft Graph with the skylab-skymail
 // application's certificate (graph; production). The certificate
 // (GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_KEY, GRAPH_CLIENT_CERT) is
-// required once something uses Graph: so far the reader, unless it is off.
+// required by the reader unless it is off; with the reader off and no
+// certificate there is no client, and the bodies and attachments of the
+// mail routes answer 503.
 func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) string) (*graph.Client, error) {
 	if mode == config.GraphFake {
 		return fakegraph.New(addresses.Mailbox).Graph(), nil
 	}
-	if readerMode == reader.ModeOff {
+	if readerMode == reader.ModeOff && strings.TrimSpace(getenv(msauth.EnvClientID)) == "" {
 		return nil, nil
 	}
 	creds, err := msauth.CredentialsFromEnv(getenv)

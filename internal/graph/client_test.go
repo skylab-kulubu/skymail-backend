@@ -274,3 +274,71 @@ func TestMessageIDsAndText(t *testing.T) {
 		t.Fatal("a GUID's case matters")
 	}
 }
+
+func TestBodiesAndAttachmentsForReading(t *testing.T) {
+	fake := fakegraph.New(mailbox)
+	png := []byte("\x89PNG\r\n\x1a\nlogo")
+	id := fake.Deliver(fakegraph.Inbound{
+		From:    graph.EmailAddress{Address: "sponsor@example.com"},
+		To:      []graph.EmailAddress{{Address: "kagan.kivanc@yildizskylab.com"}},
+		Subject: "Ekli",
+		HTML:    `<p>Merhaba <img src="cid:logo@x"></p>`,
+		Attachments: []graph.Attachment{
+			{Name: "logo.png", ContentType: "image/png", IsInline: true, ContentID: "<logo@x>", ContentBytes: png},
+			{Name: "rapor.pdf", ContentType: "application/pdf", ContentBytes: []byte("%PDF-1.7 rapor")},
+		},
+	})
+	c := fake.Graph()
+	ctx := context.Background()
+	body, err := c.MessageBody(ctx, mailbox, id)
+	if err != nil || body.ContentType != "html" || body.Content != `<p>Merhaba <img src="cid:logo@x"></p>` {
+		t.Fatalf("body %+v %v", body, err)
+	}
+	list, err := c.Attachments(ctx, mailbox, id)
+	if err != nil || len(list) != 2 || list[0].Name != "logo.png" || !list[0].IsInline || list[1].Size != int64(len("%PDF-1.7 rapor")) {
+		t.Fatalf("attachments %+v %v", list, err)
+	}
+	for _, a := range list {
+		if a.ContentBytes != nil {
+			t.Fatal("the list carries content")
+		}
+	}
+	reqs := fake.Requests()
+	if q := reqs[len(reqs)-1].Query.Get("$select"); q != "id,name,contentType,size,isInline" {
+		t.Fatalf("the list selects %q", q)
+	}
+	one, err := c.Attachment(ctx, mailbox, id, list[0].ID, 1<<20)
+	if err != nil || one.ContentID != "<logo@x>" || string(one.ContentBytes) != string(png) {
+		t.Fatalf("attachment %+v %v", one, err)
+	}
+	if _, err := c.Attachment(ctx, mailbox, id, list[1].ID, 4); !errors.Is(err, graph.ErrTooLarge) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	r, err := c.OpenAttachment(ctx, mailbox, id, list[1].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(r)
+	_ = r.Close()
+	if err != nil || string(raw) != "%PDF-1.7 rapor" {
+		t.Fatalf("content %q %v", raw, err)
+	}
+	if _, err := c.OpenAttachment(ctx, mailbox, id, "fake-attachment-999999"); !errors.Is(err, graph.ErrGone) {
+		t.Fatalf("a missing attachment: %v", err)
+	}
+	if _, err := c.MessageBody(ctx, mailbox, "fake-item-999999"); !errors.Is(err, graph.ErrGone) {
+		t.Fatalf("a missing message: %v", err)
+	}
+	// A throttled stream is tried again, as every read.
+	s := &sleeps{}
+	fake.FailNext(1, http.StatusTooManyRequests, "TooManyRequests", "3")
+	r, err = fake.Graph(graph.WithSleep(s.sleep)).OpenAttachment(ctx, mailbox, id, list[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = io.ReadAll(r)
+	_ = r.Close()
+	if string(raw) != string(png) || len(s.waits) != 1 || s.waits[0] != 3*time.Second {
+		t.Fatalf("after a throttle %q %v", raw, s.waits)
+	}
+}
