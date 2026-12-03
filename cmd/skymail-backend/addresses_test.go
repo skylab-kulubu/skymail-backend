@@ -52,7 +52,7 @@ func bearer(t *testing.T, sub string) string {
 		}
 		return base64.RawURLEncoding.EncodeToString(raw)
 	}
-	claims := map[string]any{"sub": sub, "aud": "skymail", "azp": "skymail-frontend",
+	claims := map[string]any{"sub": sub, "aud": "skymail", "azp": "skymail",
 		"resource_access": map[string]any{"skymail": map[string]any{"roles": roles}}}
 	return "Bearer " + enc(map[string]string{"alg": "none", "typ": "JWT"}) + "." + enc(claims) + "."
 }
