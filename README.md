@@ -28,7 +28,7 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 
 ### Kimlik
 
-Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın userinfo ucu kabul etmeli (canlı ve realm'in), `aud`'u `skymail` istemcisini adlandırmalı (yoksa 401) ve en az bir SkyMail rolü taşımalı (yoksa 403):
+Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın userinfo ucu kabul etmeli (canlı ve realm'in), `aud`'u `skymail` istemcisini adlandırmalı (yoksa 401), token'ın `azp`'si `skymail` olmalı (başka istemcinin token'ı 401) ve en az bir SkyMail rolü taşımalı (yoksa 403):
 
 | Rol | Kim | Ne açar |
 |---|---|---|
