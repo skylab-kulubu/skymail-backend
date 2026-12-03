@@ -1,3 +1,6 @@
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb pkg/validator/validator.go dosyasından uyarlanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 // Package validator is the struct validator the configuration and, later, the
 // request bodies use (go-playground/validator, field names from the json tag).
 package validator

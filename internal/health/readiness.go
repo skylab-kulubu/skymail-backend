@@ -1,3 +1,6 @@
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/health/readiness.go dosyasından kopyalanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 // Package health answers whether this SkyMail task should be given traffic
 // (GET /readyz, the container's health check) and lets shutdown take it out
 // of rotation before it stops (copied from skynotify-backend).

@@ -1,3 +1,6 @@
+# Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb Dockerfile dosyasından uyarlanmıştır.
+# Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 # Build stage
 FROM golang:1.25-alpine AS builder
 WORKDIR /app
@@ -12,6 +15,8 @@ FROM alpine:latest
 RUN apk add --no-cache ca-certificates tzdata && adduser -S -D -H skymail
 WORKDIR /app
 COPY --from=builder /app/skymail-backend .
+# The licence and the notice of the code copied from skynotify-backend travel with the binary.
+COPY --from=builder /app/LICENSE /app/THIRD_PARTY_NOTICES.md ./
 USER skymail
 EXPOSE 3000
 ENV APP_PORT=3000

@@ -1,3 +1,6 @@
+# Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb .github/workflows/checks.yml dosyasından uyarlanmıştır.
+# Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 name: Checks
 
 # skynotify-backend's checks, for a smaller service. The scope job picks one of three modes:

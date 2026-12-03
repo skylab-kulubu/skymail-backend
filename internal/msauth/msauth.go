@@ -1,5 +1,5 @@
-// Kopya: skylab-kulubu/skynotify-backend@de5251439eeb2f0346735f8fa058c0c80e4eee57 internal/msauth/msauth.go
-// (SPEC §3.3: kopyalanır, paylaşılan modül yok). Değişiklik buraya ve kaynağa ayrı ayrı.
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/msauth/msauth.go dosyasından kopyalanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 // Package msauth gets Microsoft Entra ID access tokens for SkyNotify's own
 // application (skynotify-posta) with the OAuth 2.0 client credentials grant and

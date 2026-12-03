@@ -1,3 +1,6 @@
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/middlewares/internal_route_guard.go dosyasından kopyalanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 package middlewares
 
 import (

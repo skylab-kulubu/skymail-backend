@@ -1,4 +1,5 @@
-// Kopya: skylab-kulubu/skynotify-backend@de5251439eeb2f0346735f8fa058c0c80e4eee57 internal/msauth/msauth_test.go
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/msauth/msauth_test.go dosyasından kopyalanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 package msauth
 

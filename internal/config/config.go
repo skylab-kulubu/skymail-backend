@@ -1,3 +1,6 @@
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/config/config.go dosyasından uyarlanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
 // Package config reads SkyMail's settings: the environment, over a .env in the
 // working directory when there is one (README, "Ortam değişkenleri").
 package config
