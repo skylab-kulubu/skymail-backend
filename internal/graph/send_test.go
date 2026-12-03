@@ -1,0 +1,164 @@
+package graph_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/graph"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
+)
+
+const alias = "kagan.kivanc@yildizskylab.com"
+
+func newDraft(uuid string) graph.Message {
+	subject := "Sponsorluk"
+	return graph.Message{
+		From:         &graph.Recipient{EmailAddress: graph.EmailAddress{Name: "Kağan Kıvanç", Address: alias}},
+		ToRecipients: []graph.Recipient{{EmailAddress: graph.EmailAddress{Address: "sponsor@example.com"}}},
+		Subject:      &subject,
+		Body:         &graph.ItemBody{ContentType: "html", Content: "<p>Merhaba</p>"},
+		Importance:   "normal",
+		SingleValueExtendedProperties: []graph.ExtendedProperty{
+			{ID: graph.SendIDProperty, Value: uuid},
+		},
+	}
+}
+
+// count is how many requests the fake served whose method is method and
+// whose path ends with suffix.
+func count(fake *fakegraph.Server, method, suffix string) int {
+	n := 0
+	for _, r := range fake.Requests() {
+		if r.Method == method && strings.HasSuffix(r.Path, suffix) {
+			n++
+		}
+	}
+	return n
+}
+
+func TestADraftItsAttachmentsAndItsSend(t *testing.T) {
+	fake := fakegraph.New(mailbox, fakegraph.WithClock(func() time.Time { return t0 }))
+	c := fake.Graph()
+	ctx := context.Background()
+	const uuid = "6f0e5c9a-1b2c-4d3e-8f90-a1b2c3d4e5f6"
+	id, err := c.CreateDraft(ctx, mailbox, newDraft(uuid))
+	if err != nil || id == "" {
+		t.Fatalf("draft: %q %v", id, err)
+	}
+	small := []byte("%PDF-1.7 küçük")
+	if err := c.AddAttachment(ctx, mailbox, id, graph.Attachment{Name: "rapor.pdf", ContentType: "application/pdf", ContentBytes: small}); err != nil {
+		t.Fatal(err)
+	}
+	// From 3 MB on, an upload session, in pieces, with no token.
+	large := bytes.Repeat([]byte("ab"), graph.DirectAttachmentLimit/2+graph.UploadChunk)
+	if err := c.UploadAttachment(ctx, mailbox, id, graph.Attachment{Name: "sunum.pptx", ContentType: "application/octet-stream", ContentBytes: large}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.AddAttachment(ctx, mailbox, id, graph.Attachment{Name: "x", ContentBytes: large}); !errors.Is(err, graph.ErrTooLarge) {
+		t.Fatalf("a large attachment in one request: %v", err)
+	}
+	if err := c.SendDraft(ctx, mailbox, id); err != nil {
+		t.Fatal(err)
+	}
+	pieces := 0
+	for _, r := range fake.Requests() {
+		if strings.HasPrefix(r.Path, "/_upload/") {
+			pieces++
+			if r.HasAuth {
+				t.Fatal("the token went to the upload URL")
+			}
+		}
+	}
+	if want := (len(large) + graph.UploadChunk - 1) / graph.UploadChunk; pieces != want {
+		t.Fatalf("%d pieces, want %d", pieces, want)
+	}
+	msgs := fake.Messages()
+	if len(msgs) != 1 || msgs[0].Draft() || msgs[0].ParentFolderID != fakegraph.FolderID(graph.FolderSentItems) {
+		t.Fatalf("the sent copy: %+v", msgs)
+	}
+	sent := msgs[0]
+	if sent.From.EmailAddress.Address != alias || sent.Property(graph.SendIDProperty) != uuid || len(sent.Attachments) != 2 ||
+		!bytes.Equal(sent.Attachments[1].ContentBytes, large) || sent.Attachments[0].Name != "rapor.pdf" {
+		t.Fatalf("sent copy: from %v, uuid %q, %d attachments", sent.From, sent.Property(graph.SendIDProperty), len(sent.Attachments))
+	}
+	// The draft's JSON: from written out, no Reply-To or Sender.
+	var body map[string]any
+	for _, r := range fake.Requests() {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/messages") {
+			if err := json.Unmarshal(r.Body, &body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, ok := body["replyTo"]; ok {
+		t.Fatal("replyTo in the draft")
+	}
+	if _, ok := body["sender"]; ok {
+		t.Fatal("sender in the draft")
+	}
+	if from, _ := body["from"].(map[string]any); from == nil {
+		t.Fatalf("no from: %v", body)
+	}
+}
+
+func TestOnlyAThrottleRetriesAPost(t *testing.T) {
+	ctx := context.Background()
+	t.Run("a 5xx or a lost answer on the draft is not tried again", func(t *testing.T) {
+		for _, status := range []int{500, 502, 503, 504} {
+			fake := fakegraph.New(mailbox)
+			s := &sleeps{}
+			fake.FailNextOn("/messages", 1, status, "ServiceUnavailable", "1")
+			_, err := fake.Graph(graph.WithSleep(s.sleep)).CreateDraft(ctx, mailbox, newDraft("u"))
+			if err == nil || graph.Refused(err) || count(fake, "POST", "/messages") != 1 || len(fake.Messages()) != 0 {
+				t.Fatalf("%d: %v, %d drafts asked for", status, err, count(fake, "POST", "/messages"))
+			}
+		}
+	})
+	t.Run("a throttle is waited for and tried again", func(t *testing.T) {
+		fake := fakegraph.New(mailbox)
+		s := &sleeps{}
+		fake.FailNextOn("/messages", 1, 429, "ApplicationThrottled", "3")
+		id, err := fake.Graph(graph.WithSleep(s.sleep)).CreateDraft(ctx, mailbox, newDraft("u"))
+		if err != nil || id == "" || count(fake, "POST", "/messages") != 2 || len(s.waits) != 1 || s.waits[0].Seconds() != 3 {
+			t.Fatalf("%v, %d requests, waits %v", err, count(fake, "POST", "/messages"), s.waits)
+		}
+	})
+	t.Run("the send: a 5xx is unknown, never sent again", func(t *testing.T) {
+		fake := fakegraph.New(mailbox)
+		c := fake.Graph(graph.WithSleep((&sleeps{}).sleep))
+		id, _ := c.CreateDraft(ctx, mailbox, newDraft("u"))
+		fake.FailNextOn("/send", 1, 504, "", "")
+		err := c.SendDraft(ctx, mailbox, id)
+		if err == nil || graph.Refused(err) || count(fake, "POST", "/send") != 1 {
+			t.Fatalf("%v, %d sends", err, count(fake, "POST", "/send"))
+		}
+		// A throttled send went nowhere: tried again.
+		fake.FailNextOn("/send", 1, 429, "", "1")
+		if err := c.SendDraft(ctx, mailbox, id); err != nil || count(fake, "POST", "/send") != 3 {
+			t.Fatalf("throttled: %v, %d sends", err, count(fake, "POST", "/send"))
+		}
+	})
+	t.Run("a refusal is Refused; send as denied is told apart", func(t *testing.T) {
+		fake := fakegraph.New(mailbox, fakegraph.WithAliases("baska@yildizskylab.com"))
+		c := fake.Graph()
+		id, _ := c.CreateDraft(ctx, mailbox, newDraft("u"))
+		err := c.SendDraft(ctx, mailbox, id)
+		if !graph.Refused(err) || !graph.SendAsDenied(err) || strings.Contains(err.Error(), alias) {
+			t.Fatalf("%v", err)
+		}
+		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+			t.Fatalf("a draft gone already: %v", err)
+		}
+		if len(fake.Messages()) != 0 {
+			t.Fatal("the draft is still there")
+		}
+	})
+}

@@ -38,7 +38,8 @@ const requestTimeout = time.Minute
 // (502, 503, 504), or that does not reach it, is tried again up to
 // maxAttempts times in all, after Graph's Retry-After or, without one, 1, 2,
 // 4 s. A Retry-After longer than maxRetryWait is not waited for: the error
-// goes back and the next poll tries again.
+// goes back and the next poll tries again. A POST that creates or sends
+// (send.go) is tried again after a throttle only (retryPolicy).
 const (
 	maxAttempts  = 4
 	maxRetryWait = 2 * time.Minute
@@ -306,7 +307,7 @@ func (c *Client) Attachment(ctx context.Context, mailbox, messageID, attachmentI
 func (c *Client) OpenAttachment(ctx context.Context, mailbox, messageID, attachmentID string) (io.ReadCloser, error) {
 	link := c.attachmentsLink(mailbox, messageID) + "/" + url.PathEscape(attachmentID) + "/$value"
 	var body io.ReadCloser
-	err := c.retrying(ctx, func() (string, error) {
+	err := c.retrying(ctx, retryIdempotent, func() (string, error) {
 		resp, cancel, token, err := c.send(ctx, http.MethodGet, link, nil, "", "*/*", streamTimeout)
 		if err != nil {
 			return token, err
@@ -358,7 +359,7 @@ func (b *limitedBody) Close() error {
 // comment says, and reads at most limit bytes of the answer. A 404 is
 // ErrGone.
 func (c *Client) get(ctx context.Context, link string, limit int64, prefer string) ([]byte, error) {
-	body, err := c.do(ctx, http.MethodGet, link, nil, limit, prefer)
+	body, err := c.do(ctx, http.MethodGet, link, nil, limit, prefer, retryIdempotent)
 	var refused *Error
 	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 		return nil, ErrGone
@@ -366,12 +367,11 @@ func (c *Client) get(ctx context.Context, link string, limit int64, prefer strin
 	return body, err
 }
 
-// do sends one request, again when it may: after a throttle, an
-// unavailable Graph or a failed connection (idempotent requests only, which
-// is every request the reader makes), and once with a new token after a 401.
-func (c *Client) do(ctx context.Context, method, link string, payload []byte, limit int64, prefer string) ([]byte, error) {
+// do sends one request, again when policy lets it, and once with a new
+// token after a 401 (Graph did nothing with the first).
+func (c *Client) do(ctx context.Context, method, link string, payload []byte, limit int64, prefer string, policy retryPolicy) ([]byte, error) {
 	var body []byte
-	err := c.retrying(ctx, func() (string, error) {
+	err := c.retrying(ctx, policy, func() (string, error) {
 		b, token, err := c.once(ctx, method, link, payload, limit, prefer)
 		body = b
 		return token, err
@@ -382,9 +382,25 @@ func (c *Client) do(ctx context.Context, method, link string, payload []byte, li
 	return body, nil
 }
 
-// retrying runs try until it succeeds or may not be tried again (see do);
-// try returns the token it used.
-func (c *Client) retrying(ctx context.Context, try func() (string, error)) error {
+// retryPolicy says after which failures a request is sent again.
+type retryPolicy int
+
+const (
+	// retryIdempotent: after a throttle (429), an unavailable Graph (502,
+	// 503, 504) or a failed connection. For requests that change nothing
+	// or the same thing again (GET, DELETE): every request the reader
+	// makes.
+	retryIdempotent retryPolicy = iota
+	// retryThrottled: after a throttle (429) only, when Graph says it did
+	// not take the request. For a POST that creates or sends: after a 5xx
+	// or a lost connection it may have been done, and doing it again would
+	// make a second draft or send the message twice.
+	retryThrottled
+)
+
+// retrying runs try until it succeeds or may not be tried again (see
+// retryPolicy); try returns the token it used.
+func (c *Client) retrying(ctx context.Context, policy retryPolicy, try func() (string, error)) error {
 	renewed := false
 	for attempt := 1; ; attempt++ {
 		token, err := try()
@@ -404,11 +420,16 @@ func (c *Client) retrying(ctx context.Context, try func() (string, error)) error
 			attempt--
 			continue
 		}
-		retry := !isGraph && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrToken)
+		retry := policy == retryIdempotent && !isGraph && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrToken)
 		wait := time.Duration(1<<(attempt-1)) * time.Second
 		if isGraph {
 			switch refused.Status {
-			case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+				if policy != retryIdempotent {
+					break
+				}
+				fallthrough
+			case http.StatusTooManyRequests:
 				retry = true
 				if refused.RetryAfter > 0 {
 					wait = refused.RetryAfter
@@ -491,19 +512,25 @@ func (c *Client) send(ctx context.Context, method, link string, payload []byte, 
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
 		cancel()
-		var parsed struct {
-			Error struct {
-				Code string `json:"code"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(raw, &parsed)
-		refused := &Error{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
-		if errorCode.MatchString(parsed.Error.Code) {
-			refused.Code = parsed.Error.Code
-		}
-		return nil, nil, token, refused
+		return nil, nil, token, refusal(resp, raw)
 	}
 	return resp, cancel, token, nil
+}
+
+// refusal is Graph's non-2xx answer as an *Error: its status, its error
+// code when it looks like one (never its message), its Retry-After.
+func refusal(resp *http.Response, raw []byte) *Error {
+	var parsed struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(raw, &parsed)
+	refused := &Error{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
+	if errorCode.MatchString(parsed.Error.Code) {
+		refused.Code = parsed.Error.Code
+	}
+	return refused
 }
 
 // retryAfter reads a Retry-After header: seconds, or an HTTP date.

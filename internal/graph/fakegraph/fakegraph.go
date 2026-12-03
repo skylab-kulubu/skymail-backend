@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -82,6 +83,8 @@ type Server struct {
 	// delay is how long after its sent copy a send's delivered copy is
 	// received.
 	delay time.Duration
+	// ignoreFrom: sends go out from the mailbox whatever their from says.
+	ignoreFrom bool
 }
 
 type item struct {
@@ -101,6 +104,8 @@ type failure struct {
 	status     int
 	code       string
 	retryAfter string
+	// suffix: only a request whose path ends with it fails ("": any).
+	suffix string
 }
 
 // Request is a request the fake served, for tests.
@@ -111,6 +116,8 @@ type Request struct {
 	// Prefer are the request's preferences, one by one.
 	Prefer  []string
 	HasAuth bool
+	// Body is a JSON request's body (not an upload's pieces).
+	Body []byte
 }
 
 // Option changes a Server.
@@ -184,6 +191,16 @@ func (s *Server) FailNext(count, status int, code, retryAfter string) {
 	}
 }
 
+// FailNextOn is FailNext for the next count requests whose path ends with
+// suffix (such as "/send" or "/createUploadSession"); the others pass.
+func (s *Server) FailNextOn(suffix string, count, status int, code, retryAfter string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for range count {
+		s.failures = append(s.failures, failure{status: status, code: code, retryAfter: retryAfter, suffix: suffix})
+	}
+}
+
 // DeliveryDelay sets how long after its sent copy a send's delivered copy
 // is received: a second unless set. Graph does not order the two copies.
 // At 0 both have the same second and the delivered copy is listed first;
@@ -192,6 +209,15 @@ func (s *Server) DeliveryDelay(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delay = d.Truncate(time.Second)
+}
+
+// IgnoreFrom makes sends go out from the mailbox itself whatever their
+// from says, as Graph would if Microsoft changed what sending as an alias
+// does (undocumented; the reader's check of every send catches it).
+func (s *Server) IgnoreFrom(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ignoreFrom = on
 }
 
 // Requests are the requests served so far.
@@ -233,6 +259,9 @@ type Inbound struct {
 	// more.
 	Folder     string
 	ReceivedAt time.Time
+	// Properties are extended properties the delivered message carries
+	// besides the ones above: a forged one, for tests.
+	Properties []graph.ExtendedProperty
 }
 
 // Deliver puts a message from outside in the mailbox and returns its id.
@@ -292,6 +321,7 @@ func (s *Server) Deliver(in Inbound) string {
 		m.SingleValueExtendedProperties = append(m.SingleValueExtendedProperties, graph.ExtendedProperty{ID: graph.SCLProperty, Value: strconv.Itoa(*in.SCL)})
 	}
 	m.InternetMessageHeaders = headers
+	m.SingleValueExtendedProperties = append(m.SingleValueExtendedProperties, in.Properties...)
 	return s.add(m, s.attachmentsOf(in.Attachments))
 }
 
@@ -411,13 +441,21 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	s.requests = append(s.requests, Request{
+	req := Request{
 		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(),
 		Prefer: prefer, HasAuth: r.Header.Get("Authorization") != "",
-	})
-	if len(s.failures) > 0 {
-		f := s.failures[0]
-		s.failures = s.failures[1:]
+	}
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") && r.Body != nil {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, maxRequest+1))
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		req.Body = raw
+	}
+	s.requests = append(s.requests, req)
+	for i, f := range s.failures {
+		if !strings.HasSuffix(r.URL.Path, f.suffix) {
+			continue
+		}
+		s.failures = slices.Delete(s.failures, i, i+1)
 		if f.retryAfter != "" {
 			w.Header().Set("Retry-After", f.retryAfter)
 		}
@@ -867,6 +905,9 @@ func (s *Server) deliver(m graph.Message, attachments []graph.Attachment, save b
 	}
 	if !s.IsAlias(from) {
 		return http.StatusForbidden, "ErrorSendAsDenied"
+	}
+	if s.ignoreFrom {
+		from = s.mailbox
 	}
 	if len(m.ToRecipients)+len(m.CcRecipients)+len(m.BccRecipients) == 0 {
 		return http.StatusBadRequest, "ErrorInvalidRecipients"

@@ -21,6 +21,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
+	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/yokeTH/gofiber-scalar/scalar/v3"
 )
 
@@ -40,6 +41,12 @@ type appDeps struct {
 	// Mail serves "Benim postalarım" and DK's reading of it; nil leaves its
 	// routes out.
 	Mail *handlers.Mail
+	// Send serves sending from "Benim postalarım" (with Mail); nil leaves
+	// its routes out.
+	Send *handlers.Send
+	// SendMetrics are the sends' counts on /v1/metrics; nil leaves them
+	// out.
+	SendMetrics *send.Metrics
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -48,6 +55,10 @@ func newApp(deps appDeps) *fiber.App {
 		// A bearer with many groups plus the browser's cookies runs over
 		// Fiber's 4 KiB default (core-backend and SkyNotify use 16 KiB).
 		ReadBufferSize: 16 << 10,
+		// A message with its 25 MB of attachments (POST /v1/me/messages).
+		// The API has no public address: only the BFF on the Docker
+		// network reaches it.
+		BodyLimit: handlers.MaxSendRequest,
 		// The proxy in front writes its own X-Forwarded-For; it is read only
 		// from those proxies.
 		TrustProxy:         true,
@@ -73,7 +84,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics))
 
 	v1 := app.Group("/v1", deps.Auth.Authenticate)
 	v1.Get("/me", me)
@@ -106,6 +117,13 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/me/messages/batch", h.Own, h.Batch)
 		v1.Post("/me/messages/:id/:action", h.Own, h.SetState)
 		v1.Post("/me/trash/empty", h.Own, h.EmptyTrash)
+		if sh := deps.Send; sh != nil {
+			// Sending from the caller's own club address (ticket 15): the
+			// address opens it, as reading.
+			v1.Post("/me/messages", h.Own, sh.Create)
+			v1.Get("/me/sends", h.Own, sh.List)
+			v1.Get("/me/sends/:id", h.Own, sh.Get)
+		}
 		// DK reads everyone's, read-only (ADR-0077); nobody else reads
 		// another person's view.
 		dk := middlewares.RequireAnyRole(middlewares.RoleRead)
@@ -157,8 +175,8 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 }
 
 // metrics serves the Prometheus text format: whether the task serves,
-// whether its database answers, and what the reader did.
-func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics) fiber.Handler {
+// whether its database answers, what the reader did and how sends ended.
+func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
@@ -170,6 +188,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics) fiber.H
 				"# HELP skymail_ready 1 when the task is not shutting down and its database answers.\n# TYPE skymail_ready gauge\nskymail_ready %d\n",
 			ready)
 		_, _ = readerMetrics.WriteTo(&body)
+		_, _ = sendMetrics.WriteTo(&body)
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
 		return c.SendString(body.String())

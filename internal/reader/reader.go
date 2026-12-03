@@ -110,6 +110,9 @@ type Counts struct {
 	Messages map[string]int64
 	Classes  map[string]int64
 	Hints    map[string]int64
+	// Sends are SkyMail's sends checked against their sent copies, by
+	// result (confirmed, from_mismatch).
+	Sends map[string]int64
 	// Lag is how late the newest indexed message was indexed.
 	Lag    time.Duration
 	lagSet bool
@@ -117,7 +120,7 @@ type Counts struct {
 }
 
 func newCounts() Counts {
-	return Counts{Messages: map[string]int64{}, Classes: map[string]int64{}, Hints: map[string]int64{}}
+	return Counts{Messages: map[string]int64{}, Classes: map[string]int64{}, Hints: map[string]int64{}, Sends: map[string]int64{}}
 }
 
 func (c *Counts) classified(r Result) {
@@ -381,6 +384,14 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 		if res.Duplicate {
 			counts.Messages["duplicate"]++
 			continue
+		}
+		if res.SendCheck != "" {
+			counts.Sends[res.SendCheck]++
+			if res.SendCheck == SendFromMismatch {
+				// The alarm: the send UUID only, never an address.
+				r.logger.Error().Str("event", "send_from_mismatch").Str("send_id", it.SendID.String()).
+					Msg("reader: SkyMail's send left the mailbox from another address than it asked for")
+			}
 		}
 		counts.Messages["indexed"]++
 		counts.classified(res.Result)

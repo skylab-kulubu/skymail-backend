@@ -60,12 +60,25 @@ func addressesOf(list []graph.EmailAddress) []string {
 }
 
 // Indexed is what became of an item: its row, whether it is a second copy of
-// a message already indexed (seen by nobody), and its classification.
+// a message already indexed (seen by nobody), its classification, and, for
+// the sent copy of SkyMail's own send, how its from compared.
 type Indexed struct {
 	MessageID int64
 	Duplicate bool
 	Result    Result
+	// SendCheck is SendConfirmed or SendFromMismatch when the item is the
+	// sent copy of a send SkyMail recorded and had not checked yet; "" for
+	// any other.
+	SendCheck string
 }
+
+// The check of SkyMail's own send against its sent copy (SPEC §7.1: sending
+// as an alias is not documented in Graph, so every send is checked; the
+// states of sends).
+const (
+	SendConfirmed    = "confirmed"
+	SendFromMismatch = "from_mismatch"
+)
 
 // State is where the reader is in a mailbox.
 type State struct {
@@ -296,6 +309,25 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 		if _, err := tx.Exec(ctx, `INSERT INTO access (message_id, view, via) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
 			out.MessageID, a.View, a.Via); err != nil {
 			return out, err
+		}
+	}
+	// SkyMail's own send: its sent copy went from the address asked for,
+	// or it is the alarm. The first sent copy decides; the send's state
+	// says it from now on (a send Graph gave no clear answer to, or one cut
+	// off, is settled here too).
+	if l.Send != nil {
+		check := SendConfirmed
+		if it.From != l.Send.From {
+			check = SendFromMismatch
+		}
+		tag, err := tx.Exec(ctx, `
+			UPDATE sends SET state = $2, checked_at = now(), message_id = $3, updated_at = now()
+			WHERE id = $1 AND checked_at IS NULL`, *it.SendID, check, out.MessageID)
+		if err != nil {
+			return out, err
+		}
+		if tag.RowsAffected() == 1 {
+			out.SendCheck = check
 		}
 	}
 	return out, nil

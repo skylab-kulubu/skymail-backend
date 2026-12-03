@@ -44,6 +44,10 @@ type Caller struct {
 	Subject string   `json:"sub"`
 	Name    string   `json:"name,omitempty"`
 	Roles   []string `json:"roles"`
+	// FullName is the token's name claim alone, without Name's fallback to
+	// the username (which can be an e-mail address): what a message's From
+	// shows (ticket 15).
+	FullName string `json:"-"`
 }
 
 const callerKey = "skymail_caller"
@@ -135,11 +139,12 @@ func (a *Auth) Authenticate(c fiber.Ctx) error {
 	if len(roles) == 0 {
 		return apperrors.ErrForbidden
 	}
-	name := strings.TrimSpace(info.Name)
+	fullName := strings.TrimSpace(info.Name)
+	name := fullName
 	if name == "" {
 		name = strings.TrimSpace(info.PreferredUsername)
 	}
-	c.Locals(callerKey, Caller{Subject: info.Subject, Name: name, Roles: roles})
+	c.Locals(callerKey, Caller{Subject: info.Subject, Name: name, Roles: roles, FullName: fullName})
 	return c.Next()
 }
 

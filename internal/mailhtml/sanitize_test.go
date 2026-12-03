@@ -203,3 +203,26 @@ func TestTextAndLayoutStay(t *testing.T) {
 		t.Errorf("got\n%s\nwant\n%s", got, want)
 	}
 }
+
+func TestAnOutgoingBodyKeepsItsRemoteImages(t *testing.T) {
+	out := mailhtml.Options{Outgoing: true}
+	got := mailhtml.Sanitize(`<p onclick="alert(1)">Merhaba</p><script>alert(1)</script>`+
+		`<img src="https://cdn.example.com/logo.png" alt="logo"><img src="http://example.org/a.gif">`+
+		`<img src="https://yildizskylab.com/logo.png"><img src="https://mail.yildizskylab.com/x.png">`+
+		`<img src="cid:logo@x"><img src="data:image/png;base64,AAAA"><img src="/v1/me/x"><img src="javascript:alert(1)">`+
+		`<a href="https://example.com/a">a</a><a href="javascript:alert(1)">b</a>`, out)
+	for _, want := range []string{`src="https://cdn.example.com/logo.png"`, `src="http://example.org/a.gif"`,
+		`src="https://yildizskylab.com/logo.png"`, `href="https://example.com/a"`, "Merhaba"} {
+		if !strings.Contains(got.HTML, want) {
+			t.Errorf("lost %s:\n%s", want, got.HTML)
+		}
+	}
+	for _, bad := range []string{"<script", "onclick", "alert(", "mail.yildizskylab.com", "cid:", "data:", "/v1/me/x", mailhtml.RemoteImageAttribute} {
+		if strings.Contains(got.HTML, bad) {
+			t.Errorf("kept %s:\n%s", bad, got.HTML)
+		}
+	}
+	if len(got.RemoteImages) != 0 {
+		t.Errorf("an outgoing body has no proxied images: %v", got.RemoteImages)
+	}
+}
