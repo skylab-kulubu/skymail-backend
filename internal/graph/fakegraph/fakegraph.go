@@ -21,7 +21,8 @@
 // 3–150 MB), sendMail, send, createReply, createReplyAll and createForward
 // work as in Graph, as do the list query the reader makes and its
 // $select/$expand/$top/$skip. Deliver puts a message from outside in the
-// mailbox; FailNext makes the next requests fail (429, 503 …).
+// mailbox; FailNext makes the next requests fail (429, 503 …);
+// DeliveryDelay orders a send's sent and delivered copies.
 package fakegraph
 
 import (
@@ -61,7 +62,7 @@ const (
 	maxRequest = 4 << 20
 )
 
-var wellKnown = []string{graph.FolderInbox, graph.FolderSentItems, graph.FolderDrafts, graph.FolderJunk, graph.FolderDeleted, graph.FolderArchive}
+var wellKnown = []string{graph.FolderInbox, graph.FolderSentItems, graph.FolderDrafts, graph.FolderOutbox, graph.FolderJunk, graph.FolderDeleted, graph.FolderArchive}
 
 // FolderID is the id the fake gives a well-known folder.
 func FolderID(name string) string { return "fake-folder-" + name }
@@ -78,6 +79,9 @@ type Server struct {
 	uploads  map[string]*upload
 	failures []failure
 	requests []Request
+	// delay is how long after its sent copy a send's delivered copy is
+	// received.
+	delay time.Duration
 }
 
 type item struct {
@@ -137,6 +141,7 @@ func New(mailbox string, opts ...Option) *Server {
 		now:     time.Now,
 		items:   map[string]*item{},
 		uploads: map[string]*upload{},
+		delay:   time.Second,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -177,6 +182,16 @@ func (s *Server) FailNext(count, status int, code, retryAfter string) {
 	for range count {
 		s.failures = append(s.failures, failure{status: status, code: code, retryAfter: retryAfter})
 	}
+}
+
+// DeliveryDelay sets how long after its sent copy a send's delivered copy
+// is received: a second unless set. Graph does not order the two copies.
+// At 0 both have the same second and the delivered copy is listed first;
+// below 0 the delivered copy is received before the sent copy.
+func (s *Server) DeliveryDelay(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.delay = d.Truncate(time.Second)
 }
 
 // Requests are the requests served so far.
@@ -871,7 +886,10 @@ func (s *Server) deliver(m graph.Message, attachments []graph.Attachment, save b
 	if m.InternetMessageID == "" {
 		m.InternetMessageID = newMessageID()
 	}
-	if save {
+	addSent := func() {
+		if !save {
+			return
+		}
 		sent := m
 		sent.IsDraft = ptr(false)
 		sent.ParentFolderID = FolderID(graph.FolderSentItems)
@@ -896,9 +914,10 @@ func (s *Server) deliver(m graph.Message, attachments []graph.Attachment, save b
 		}
 	}
 	if !inTo && !inBcc {
+		addSent()
 		return 0, ""
 	}
-	at := now.Add(time.Second)
+	at := now.Add(s.delay)
 	in := graph.Message{
 		InternetMessageID: m.InternetMessageID,
 		ReceivedDateTime:  &at,
@@ -936,6 +955,14 @@ func (s *Server) deliver(m graph.Message, attachments []graph.Attachment, save b
 	headers = append(headers, graph.Header{Name: graph.HeaderSCL, Value: "-1"})
 	in.SingleValueExtendedProperties = append(in.SingleValueExtendedProperties, graph.ExtendedProperty{ID: graph.SCLProperty, Value: "-1"})
 	in.InternetMessageHeaders = headers
+	if s.delay <= 0 {
+		// The delivered copy first: listed before the sent copy in the
+		// second they share.
+		s.add(in, slices.Clone(attachments))
+		addSent()
+		return 0, ""
+	}
+	addSent()
 	s.add(in, slices.Clone(attachments))
 	return 0, ""
 }

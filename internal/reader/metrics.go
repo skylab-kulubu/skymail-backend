@@ -93,7 +93,7 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 		}
 	}
 	family("skymail_reader_polls_total", "Polls of info@ by result (ok, failed, skipped: another task held the lock).", m.polls, "result")
-	family("skymail_reader_messages_total", "Messages the reader listed, by what became of them (indexed, duplicate, known, draft, gone, body_too_large, junk_changed, unindexable; dry-run: would_index).", m.messages, "result")
+	family("skymail_reader_messages_total", "Messages the reader listed, by what became of them (indexed, duplicate, known, draft, outbox, before_opening, gone, body_too_large, junk_changed, unindexable; dry-run: would_index).", m.messages, "result")
 	family("skymail_reader_classified_total", "Indexed messages by class (person, team, person_team).", m.classes, "class")
 	family("skymail_reader_hints_total", "Team-view hints given (bcc, released_address).", m.hints, "hint")
 	write("# HELP skymail_reader_reconciliations_total Nightly 7-day passes done.\n# TYPE skymail_reader_reconciliations_total counter\n")

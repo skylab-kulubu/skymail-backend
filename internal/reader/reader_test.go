@@ -28,6 +28,9 @@ const yk = "99999999-9999-4999-8999-999999999999"
 // 13:00 in Turkey: the first poll's day.
 var now0 = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 
+// opening is 06:00 in Turkey that day: on's first poll (env.open).
+var opening = now0.Add(-7 * time.Hour)
+
 type env struct {
 	t       *testing.T
 	db      *pgxpool.Pool
@@ -50,11 +53,47 @@ func newEnv(t *testing.T, db *pgxpool.Pool, mode Mode) *env {
 		t.Fatal(err)
 	}
 	e := &env{t: t, db: db, addrs: addresses.NewStore(db), clock: now0, logs: &bytes.Buffer{}, metrics: NewMetrics(mode)}
-	clock := func() time.Time { return e.clock }
-	e.fake = fakegraph.New(info, fakegraph.WithClock(clock))
-	e.reader = New(NewStore(db), e.fake.Graph(graph.WithSleep(noSleep)), info, mode,
-		WithClock(clock), WithLogger(zerolog.New(e.logs)), WithMetrics(e.metrics))
+	e.fake = fakegraph.New(info, fakegraph.WithClock(func() time.Time { return e.clock }))
+	e.restart(mode)
 	return e
+}
+
+// restart is a new process reading the same mailbox into the same database,
+// in mode, counting into the same metrics.
+func (e *env) restart(mode Mode) {
+	e.reader = New(NewStore(e.db), e.fake.Graph(graph.WithSleep(noSleep)), info, mode,
+		WithClock(func() time.Time { return e.clock }), WithLogger(zerolog.New(e.logs)), WithMetrics(e.metrics))
+}
+
+// open makes on's first poll at opening, the mailbox still empty: what
+// the test delivers after it is read. The clock is back at now0.
+func (e *env) open() {
+	e.t.Helper()
+	e.clock = opening
+	e.poll()
+	e.clock = now0
+}
+
+// openedAt is on's opening as recorded.
+func (e *env) openedAt() time.Time {
+	e.t.Helper()
+	var at time.Time
+	if err := e.db.QueryRow(context.Background(), `SELECT opened_at FROM reader_state WHERE mailbox = $1 AND mode = 'on'`, info).Scan(&at); err != nil {
+		e.t.Fatal(err)
+	}
+	return at
+}
+
+// metric fails unless the metrics have every line of want.
+func (e *env) metric(want ...string) {
+	e.t.Helper()
+	var m strings.Builder
+	_, _ = e.metrics.WriteTo(&m)
+	for _, w := range want {
+		if !strings.Contains(m.String(), w) {
+			e.t.Fatalf("metrics lack %s:\n%s", w, m.String())
+		}
+	}
 }
 
 func (e *env) activate(address, owner string, at time.Time) {
@@ -219,10 +258,11 @@ func TestReader(t *testing.T) {
 	}
 	ctx := context.Background()
 
-	t.Run("indexes and classifies; drafts and older mail are not read; the overlap adds nothing", func(t *testing.T) {
+	t.Run("indexes and classifies; drafts and mail before the opening are not read; the overlap adds nothing", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
 		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
 		at := func(h int) time.Time { return now0.Add(time.Duration(-h) * time.Hour) }
 		scl := 7
 		toKagan := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Kagana", ReceivedAt: at(6), HTML: "<p>Sponsor <b>teklifi</b></p>"})
@@ -251,7 +291,7 @@ func TestReader(t *testing.T) {
 			t.Fatalf("row: %+v", r)
 		}
 		if e.row(old).Indexed || e.row(draft).Indexed {
-			t.Fatal("a draft or mail older than the first window was indexed")
+			t.Fatal("a draft or mail from before the opening was indexed")
 		}
 
 		var watermark, reconciled *time.Time
@@ -274,7 +314,7 @@ func TestReader(t *testing.T) {
 		var metrics strings.Builder
 		_, _ = e.metrics.WriteTo(&metrics)
 		for _, want := range []string{
-			`skymail_reader_polls_total{mode="on",result="ok"} 2`,
+			`skymail_reader_polls_total{mode="on",result="ok"} 3`,
 			`skymail_reader_messages_total{mode="on",result="indexed"} 6`,
 			`skymail_reader_messages_total{mode="on",result="draft"} 2`,
 			`skymail_reader_classified_total{mode="on",class="person_team"} 1`,
@@ -292,6 +332,7 @@ func TestReader(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
 		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
 		at := func(m int) time.Time { return now0.Add(time.Duration(-60+m) * time.Minute) }
 		private := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Kagana ozel", InternetMessageID: "<ozel@example.com>", ReceivedAt: at(0)})
 		// The same Message-ID and sender, to ayse: a second copy, seen by
@@ -344,6 +385,7 @@ func TestReader(t *testing.T) {
 		if _, err := e.addrs.EndQuarantines(ctx, now0.Add(-24*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
+		e.open()
 		early := e.deliver(fakegraph.Inbound{To: addr(eski), Subject: "Erken", ReceivedAt: now0.Add(-time.Hour)})
 		e.poll()
 		eq(t, "early", e.views(early), []string{"team unowned"})
@@ -390,6 +432,7 @@ func TestReader(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
 		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
 		e.clock = now0.Add(-time.Hour)
 		first := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Teklif", InternetMessageID: "<teklif@example.com>"})
 		e.poll()
@@ -485,6 +528,7 @@ func TestReader(t *testing.T) {
 	t.Run("Graph throttled, unavailable, then back; the failure is recorded without names", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.open()
 		first := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Birinci", ReceivedAt: now0.Add(-time.Minute)})
 		e.fake.FailNext(2, http.StatusTooManyRequests, "ApplicationThrottled", "1")
 		e.poll()
@@ -518,6 +562,8 @@ func TestReader(t *testing.T) {
 	t.Run("one reader at a time", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.open()
+		requests := len(e.fake.Requests())
 		id := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Kilit"})
 		conn, err := db.Pool.Acquire(ctx)
 		if err != nil {
@@ -527,7 +573,7 @@ func TestReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		e.poll()
-		if e.row(id).Indexed || len(e.fake.Requests()) != 0 {
+		if e.row(id).Indexed || len(e.fake.Requests()) != requests {
 			t.Fatal("a second reader read the mailbox")
 		}
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, LockName); err != nil {
@@ -559,8 +605,8 @@ func TestReader(t *testing.T) {
 		if n := e.count(`SELECT count(*) FROM reader_state WHERE mode = 'dry-run' AND watermark IS NOT NULL`); n != 1 {
 			t.Fatal("dry-run kept no place")
 		}
-		if n := e.count(`SELECT count(*) FROM reader_state WHERE mode = 'on'`); n != 0 {
-			t.Fatal("dry-run moved the real reader")
+		if n := e.count(`SELECT count(*) FROM reader_state WHERE mode = 'on' OR opened_at IS NOT NULL`); n != 0 {
+			t.Fatal("dry-run moved or opened the real reader")
 		}
 		var m strings.Builder
 		_, _ = e.metrics.WriteTo(&m)
@@ -573,11 +619,20 @@ func TestReader(t *testing.T) {
 				t.Fatalf("metrics lack %s:\n%s", want, m.String())
 			}
 		}
+		// on, started after the dry run, opens at its own first poll: what
+		// the dry run read stays out.
+		e.clock = e.clock.Add(time.Minute)
+		e.restart(ModeOn)
+		e.poll()
+		if !e.openedAt().Equal(e.clock) || e.count(`SELECT count(*) FROM messages`) != 0 {
+			t.Fatalf("on after the dry run: opened %s, %d messages", e.openedAt(), e.count(`SELECT count(*) FROM messages`))
+		}
 	})
 
 	t.Run("moved to Junk, then to Deleted Items: the index follows and keeps it", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.open()
 		id := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Tasinan", ReceivedAt: now0.Add(-time.Minute)})
 		e.poll()
 		e.fake.Move(id, graph.FolderJunk)
@@ -619,6 +674,7 @@ func TestReader(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _, _ = db.Pool.Exec(ctx, `ALTER TABLE messages DROP CONSTRAINT test_refuse`) }()
+		e.open()
 		bad := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Reddedilen", ReceivedAt: now0.Add(-2 * time.Minute)})
 		good := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Kabul", ReceivedAt: now0.Add(-time.Minute)})
 		e.poll()
@@ -631,6 +687,173 @@ func TestReader(t *testing.T) {
 			t.Fatalf("metrics:\n%s", m.String())
 		}
 		e.noPersonalData("Reddedilen", "Kabul")
+	})
+
+	t.Run("on reads nothing received before its opening: not on a later poll, a restart or the nightly pass", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		days := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Uc gun once", ReceivedAt: now0.Add(-3 * 24 * time.Hour)})
+		minute := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Bir dakika once", ReceivedAt: now0.Add(-time.Minute)})
+		// The first poll is the opening (a dry run's would read 7 days).
+		e.poll()
+		if !e.openedAt().Equal(now0) {
+			t.Fatalf("opened at %s", e.openedAt())
+		}
+		after := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Sonra", ReceivedAt: now0.Add(2 * time.Minute)})
+		e.clock = now0.Add(3 * time.Minute)
+		e.poll()
+		// The watermark less 15 minutes is before the opening.
+		e.clock = now0.Add(4 * time.Minute)
+		e.poll()
+		// A restart, and an opening recorded again: the first one stays.
+		e.restart(ModeOn)
+		e.clock = now0.Add(5 * time.Minute)
+		e.poll()
+		if got, err := NewStore(db.Pool).Open(ctx, info, e.clock); err != nil || !got.Equal(now0) || !e.openedAt().Equal(now0) {
+			t.Fatalf("the opening moved: %s %v", got, err)
+		}
+		// 04:00 in Turkey the next day: the nightly pass reads 7 days back,
+		// from the opening.
+		e.clock = time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC)
+		e.poll()
+		e.metric(`skymail_reader_reconciliations_total{mode="on"} 2`)
+		for _, id := range []string{days, minute} {
+			if e.row(id).Indexed {
+				t.Fatal("a message from before the opening was indexed")
+			}
+		}
+		eq(t, "after the opening", e.views(after), []string{"person:" + subK + " to"})
+		eq(t, "kagan sees", e.seenBy(PersonView(subK)), []string{after})
+
+		// Graph listing an item from before the opening anyway: passed over
+		// and counted; the one after it is indexed.
+		e2 := newEnv(t, db.Pool, ModeOn)
+		e2.open()
+		before := e2.deliver(fakegraph.Inbound{To: addr(info), Subject: "Acilistan once", ReceivedAt: opening.Add(-time.Second)})
+		at := e2.deliver(fakegraph.Inbound{To: addr(info), Subject: "Acilista", ReceivedAt: opening})
+		var listed []graph.Message
+		for _, id := range []string{before, at} {
+			m, _ := e2.fake.Message(id)
+			listed = append(listed, m)
+		}
+		counts := newCounts()
+		var newest time.Time
+		if err := e2.reader.page(ctx, listed, nil, &opening, &counts, &newest); err != nil {
+			t.Fatal(err)
+		}
+		if e2.row(before).Indexed || !e2.row(at).Indexed || counts.Messages["before_opening"] != 1 || !newest.Equal(opening) {
+			t.Fatalf("counts %v, newest %s", counts.Messages, newest)
+		}
+		e2.metrics.add(counts)
+		e2.metric(`skymail_reader_messages_total{mode="on",result="before_opening"} 1`)
+		e.noPersonalData("Uc gun", "Bir dakika", "Sonra")
+		e2.noPersonalData("Acilis")
+	})
+
+	t.Run("a send's delivered copy listed before its sent copy: the Bcc, or the sender; never the team", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
+		// kagan writes to the sponsor from Outlook, ayse a Bcc.
+		send := func(subject string) {
+			e.graphCall("POST", "/sendMail", map[string]any{"message": map[string]any{
+				"subject": subject, "from": map[string]any{"emailAddress": map[string]string{"address": kagan}},
+				"toRecipients":  []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
+				"bccRecipients": []map[string]any{{"emailAddress": map[string]string{"address": ayse}}},
+			}})
+		}
+		copies := func(subject string) (sent, delivered string) {
+			for _, m := range e.fake.Messages() {
+				switch {
+				case *m.Subject != subject:
+				case m.ParentFolderID == fakegraph.FolderID(graph.FolderInbox):
+					delivered = m.ID
+				default:
+					sent = m.ID
+				}
+			}
+			return sent, delivered
+		}
+		// Both copies in one second, the delivered copy listed first.
+		e.clock = now0.Add(-30 * time.Minute)
+		e.fake.DeliveryDelay(0)
+		send("Ayni saniye")
+		// The delivered copy a second before the sent copy.
+		e.clock = now0.Add(-20 * time.Minute)
+		e.fake.DeliveryDelay(-time.Second)
+		send("Ters sira")
+		// The sent copy still in the Outbox when the reader comes.
+		e.clock = now0.Add(-10 * time.Minute)
+		e.fake.DeliveryDelay(time.Second)
+		send("Giden kutusu")
+		late, lateIn := copies("Giden kutusu")
+		e.fake.Move(late, graph.FolderOutbox)
+		// An item in Drafts is not read either.
+		drafted := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Taslakta", ReceivedAt: now0.Add(-5 * time.Minute)})
+		e.fake.Move(drafted, graph.FolderDrafts)
+		e.clock = now0
+		e.poll()
+
+		// One page: Sent Items first, so the Bcc is known.
+		for _, subject := range []string{"Ayni saniye", "Ters sira"} {
+			sent, delivered := copies(subject)
+			eq(t, subject+", sent copy", e.views(sent), []string{"person:" + subK + " from"})
+			eq(t, subject+", delivered copy", e.views(delivered), []string{"person:" + subA + " bcc"})
+		}
+		if e.row(late).Indexed || e.row(drafted).Indexed {
+			t.Fatal("an item in the Outbox or in Drafts was read")
+		}
+		// Its sent copy not read yet: the delivered copy is the sender's.
+		eq(t, "the delivered copy alone", e.views(lateIn), []string{"person:" + subK + " from"})
+		e.fake.Move(late, graph.FolderSentItems)
+		e.clock = now0.Add(time.Minute)
+		e.poll()
+		eq(t, "its sent copy, a poll later", e.views(late), []string{"person:" + subK + " from"})
+		if e.row(late).Thread != e.row(lateIn).Thread {
+			t.Fatal("the two copies are not in one conversation")
+		}
+		eq(t, "the team sees", e.seenBy(TeamView), nil)
+		e.metric(`skymail_reader_messages_total{mode="on",result="outbox"} 1`)
+	})
+
+	t.Run("plus addressing: kagan.kivanc+x@ is kagan's, INFO+x@ the team's; the index keeps the address as it came", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.activate(ayse, subA, now0.Add(-30*24*time.Hour))
+		e.open()
+		tagged := e.deliver(fakegraph.Inbound{To: addr("kagan.kivanc+abc@yildizskylab.com"), Subject: "Etiketli", ReceivedAt: now0.Add(-3 * time.Minute)})
+		team := e.deliver(fakegraph.Inbound{To: addr("INFO+x@yildizskylab.com"), Subject: "Ekibe", ReceivedAt: now0.Add(-2 * time.Minute)})
+		// kagan writes from Outlook, ayse+x a Bcc.
+		e.clock = now0.Add(-time.Minute)
+		e.graphCall("POST", "/sendMail", map[string]any{"message": map[string]any{
+			"subject": "Etiketli gizli", "from": map[string]any{"emailAddress": map[string]string{"address": kagan}},
+			"toRecipients":  []map[string]any{{"emailAddress": map[string]string{"address": dis}}},
+			"bccRecipients": []map[string]any{{"emailAddress": map[string]string{"address": "ayse.yilmaz+x@yildizskylab.com"}}},
+		}})
+		e.clock = now0
+		e.poll()
+		eq(t, "kagan.kivanc+abc@", e.views(tagged), []string{"person:" + subK + " to"})
+		eq(t, "INFO+x@", e.views(team), []string{"team info"})
+		var bccIn string
+		for _, m := range e.fake.Messages() {
+			if *m.Subject == "Etiketli gizli" && m.ParentFolderID == fakegraph.FolderID(graph.FolderInbox) {
+				bccIn = m.ID
+			}
+		}
+		eq(t, "a Bcc to ayse.yilmaz+x@", e.views(bccIn), []string{"person:" + subA + " bcc"})
+		if n := e.count(`SELECT count(*) FROM messages WHERE graph_id = $1 AND to_recipients @> '[{"address": "kagan.kivanc+abc@yildizskylab.com"}]'`, tagged); n != 1 {
+			t.Fatal("the index did not keep the address as it came")
+		}
+	})
+
+	t.Run("an address with a stretch is never deleted", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0)
+		var pgErr *pgconn.PgError
+		if _, err := db.Pool.Exec(ctx, `DELETE FROM addresses WHERE address = $1`, kagan); !errors.As(err, &pgErr) || pgErr.Code != "23503" {
+			t.Fatalf("delete: %v", err)
+		}
 	})
 }
 

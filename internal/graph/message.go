@@ -58,6 +58,7 @@ const (
 	FolderInbox     = "inbox"
 	FolderSentItems = "sentitems"
 	FolderDrafts    = "drafts"
+	FolderOutbox    = "outbox"
 	FolderJunk      = "junkemail"
 	FolderDeleted   = "deleteditems"
 	FolderArchive   = "archive"

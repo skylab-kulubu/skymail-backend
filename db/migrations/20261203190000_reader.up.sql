@@ -8,10 +8,12 @@
 -- pending, released, quarantined or with an earlier owner never moves to the
 -- person who has it now. active_from is when it became active (confirm-exchange,
 -- or a released or available address given again); active_until when it was
--- released. owner_sub is nulled only by account erasure (ticket 20).
+-- released. owner_sub is nulled only by account erasure (ticket 20). An
+-- address with a stretch is never deleted (RESTRICT): its history decides
+-- where its mail fell.
 CREATE TABLE address_periods (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    address text NOT NULL REFERENCES addresses (address) ON DELETE CASCADE,
+    address text NOT NULL REFERENCES addresses (address) ON DELETE RESTRICT,
     owner_sub text,
     active_from timestamptz NOT NULL,
     active_until timestamptz,
@@ -120,16 +122,21 @@ CREATE TABLE access (
 CREATE INDEX access_by_view ON access (view, message_id);
 
 -- Where the reader is, per mode (a dry run never moves the real reader).
--- watermark: the receivedDateTime it has read up to; each poll reads from 15
--- minutes before it. last_error is an HTTP status and Graph's error code, or
--- a class of failure: never an address or a subject.
+-- opened_at: on's first poll, the opening; on reads nothing received before
+-- it (info@'s past stays out of the index), and a restart keeps it. A dry
+-- run indexes nothing and has none. watermark: the receivedDateTime it has
+-- read up to; each poll reads from 15 minutes before it, never before the
+-- opening. last_error is an HTTP status and Graph's error code, or a class
+-- of failure: never an address or a subject.
 CREATE TABLE reader_state (
     mailbox text NOT NULL,
     mode text NOT NULL CONSTRAINT reader_state_mode CHECK (mode IN ('dry-run', 'on')),
+    opened_at timestamptz,
     watermark timestamptz,
     last_poll_at timestamptz,
     last_success_at timestamptz,
     last_error text,
     last_reconciled_at timestamptz,
-    PRIMARY KEY (mailbox, mode)
+    PRIMARY KEY (mailbox, mode),
+    CONSTRAINT reader_state_opened_on CHECK (opened_at IS NULL OR mode = 'on')
 );

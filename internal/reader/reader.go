@@ -24,8 +24,8 @@ const (
 	// Overlap is how far before the watermark each poll starts: a message
 	// Graph lists late is still read.
 	Overlap = 15 * time.Minute
-	// ReconcileWindow is what the nightly pass reads again, and what the
-	// very first poll reads.
+	// ReconcileWindow is what the nightly pass reads again, and what a dry
+	// run's first poll reads; on never reads before its opening.
 	ReconcileWindow = 7 * 24 * time.Hour
 	// reconcileHour is the hour (Turkey's time) from which the nightly pass
 	// is due.
@@ -52,7 +52,7 @@ type Reader struct {
 	logger  zerolog.Logger
 	metrics *Metrics
 
-	sentFolder, junkFolder string
+	sentFolder, junkFolder, draftsFolder, outboxFolder string
 }
 
 // Option changes a Reader.
@@ -130,7 +130,9 @@ func (c *Counts) classified(r Result) {
 // Poll reads the mailbox once, holding the reader's advisory lock; another
 // process holding it skips this poll. It reads from Overlap before the
 // watermark (the first poll: the last ReconcileWindow), then, once a night,
-// the last ReconcileWindow again.
+// the last ReconcileWindow again. On, it reads nothing received before its
+// opening: its first poll, kept across restarts (Yusuf, 2026-12-03: info@'s
+// past stays out of the index).
 func (r *Reader) Poll(ctx context.Context) error {
 	var counts Counts
 	ran, err := r.store.WithLock(ctx, func(ctx context.Context) error {
@@ -163,26 +165,37 @@ func (r *Reader) poll(ctx context.Context) (Counts, error) {
 		}
 		return counts, err
 	}
-	if err := r.folders(ctx); err != nil {
-		return fail(err)
-	}
 	state, err := r.store.State(ctx, r.mailbox, r.mode)
 	if err != nil {
 		return fail(err)
 	}
-	// The very first poll reads the last ReconcileWindow and counts as the
-	// night's pass; an empty mailbox keeps no watermark and is read whole.
+	// on's first poll is its opening, before Graph is asked anything: what
+	// arrives while Graph fails is read when it is back. To the second, as
+	// Graph's receivedDateTime and the list's filter.
+	if r.mode == ModeOn && state.OpenedAt == nil {
+		opened, err := r.store.Open(ctx, r.mailbox, started.Truncate(time.Second))
+		if err != nil {
+			return fail(err)
+		}
+		state.OpenedAt = &opened
+	}
+	if err := r.folders(ctx); err != nil {
+		return fail(err)
+	}
+	// The very first poll reads the last ReconcileWindow (on: from its
+	// opening) and counts as the night's pass; an empty mailbox keeps no
+	// watermark and is read whole.
 	first := state.Watermark == nil && state.LastReconciledAt == nil
 	since := started.Add(-ReconcileWindow)
 	if state.Watermark != nil {
 		since = state.Watermark.Add(-Overlap)
 	}
-	if err := r.pass(ctx, since, state.Watermark, &counts); err != nil {
+	if err := r.pass(ctx, notBefore(since, state.OpenedAt), state.Watermark, state.OpenedAt, &counts); err != nil {
 		return fail(err)
 	}
 	if r.mode == ModeOn && (first || r.reconcileDue(state.LastReconciledAt, started)) {
 		if !first {
-			if err := r.pass(ctx, started.Add(-ReconcileWindow), nil, &counts); err != nil {
+			if err := r.pass(ctx, notBefore(started.Add(-ReconcileWindow), state.OpenedAt), nil, state.OpenedAt, &counts); err != nil {
 				return fail(err)
 			}
 		}
@@ -207,6 +220,14 @@ func (r *Reader) poll(ctx context.Context) (Counts, error) {
 	return counts, nil
 }
 
+// notBefore is t, or floor when t is before it.
+func notBefore(t time.Time, floor *time.Time) time.Time {
+	if floor != nil && t.Before(*floor) {
+		return *floor
+	}
+	return t
+}
+
 // reconcileDue says the nightly pass is due: it is past reconcileHour in
 // Turkey and the last one was on an earlier day.
 func (r *Reader) reconcileDue(last *time.Time, now time.Time) bool {
@@ -222,29 +243,37 @@ func (r *Reader) reconcileDue(last *time.Time, now time.Time) bool {
 	return y1 != y2 || m1 != m2 || d1 != d2
 }
 
-// folders reads the ids of Sent Items and Junk Email once: an item in the
-// first was sent from the mailbox, one in the second is junk.
+// folders reads the ids of Sent Items, Junk Email, Drafts and Outbox once:
+// an item in the first was sent from the mailbox, one in the second is
+// junk, and the last two are not read (a draft, or a send not gone yet:
+// its sent copy comes in Sent Items).
 func (r *Reader) folders(ctx context.Context) error {
-	if r.sentFolder != "" && r.junkFolder != "" {
+	if r.sentFolder != "" {
 		return nil
 	}
-	sent, err := r.graph.FolderID(ctx, r.mailbox, graph.FolderSentItems)
-	if err != nil {
-		return err
+	var ids [4]string
+	for i, name := range []string{graph.FolderSentItems, graph.FolderJunk, graph.FolderDrafts, graph.FolderOutbox} {
+		id, err := r.graph.FolderID(ctx, r.mailbox, name)
+		if err != nil {
+			return err
+		}
+		ids[i] = id
 	}
-	junk, err := r.graph.FolderID(ctx, r.mailbox, graph.FolderJunk)
-	if err != nil {
-		return err
-	}
-	r.sentFolder, r.junkFolder = sent, junk
+	r.sentFolder, r.junkFolder, r.draftsFolder, r.outboxFolder = ids[0], ids[1], ids[2], ids[3]
 	return nil
+}
+
+// inFolder says m is in the folder whose id is folder.
+func inFolder(m graph.Message, folder string) bool {
+	return m.ParentFolderID != "" && m.ParentFolderID == folder
 }
 
 // pass reads every message received at or after since, page by page, and
 // moves the watermark after each page. previous is the watermark the poll
 // started from: a dry run counts only what came after it, so the overlap is
-// not counted twice.
-func (r *Reader) pass(ctx context.Context, since time.Time, previous *time.Time, counts *Counts) error {
+// not counted twice. opened is on's opening: nothing received before it is
+// read.
+func (r *Reader) pass(ctx context.Context, since time.Time, previous, opened *time.Time, counts *Counts) error {
 	link := r.graph.MessagesSince(r.mailbox, since)
 	for pages := 0; ; pages++ {
 		if pages == maxPages {
@@ -255,7 +284,7 @@ func (r *Reader) pass(ctx context.Context, since time.Time, previous *time.Time,
 			return err
 		}
 		var newest time.Time
-		if err := r.page(ctx, page.Messages, previous, counts, &newest); err != nil {
+		if err := r.page(ctx, page.Messages, previous, opened, counts, &newest); err != nil {
 			return err
 		}
 		if !newest.IsZero() {
@@ -270,7 +299,8 @@ func (r *Reader) pass(ctx context.Context, since time.Time, previous *time.Time,
 	}
 }
 
-func (r *Reader) page(ctx context.Context, messages []graph.Message, previous *time.Time, counts *Counts, newest *time.Time) error {
+func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, opened *time.Time, counts *Counts, newest *time.Time) error {
+	messages = sentFirst(messages, r.sentFolder)
 	ids := make([]string, 0, len(messages))
 	for _, m := range messages {
 		if m.ID != "" {
@@ -285,11 +315,19 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous *t
 		if m.ID == "" || m.ReceivedDateTime == nil {
 			continue
 		}
+		if opened != nil && m.ReceivedDateTime.Before(*opened) {
+			counts.Messages["before_opening"]++
+			continue
+		}
 		if m.ReceivedDateTime.After(*newest) {
 			*newest = *m.ReceivedDateTime
 		}
-		if m.Draft() {
+		if m.Draft() || inFolder(m, r.draftsFolder) {
 			counts.Messages["draft"]++
+			continue
+		}
+		if inFolder(m, r.outboxFolder) {
+			counts.Messages["outbox"]++
 			continue
 		}
 		it := r.item(m)
@@ -355,6 +393,25 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous *t
 	return nil
 }
 
+// sentFirst is the page with its Sent Items first, each part in Graph's
+// order: a message info@ sent to itself is indexed after its sent copy,
+// whose Bcc says who of the mailbox got it, when both are on the page
+// (Graph orders the copies of one second as it likes).
+func sentFirst(messages []graph.Message, sentFolder string) []graph.Message {
+	out := make([]graph.Message, 0, len(messages))
+	for _, m := range messages {
+		if inFolder(m, sentFolder) {
+			out = append(out, m)
+		}
+	}
+	for _, m := range messages {
+		if !inFolder(m, sentFolder) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // item is m as the index keeps it.
 func (r *Reader) item(m graph.Message) Item {
 	it := Item{
@@ -367,7 +424,7 @@ func (r *Reader) item(m graph.Message) Item {
 		To:                emailAddresses(m.ToRecipients),
 		Cc:                emailAddresses(m.CcRecipients),
 	}
-	if m.ParentFolderID != "" && m.ParentFolderID == r.sentFolder {
+	if inFolder(m, r.sentFolder) {
 		it.Direction = DirectionSent
 		it.Bcc = emailAddresses(m.BccRecipients)
 	}
@@ -393,9 +450,10 @@ func (r *Reader) item(m graph.Message) Item {
 			it.SCL = &n
 		}
 	}
-	it.Junk = (m.ParentFolderID != "" && m.ParentFolderID == r.junkFolder) || (it.SCL != nil && *it.SCL >= 5)
+	it.Junk = inFolder(m, r.junkFolder) || (it.SCL != nil && *it.SCL >= 5)
 	it.P2Bcc = strings.EqualFold(strings.TrimSpace(m.Header(graph.HeaderP2Type)), "Bcc")
-	if id, err := uuid.Parse(strings.TrimSpace(m.Property(graph.SendIDProperty))); err == nil {
+	// The send UUID is SkyMail's only on its sent copy.
+	if id, err := uuid.Parse(strings.TrimSpace(m.Property(graph.SendIDProperty))); err == nil && it.Direction == DirectionSent {
 		it.SendID = &id
 	}
 	if ids := graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderInReplyTo), m.Property(graph.InReplyToProperty)))); len(ids) > 0 {

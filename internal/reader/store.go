@@ -69,6 +69,9 @@ type Indexed struct {
 
 // State is where the reader is in a mailbox.
 type State struct {
+	// OpenedAt is on's opening (its first poll); nil before it and in a
+	// dry run.
+	OpenedAt         *time.Time
 	Watermark        *time.Time
 	LastReconciledAt *time.Time
 }
@@ -77,12 +80,24 @@ type State struct {
 // its first poll.
 func (s *Store) State(ctx context.Context, mailbox string, mode Mode) (State, error) {
 	var st State
-	err := s.db.QueryRow(ctx, `SELECT watermark, last_reconciled_at FROM reader_state WHERE mailbox = $1 AND mode = $2`,
-		mailbox, string(mode)).Scan(&st.Watermark, &st.LastReconciledAt)
+	err := s.db.QueryRow(ctx, `SELECT opened_at, watermark, last_reconciled_at FROM reader_state WHERE mailbox = $1 AND mode = $2`,
+		mailbox, string(mode)).Scan(&st.OpenedAt, &st.Watermark, &st.LastReconciledAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return State{}, nil
 	}
 	return st, err
+}
+
+// Open records t as the moment on was opened for mailbox, unless it was
+// opened before, and answers the opening: on reads nothing received before
+// it. A restart does not move it; a dry run never opens.
+func (s *Store) Open(ctx context.Context, mailbox string, t time.Time) (time.Time, error) {
+	var opened time.Time
+	err := s.db.QueryRow(ctx, `
+		INSERT INTO reader_state (mailbox, mode, opened_at) VALUES ($1, 'on', $2)
+		ON CONFLICT (mailbox, mode) DO UPDATE SET opened_at = coalesce(reader_state.opened_at, EXCLUDED.opened_at)
+		RETURNING opened_at`, mailbox, t).Scan(&opened)
+	return opened.UTC(), err
 }
 
 // Advance moves the watermark to t, never back.
@@ -200,7 +215,9 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 	}
 
 	var l Lookups
-	if it.SendID != nil {
+	// Only a sent item is SkyMail's send: a received one never opens a
+	// sender's view by the UUID it carries.
+	if it.SendID != nil && it.Direction == DirectionSent {
 		var send Send
 		err := tx.QueryRow(ctx, `SELECT sender_sub, from_address FROM sends WHERE id = $1`, *it.SendID).Scan(&send.SenderSub, &send.From)
 		switch {
@@ -297,11 +314,13 @@ func sentBcc(ctx context.Context, tx pgx.Tx, internetMessageID string) ([]string
 }
 
 // clubAddresses are the addresses of From, To, Cc and extra on the
-// mailbox's domain, the mailbox itself left out.
+// mailbox's domain, as classification compares them (ClubAddress), the
+// mailbox itself left out.
 func clubAddresses(mailbox string, it Item, extra []string) []string {
 	_, domain, _ := strings.Cut(mailbox, "@")
 	var out []string
 	for _, a := range slices.Concat([]string{it.From}, addressesOf(it.To), addressesOf(it.Cc), extra) {
+		a = ClubAddress(mailbox, a)
 		if a != mailbox && strings.HasSuffix(a, "@"+domain) && !slices.Contains(out, a) {
 			out = append(out, a)
 		}

@@ -136,6 +136,45 @@ func TestClassify(t *testing.T) {
 			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
 		{"Outlook send by the new owner", Facts{Direction: DirectionSent, ReceivedAt: now, From: yeni, To: []string{dis}}, Lookups{},
 			Result{Access: []Access{{PersonView(n), ViaFrom}}, Class: "person"}},
+		// The delivered copy indexed before its sent copy (Graph lists them
+		// in either order): its Bcc is unknown, the message is its sender's.
+		{"a person's send come back by Bcc, its sent copy not indexed yet: the sender, not the team",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: kagan, To: []string{dis}, P2Bcc: true}, Lookups{},
+			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
+		{"… in a conversation the team had: still the sender only",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: kagan, To: []string{dis}, P2Bcc: true},
+			Lookups{Parent: &Parent{Views: []string{PersonView(subA), TeamView}}, OwnerPeriods: owners},
+			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
+		{"… its sent copy's Bcc a released address: the sender",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: kagan, To: []string{dis}, P2Bcc: true},
+			Lookups{SentBcc: []string{eski}},
+			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
+		{"a person's send come back to a released address: the sender",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: kagan, To: []string{eski}}, Lookups{},
+			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
+		{"info@'s own send come back by Bcc, its sent copy not indexed yet: the team",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: info, To: []string{dis}, P2Bcc: true},
+			Lookups{Parent: &Parent{Views: []string{PersonView(subA)}}, OwnerPeriods: owners},
+			Result{Access: []Access{{TeamView, ViaInfo}}, Class: "team"}},
+		{"from an address nobody had then, by Bcc: nobody's",
+			Facts{Direction: DirectionReceived, ReceivedAt: now, From: eski, To: []string{dis}, P2Bcc: true}, Lookups{},
+			Result{Access: []Access{{TeamView, ViaUnowned}}, Hint: HintBcc, Class: "team"}},
+		// Plus addressing: kagan.kivanc+x@ is kagan.kivanc@.
+		{"To a person with a plus tag: the person", received([]string{"kagan.kivanc+abc@yildizskylab.com"}, nil), Lookups{},
+			Result{Access: []Access{{PersonView(subK), ViaTo}}, Class: "person"}},
+		{"To info@ with a plus tag: the team", received([]string{"info+x@yildizskylab.com"}, nil), Lookups{},
+			Result{Access: []Access{{TeamView, ViaInfo}}, Class: "team"}},
+		{"a plus tag in the sent copy's Bcc", Facts{Direction: DirectionReceived, ReceivedAt: now, From: kagan, To: []string{dis}, P2Bcc: true},
+			Lookups{SentBcc: []string{"ayse.yilmaz+x@yildizskylab.com", "info+y@yildizskylab.com"}},
+			Result{Access: []Access{{PersonView(subA), ViaBcc}, {TeamView, ViaInfo}}, Class: "person_team"}},
+		{"Outlook send from a club address with a plus tag", Facts{Direction: DirectionSent, ReceivedAt: now, From: "kagan.kivanc+x@yildizskylab.com", To: []string{dis}}, Lookups{},
+			Result{Access: []Access{{PersonView(subK), ViaFrom}}, Class: "person"}},
+		{"a plus tag on another domain is another address", received([]string{"kagan.kivanc+x@example.com"}, nil), Lookups{},
+			Result{Access: []Access{{TeamView, ViaUnowned}}, Class: "team"}},
+		// The send UUID is SkyMail's only on a sent item.
+		{"a received message carrying a send UUID is not SkyMail's send", received([]string{ayse}, nil),
+			Lookups{Send: &Send{SenderSub: &k, From: kagan}},
+			Result{Access: []Access{{PersonView(subA), ViaTo}}, Class: "person"}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -172,5 +211,22 @@ func TestClassifyUsesTheOwnerWhenTheMessageArrived(t *testing.T) {
 	got := Classify(info, Facts{Direction: DirectionReceived, ReceivedAt: day0.Add(-60 * 24 * time.Hour), From: dis, To: []string{yeni}}, Lookups{Periods: ps})
 	if want := (Result{Access: []Access{{TeamView, ViaUnowned}}, Class: "team"}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("before: %+v", got)
+	}
+}
+
+func TestClubAddress(t *testing.T) {
+	for in, want := range map[string]string{
+		"kagan.kivanc+abc@yildizskylab.com": kagan,
+		"kagan.kivanc+a+b@yildizskylab.com": kagan,
+		"info+x@yildizskylab.com":           info,
+		kagan:                               kagan,
+		"+x@yildizskylab.com":               "+x@yildizskylab.com",
+		"kagan+x@example.com":               "kagan+x@example.com",
+		"kagan+x@sub.yildizskylab.com":      "kagan+x@sub.yildizskylab.com",
+		"":                                  "",
+	} {
+		if got := ClubAddress(info, in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }

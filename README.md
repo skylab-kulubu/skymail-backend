@@ -60,21 +60,24 @@ Hatalar `application/problem+json` (RFC 9457, ADR-0010): `type`, `title`, `statu
 
 SPEC §6.1–6.3, ADR-0100 karar 5–6; `internal/reader`, `internal/graph`.
 
-- **Okuma:** dakikada bir, kutu geneli `GET /users/info@/messages`, `$filter=receivedDateTime ge <işaret − 15 dk>`, `$orderby=receivedDateTime asc`, sayfa başına 50, `Prefer: IdType="ImmutableId"`. Klasör sorgusu, delta ve `$search` yok. İlk yoklama son 7 günü okur. Gece (Türkiye saatiyle 03:00'ten sonra ilk yoklama) son 7 gün yeniden okunur: pencerenin kaçırdığı ileti dizine girer, dizindeki hiçbir ileti yeniden sınıflanmaz. Danışma kilidi (`skymail-backend reader`) ile aynı anda tek görev okur.
+- **Okuma:** dakikada bir, kutu geneli `GET /users/info@/messages`, `$filter=receivedDateTime ge <işaret − 15 dk>`, `$orderby=receivedDateTime asc`, sayfa başına 50, `Prefer: IdType="ImmutableId"`. Klasör sorgusu, delta ve `$search` yok. Gece (Türkiye saatiyle 03:00'ten sonra ilk yoklama) son 7 gün yeniden okunur: pencerenin kaçırdığı ileti dizine girer, dizindeki hiçbir ileti yeniden sınıflanmaz. Sayfada önce Gönderilmiş Öğeler işlenir: kutunun kendine gönderdiği iletinin dönen kopyası, Bcc'sini bilen gönderilmiş kopyadan sonra dizine girer. Danışma kilidi (`skymail-backend reader`) ile aynı anda tek görev okur.
+- **Açılış:** `info@`'nun geçmişi dizine girmez. `on`'un ilk yoklaması açılıştır (`reader_state.opened_at`, saniyeye yuvarlı; yeniden başlatmada değişmez). `on` açılıştan önce gelen hiçbir iletiyi okumaz: ilk yoklama, 15 dk geri okuma ve gece taraması açılışın gerisine inmez; Graph yine de listelerse ileti sayılıp geçilir (`before_opening`). `dry-run` dizine yazmadığı için açılış yazmaz; ilk yoklamada son 7 günü okur (sınıflama gerçek postayla görülsün diye).
 - **Tekilleştirme:** dizindeki değişmez kimlik bir daha okunmaz (yalnız Gereksiz klasörüne girip çıkması izlenir). Aynı `internetMessageId`, yön ve gönderenle gelen ikinci öğe `duplicate_of` ile tutulur, kimse görmez. Gönderilmiş kopya ile kutuya geri teslim edilen kopya ayrı öğelerdir (yönleri farklı), aynı konuşmadadır.
 - **Gövde:** yalnız yeni ileti için ayrıca okunur (`Prefer: outlook.body-content-type="text"`; HTML gelirse burada düz metne çevrilir), en çok 100 KB düz metin aramaya saklanır. HTML gövde ve ekler açılınca Graph'tan (bilet 14).
-- **Taslaklar** okunmaz. **Gereksiz:** SCL ≥ 5 ya da Gereksiz klasörü. Silinmiş Öğeler'e taşınan ileti dizinde kalır.
+- **Taslaklar** (taslak ya da Taslaklar klasöründe) ve **Giden Kutusu** okunmaz (gönderilmiş kopya Gönderilmiş Öğeler'e gelince okunur). **Gereksiz:** SCL ≥ 5 ya da Gereksiz klasörü. Silinmiş Öğeler'e taşınan ileti dizinde kalır.
 - **Hata ve yeniden deneme:** 429, 502, 503, 504 ve bağlantı hatası `Retry-After` kadar (yoksa 1, 2, 4 sn) beklenip en çok 4 kez denenir; 2 dakikadan uzun `Retry-After` beklenmez, sonraki yoklama dener. 401'de token bir kez yenilenir. İşaret her sayfadan sonra ilerler; yarıda kalan yoklama kaldığı yerden sürer. Hata `reader_state.last_error`'a Graph durumu ve hata koduyla yazılır.
 - **Takılmama:** veritabanının veri yüzünden reddettiği ileti (SQLSTATE 22, 23) sayılıp geçilir (`unindexable`), okuyucuyu durdurmaz; `info@`'da kalır. Metindeki NUL ve geçersiz UTF-8 temizlenir.
 - **Kişisel veri:** okuyucunun günlüğü ve `last_error` adres, konu ya da ad taşımaz: sayılar, Graph'ın durum kodu ve hata kodu, veritabanı SQLSTATE'i.
 
 #### Sınıflama (SPEC §6.2, sırayla)
 
-İletinin **geldiği andaki** (`receivedDateTime`) adres sahibi kullanılır, bugünkü değil: `address_periods` her adresin hangi aralıkta kimin `active` adresi olduğunu tutar (onaylanınca ya da bırakılmış adres yeniden verilince açılır, bırakılınca kapanır). Bekleyen, karantinadaki ya da önceki sahibin dönemine düşen posta, adres sonradan kime verilirse verilsin yerinden oynamaz.
+İletinin **geldiği andaki** (`receivedDateTime`) adres sahibi kullanılır, bugünkü değil: `address_periods` her adresin hangi aralıkta kimin `active` adresi olduğunu tutar (onaylanınca ya da bırakılmış adres yeniden verilince açılır, bırakılınca kapanır; dönemi olan adres silinemez). Bekleyen, karantinadaki ya da önceki sahibin dönemine düşen posta, adres sonradan kime verilirse verilsin yerinden oynamaz.
 
-1. SkyMail'in gönderdiği ileti (gönderim UUID'si, `sends`): gönderenin görünümü; `from = info@` ise ekip.
+Kulüp alan adındaki adresler karşılaştırılırken yerel kısım ilk `+`'dan kesilir (artı adresleme: `kagan.kivanc+x@` → `kagan.kivanc@`, `info+x@` → `info@`); dizinde saklanan adres değişmez.
+
+1. SkyMail'in gönderdiği ileti (Gönderilmiş Öğeler'deki ileti ve gönderim UUID'si, `sends`): gönderenin görünümü; `from = info@` ise ekip. Gelen iletideki UUID'ye bakılmaz.
 2. Gönderilmiş Öğeler'deki ileti, `from` o an etkin kulüp adresi: sahibi (`from`). Gönderilmiş kopyadan alıcılara bir şey düşmez; kutuya gelen kopya onlarındır.
-3. Gelen iletide To/Cc'de o an etkin kulüp adresi: her sahip (`to`, `cc`). Kutunun kendi gönderdiği iletinin kutuya dönen kopyasında, gönderilmiş kopyanın Bcc'sindeki adresler de (`bcc`): Exchange teslim edilen kopyada Bcc'yi hiçbir başlıkta bırakmaz (D3), gönderilmiş kopya bırakır.
+3. Gelen iletide To/Cc'de o an etkin kulüp adresi: her sahip (`to`, `cc`). Kutunun kendi gönderdiği iletinin kutuya dönen kopyasında, gönderilmiş kopyanın Bcc'sindeki adresler de (`bcc`): Exchange teslim edilen kopyada Bcc'yi hiçbir başlıkta bırakmaz (D3), gönderilmiş kopya bırakır. Kimseye düşmeyen ve `info@` alıcı değilken kutunun kendi gönderisi dönmüşse (`from` o an etkin kulüp adresi ya da `info@`): gönderenin görünümü (`from`; `info@` ise ekip, `info`), gönderilmiş kopyası gibi. Graph iki kopyayı her sırada listeleyebilir; gönderilmiş kopyadan önce dizine giren dönen kopya Bcc'yi bilmez, kişinin iletisi bu yüzden ekibe düşmez.
 4. Yanıt zinciri (`In-Reply-To`, sonra `References`): bilinen iletiyi gören görünümler; kişi yalnız o an bir adresi varsa (`thread`).
 5. To/Cc'de o an kimsenin olmayan ama daha önce birinin olmuş adres: ekip, "bırakılmış adres" ipucu.
 6. To/Cc'de `info@` ya da Outlook'tan `info@` olarak gönderilmiş: ekip (`info`).
@@ -86,11 +89,11 @@ SPEC §6.1–6.3, ADR-0100 karar 5–6; `internal/reader`, `internal/graph`.
 
 #### Tablolar
 
-`address_periods`, `sends` (bilet 15 genişletir), `threads`, `messages` (değişmez kimlik, `internetMessageId`, yön, konuşma, tarih, konu, gönderen, alıcılar, Bcc yalnız gönderilmiş kopyada, ön izleme, düz metin, ekli, önem, junk, SCL, ipucu, sınıf, gönderim UUID'si, `In-Reply-To`, `References`), `access`, `reader_state` (kip başına işaret, son yoklama, son hata, son gece uzlaştırması).
+`address_periods`, `sends` (bilet 15 genişletir), `threads`, `messages` (değişmez kimlik, `internetMessageId`, yön, konuşma, tarih, konu, gönderen, alıcılar, Bcc yalnız gönderilmiş kopyada, ön izleme, düz metin, ekli, önem, junk, SCL, ipucu, sınıf, gönderim UUID'si (yalnız gönderilmiş kopyada), `In-Reply-To`, `References`), `access`, `reader_state` (kip başına açılış (yalnız `on`), işaret, son yoklama, son hata, son gece uzlaştırması).
 
 #### Metrikler
 
-`skymail_reader_polls_total{result=ok|failed|skipped}`, `skymail_reader_messages_total{result=indexed|duplicate|known|draft|gone|body_too_large|junk_changed|unindexable|would_index}`, `skymail_reader_classified_total{class=person|team|person_team}`, `skymail_reader_hints_total{hint=bcc|released_address}`, `skymail_reader_reconciliations_total`, `skymail_reader_lag_seconds` (son dizine alınan en yeni iletinin gelişinden dizine girişine), `skymail_reader_last_success_timestamp_seconds`; hepsi `mode` etiketiyle.
+`skymail_reader_polls_total{result=ok|failed|skipped}`, `skymail_reader_messages_total{result=indexed|duplicate|known|draft|outbox|before_opening|gone|body_too_large|junk_changed|unindexable|would_index}`, `skymail_reader_classified_total{class=person|team|person_team}`, `skymail_reader_hints_total{hint=bcc|released_address}`, `skymail_reader_reconciliations_total`, `skymail_reader_lag_seconds` (son dizine alınan en yeni iletinin gelişinden dizine girişine), `skymail_reader_last_success_timestamp_seconds`; hepsi `mode` etiketiyle.
 
 ### Sahte Graph
 
@@ -138,7 +141,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 - Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır (`http://<uygulama-adı>:3000`). Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
 - Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı.
-- Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). Kip değişince işaret kipe göre ayrıdır: `on` ilk yoklamada son 7 günü okur.
+- Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir.
 - `KEYCLOAK_REALM_URL` token'ların `iss`'iyle aynı genel adres olmalı (`https://e.yildizskylab.com/realms/e-skylab`, sandbox `.../realms/e-skylab-sandbox`); userinfo bu adrese gider.
 - Stop grace period 30 sn (kapanış 25 sn'de biter).
 - İlk imaj GHCR'a çıkınca paket görünürlüğü **public** yapılmalı: Dokploy GHCR'dan anonim çeker.

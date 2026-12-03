@@ -4,10 +4,12 @@
 // Package reader reads the info@ mailbox into SkyMail's index (SPEC §6.1–6.3,
 // ADR-0100 decision 5–6): every minute it lists the whole mailbox's messages
 // received since its watermark (less 15 minutes, so a window overlaps the
-// last), oldest first, through Graph; drafts are passed over, an item read
-// before is not indexed again, and a new one is classified (Classify), put
-// in its conversation and given its access rows in one transaction. Once a
-// night it reads the last 7 days again for what a window missed.
+// last), oldest first, through Graph; drafts and the Outbox are passed
+// over, an item read before is not indexed again, and a new one is
+// classified (Classify), put in its conversation and given its access rows
+// in one transaction. Once a night it reads the last 7 days again for what
+// a window missed. On reads nothing received before its opening, its first
+// poll: info@'s past stays out of the index.
 //
 // One process reads at a time (a Postgres advisory lock). Nothing it logs
 // or records names a person, an address or a subject: counts, Graph's

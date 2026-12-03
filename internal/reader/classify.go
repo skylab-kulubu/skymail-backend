@@ -98,16 +98,21 @@ type Result struct {
 // Classify applies SPEC §6.2 in order to a message of mailbox (info@), using
 // the owner each address had when the message arrived (f.ReceivedAt), never
 // today's: mail that came while an address was pending, released,
-// quarantined or another person's stays where it fell.
+// quarantined or another person's stays where it fell. Addresses on the
+// mailbox's domain are compared without their plus tag (ClubAddress).
 //
-//  1. SkyMail sent it (its send UUID): the sender's view, or the team's when
-//     it went from info@.
+//  1. SkyMail sent it (a sent item with its send UUID): the sender's view,
+//     or the team's when it went from info@.
 //  2. A sent item (Sent Items) from a club address that was active then: its
 //     owner's view. Of a sent item no recipient gets anything: whoever of
 //     them is the mailbox gets the delivered copy.
 //  3. A received message with active club addresses in To or Cc, or in the
 //     Bcc of its own sent copy (a message info@ sent to itself): each
-//     owner's view.
+//     owner's view. Otherwise, unless info@ is a recipient, the mailbox's
+//     own send come back (from a club address active then, or from info@):
+//     its sender's view, as its sent copy's (2, 6). Graph lists the two
+//     copies in either order, and a delivered copy indexed before its sent
+//     copy knows no Bcc: a person's message never falls to the team for it.
 //  4. A reply to a known message: each view that had it, a person only
 //     while they had an address.
 //  5. A club address in To or Cc that nobody had then but someone had
@@ -119,6 +124,15 @@ type Result struct {
 // person and to info@ is seen in both.
 func Classify(mailbox string, f Facts, l Lookups) Result {
 	mailbox = strings.ToLower(mailbox)
+	club := func(list []string) []string {
+		out := make([]string, len(list))
+		for i, a := range list {
+			out[i] = ClubAddress(mailbox, a)
+		}
+		return out
+	}
+	f.From = ClubAddress(mailbox, f.From)
+	f.To, f.Cc, l.SentBcc = club(f.To), club(f.Cc), club(l.SentBcc)
 	var r Result
 	add := func(view, via string) {
 		for _, a := range r.Access {
@@ -151,7 +165,7 @@ func Classify(mailbox string, f Facts, l Lookups) Result {
 	}
 
 	// 1. SkyMail's own send.
-	if s := l.Send; s != nil {
+	if s := l.Send; s != nil && f.Direction == DirectionSent {
 		switch {
 		case strings.EqualFold(s.From, mailbox):
 			add(TeamView, ViaSent)
@@ -199,6 +213,20 @@ func Classify(mailbox string, f Facts, l Lookups) Result {
 		return finish()
 	}
 
+	// 3, the sender: the mailbox's own send come back without reaching
+	// anyone above (a Bcc, a released address). Only info@'s mailbox sends
+	// as a club address, so it is its sender's.
+	if !toInfo {
+		if owner, ok := ownerAt(l.Periods[f.From], f.ReceivedAt); ok {
+			add(PersonView(owner), ViaFrom)
+			return finish()
+		}
+		if f.From == mailbox {
+			add(TeamView, ViaInfo)
+			return finish()
+		}
+	}
+
 	// 4. The conversation of a known message.
 	if l.Parent != nil {
 		for _, view := range l.Parent.Views {
@@ -240,6 +268,22 @@ func Classify(mailbox string, f Facts, l Lookups) Result {
 		r.Hint = HintBcc
 	}
 	return finish()
+}
+
+// ClubAddress is a lower-case address as classification compares it: on
+// the mailbox's domain, its local part up to the first '+' (plus
+// addressing delivers kagan.kivanc+x@ to kagan.kivanc@'s mailbox); any
+// other address as it is. What the index stores is not changed.
+func ClubAddress(mailbox, address string) string {
+	_, domain, _ := strings.Cut(mailbox, "@")
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 || address[at+1:] != domain {
+		return address
+	}
+	if local, _, tagged := strings.Cut(address[:at], "+"); tagged && local != "" {
+		return local + address[at:]
+	}
+	return address
 }
 
 // ownerAt is who had the address at t, if anyone.
