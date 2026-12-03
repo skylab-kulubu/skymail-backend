@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
@@ -593,13 +595,42 @@ func TestReader(t *testing.T) {
 		eq(t, "views", e.views(id), []string{"person:" + subK + " to"})
 	})
 
-	t.Run("body text is cut at 100 KB", func(t *testing.T) {
+	t.Run("body text is cut at 100 KB; what PostgreSQL cannot hold is cleaned", func(t *testing.T) {
 		e := newEnv(t, db.Pool, ModeOn)
 		id := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Uzun", HTML: "<p>" + strings.Repeat("ğ", 80<<10) + "</p>"})
+		odd := e.deliver(fakegraph.Inbound{
+			From: graph.EmailAddress{Name: "A\x00B", Address: "x\x00y@example.com"}, To: []graph.EmailAddress{{Name: "\xff", Address: info}},
+			Subject: "bo\x00zuk \xfe", InReplyTo: "<a\x00@b>", References: []string{"<c\x00@d>"},
+		})
 		e.poll()
 		if r := e.row(id); len(r.Body) > MaxBodyText || len(r.Body) < MaxBodyText-1 {
 			t.Fatalf("body %d bytes", len(r.Body))
 		}
+		eq(t, "odd", e.views(odd), []string{"team info"})
+	})
+
+	t.Run("a data error passes the message over, not the reader", func(t *testing.T) {
+		if !dataError(&pgconn.PgError{Code: "22P05"}) || !dataError(&pgconn.PgError{Code: "23514"}) || dataError(&pgconn.PgError{Code: "40001"}) || dataError(errors.New("x")) {
+			t.Fatal("dataError")
+		}
+		e := newEnv(t, db.Pool, ModeOn)
+		// A constraint the reader's rows break: every message is refused.
+		if _, err := db.Pool.Exec(ctx, `ALTER TABLE messages ADD CONSTRAINT test_refuse CHECK (subject <> 'Reddedilen')`); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _, _ = db.Pool.Exec(ctx, `ALTER TABLE messages DROP CONSTRAINT test_refuse`) }()
+		bad := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Reddedilen", ReceivedAt: now0.Add(-2 * time.Minute)})
+		good := e.deliver(fakegraph.Inbound{To: addr(info), Subject: "Kabul", ReceivedAt: now0.Add(-time.Minute)})
+		e.poll()
+		if e.row(bad).Indexed || !e.row(good).Indexed {
+			t.Fatal("the refused message stopped the reader")
+		}
+		var m strings.Builder
+		_, _ = e.metrics.WriteTo(&m)
+		if !strings.Contains(m.String(), `result="unindexable"} 1`) {
+			t.Fatalf("metrics:\n%s", m.String())
+		}
+		e.noPersonalData("Reddedilen", "Kabul")
 	})
 }
 

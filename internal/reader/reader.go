@@ -330,6 +330,13 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous *t
 		}
 		it.BodyText = graph.Truncate(text, MaxBodyText)
 		res, err := r.store.Index(ctx, r.mailbox, it)
+		if dataError(err) {
+			// A message the index cannot hold must not stop the reader for
+			// good: it is counted and passed over (it stays in info@).
+			counts.Messages["unindexable"]++
+			r.logger.Warn().Str("error", FailureClass(err)).Msg("reader: a message could not be indexed; passed over")
+			continue
+		}
 		if err != nil {
 			return err
 		}
@@ -352,7 +359,7 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous *t
 func (r *Reader) item(m graph.Message) Item {
 	it := Item{
 		GraphID:           m.ID,
-		InternetMessageID: graph.Truncate(strings.TrimSpace(m.InternetMessageID), 998),
+		InternetMessageID: strings.TrimSpace(graph.Truncate(m.InternetMessageID, 998)),
 		Direction:         DirectionReceived,
 		ReceivedAt:        m.ReceivedDateTime.UTC(),
 		Preview:           graph.Truncate(m.BodyPreview, 1024),
@@ -368,11 +375,11 @@ func (r *Reader) item(m graph.Message) Item {
 		it.Subject = graph.Truncate(*m.Subject, 4096)
 	}
 	if m.From != nil {
-		it.From = strings.ToLower(strings.TrimSpace(m.From.EmailAddress.Address))
+		it.From = address(m.From.EmailAddress.Address)
 		it.FromName = graph.Truncate(m.From.EmailAddress.Name, 512)
 	}
 	if m.Sender != nil {
-		it.Sender = strings.ToLower(strings.TrimSpace(m.Sender.EmailAddress.Address))
+		it.Sender = address(m.Sender.EmailAddress.Address)
 	}
 	if m.HasAttachments != nil {
 		it.HasAttachments = *m.HasAttachments
@@ -391,10 +398,10 @@ func (r *Reader) item(m graph.Message) Item {
 	if id, err := uuid.Parse(strings.TrimSpace(m.Property(graph.SendIDProperty))); err == nil {
 		it.SendID = &id
 	}
-	if ids := graph.MessageIDs(firstNonEmpty(m.Header(graph.HeaderInReplyTo), m.Property(graph.InReplyToProperty))); len(ids) > 0 {
+	if ids := graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderInReplyTo), m.Property(graph.InReplyToProperty)))); len(ids) > 0 {
 		it.InReplyTo = ids[0]
 	}
-	refs := graph.MessageIDs(firstNonEmpty(m.Header(graph.HeaderReferences), m.Property(graph.ReferencesProperty)))
+	refs := graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderReferences), m.Property(graph.ReferencesProperty))))
 	if len(refs) > 100 {
 		// The nearest hundred: a reply is placed by the last ones.
 		refs = refs[len(refs)-100:]
@@ -402,6 +409,15 @@ func (r *Reader) item(m graph.Message) Item {
 	it.References = refs
 	return it
 }
+
+// address is an address as the index keeps it: trimmed, lower-case, valid
+// UTF-8 without NUL (PostgreSQL text and jsonb take no NUL).
+func address(raw string) string {
+	return graph.Truncate(strings.ToLower(strings.TrimSpace(raw)), 320)
+}
+
+// clean is a header value PostgreSQL can hold.
+func clean(raw string) string { return graph.Truncate(raw, 64<<10) }
 
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
@@ -416,7 +432,7 @@ func emailAddresses(rs []graph.Recipient) []graph.EmailAddress {
 	out := []graph.EmailAddress{}
 	seen := map[string]bool{}
 	for _, r := range rs {
-		a := strings.ToLower(strings.TrimSpace(r.EmailAddress.Address))
+		a := address(r.EmailAddress.Address)
 		if a == "" || seen[a] {
 			continue
 		}
@@ -424,6 +440,14 @@ func emailAddresses(rs []graph.Recipient) []graph.EmailAddress {
 		out = append(out, graph.EmailAddress{Name: graph.Truncate(r.EmailAddress.Name, 512), Address: a})
 	}
 	return out
+}
+
+// dataError says err is PostgreSQL refusing the data (SQLSTATE class 22,
+// a data exception, or 23, a constraint): the message, not the database,
+// is at fault.
+func dataError(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23"))
 }
 
 // FailureClass is what a failure may be logged and recorded as: Graph's

@@ -101,9 +101,10 @@ type failure struct {
 
 // Request is a request the fake served, for tests.
 type Request struct {
-	Method  string
-	Path    string
-	Query   url.Values
+	Method string
+	Path   string
+	Query  url.Values
+	// Prefer are the request's preferences, one by one.
 	Prefer  []string
 	HasAuth bool
 }
@@ -387,9 +388,17 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var prefer []string
+	for _, v := range r.Header.Values("Prefer") {
+		for _, p := range strings.Split(v, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				prefer = append(prefer, p)
+			}
+		}
+	}
 	s.requests = append(s.requests, Request{
 		Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(),
-		Prefer: r.Header.Values("Prefer"), HasAuth: r.Header.Get("Authorization") != "",
+		Prefer: prefer, HasAuth: r.Header.Get("Authorization") != "",
 	})
 	if len(s.failures) > 0 {
 		f := s.failures[0]

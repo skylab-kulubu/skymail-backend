@@ -65,6 +65,7 @@ SPEC §6.1–6.3, ADR-0100 karar 5–6; `internal/reader`, `internal/graph`.
 - **Gövde:** yalnız yeni ileti için ayrıca okunur (`Prefer: outlook.body-content-type="text"`; HTML gelirse burada düz metne çevrilir), en çok 100 KB düz metin aramaya saklanır. HTML gövde ve ekler açılınca Graph'tan (bilet 14).
 - **Taslaklar** okunmaz. **Gereksiz:** SCL ≥ 5 ya da Gereksiz klasörü. Silinmiş Öğeler'e taşınan ileti dizinde kalır.
 - **Hata ve yeniden deneme:** 429, 502, 503, 504 ve bağlantı hatası `Retry-After` kadar (yoksa 1, 2, 4 sn) beklenip en çok 4 kez denenir; 2 dakikadan uzun `Retry-After` beklenmez, sonraki yoklama dener. 401'de token bir kez yenilenir. İşaret her sayfadan sonra ilerler; yarıda kalan yoklama kaldığı yerden sürer. Hata `reader_state.last_error`'a Graph durumu ve hata koduyla yazılır.
+- **Takılmama:** veritabanının veri yüzünden reddettiği ileti (SQLSTATE 22, 23) sayılıp geçilir (`unindexable`), okuyucuyu durdurmaz; `info@`'da kalır. Metindeki NUL ve geçersiz UTF-8 temizlenir.
 - **Kişisel veri:** okuyucunun günlüğü ve `last_error` adres, konu ya da ad taşımaz: sayılar, Graph'ın durum kodu ve hata kodu, veritabanı SQLSTATE'i.
 
 #### Sınıflama (SPEC §6.2, sırayla)
@@ -89,7 +90,7 @@ SPEC §6.1–6.3, ADR-0100 karar 5–6; `internal/reader`, `internal/graph`.
 
 #### Metrikler
 
-`skymail_reader_polls_total{result=ok|failed|skipped}`, `skymail_reader_messages_total{result=indexed|duplicate|known|draft|gone|body_too_large|junk_changed|would_index}`, `skymail_reader_classified_total{class=person|team|person_team}`, `skymail_reader_hints_total{hint=bcc|released_address}`, `skymail_reader_reconciliations_total`, `skymail_reader_lag_seconds` (son dizine alınan en yeni iletinin gelişinden dizine girişine), `skymail_reader_last_success_timestamp_seconds`; hepsi `mode` etiketiyle.
+`skymail_reader_polls_total{result=ok|failed|skipped}`, `skymail_reader_messages_total{result=indexed|duplicate|known|draft|gone|body_too_large|junk_changed|unindexable|would_index}`, `skymail_reader_classified_total{class=person|team|person_team}`, `skymail_reader_hints_total{hint=bcc|released_address}`, `skymail_reader_reconciliations_total`, `skymail_reader_lag_seconds` (son dizine alınan en yeni iletinin gelişinden dizine girişine), `skymail_reader_last_success_timestamp_seconds`; hepsi `mode` etiketiyle.
 
 ### Sahte Graph
 

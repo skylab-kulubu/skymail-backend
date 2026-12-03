@@ -307,10 +307,12 @@ func (c *Client) once(ctx context.Context, method, link string, payload []byte, 
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	req.Header.Add("Prefer", `IdType="ImmutableId"`)
+	// One Prefer header, its preferences separated by commas (RFC 7240).
+	prefs := `IdType="ImmutableId"`
 	if prefer != "" {
-		req.Header.Add("Prefer", prefer)
+		prefs += ", " + prefer
 	}
+	req.Header.Set("Prefer", prefs)
 	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
