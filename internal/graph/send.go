@@ -232,3 +232,106 @@ func (c *Client) DeleteMessage(ctx context.Context, mailbox, id string) error {
 	}
 	return err
 }
+
+// The ways to answer a message: Graph's createReply, createReplyAll and
+// createForward (SPEC §7.1, ticket 16).
+const (
+	Reply    = "createReply"
+	ReplyAll = "createReplyAll"
+	Forward  = "createForward"
+)
+
+// ErrNotAResponse is a way to answer that is not Reply, ReplyAll or Forward.
+var ErrNotAResponse = errors.New("graph: not a way to answer a message")
+
+// originalSelect is what a reply or a forward is made from.
+const originalSelect = "subject,from,replyTo,toRecipients,ccRecipients"
+
+// Original is what a reply or a forward of the message id is made from:
+// its subject, From, Reply-To and recipients. ErrGone when it is no longer
+// in the mailbox.
+func (c *Client) Original(ctx context.Context, mailbox, id string) (Message, error) {
+	raw, err := c.get(ctx, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"?$select="+originalSelect, maxMeta, "")
+	if err != nil {
+		return Message{}, err
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Message{}, errors.New("graph: a message that is not JSON")
+	}
+	return m, nil
+}
+
+// CreateResponse writes a draft answering the message id (Reply, ReplyAll
+// or Forward) from from, written out (D2: without it the draft goes out as
+// the mailbox), and answers the draft: its id and its body, the original
+// quoted as Exchange quotes it. Exchange writes In-Reply-To and References;
+// a forward carries the original's attachments, a reply its inline ones.
+func (c *Client) CreateResponse(ctx context.Context, mailbox, id, kind string, from Recipient) (Message, error) {
+	switch kind {
+	case Reply, ReplyAll, Forward:
+	default:
+		return Message{}, ErrNotAResponse
+	}
+	payload, err := json.Marshal(map[string]any{"message": map[string]any{"from": from}})
+	if err != nil {
+		return Message{}, err
+	}
+	raw, err := c.do(ctx, http.MethodPost, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"/"+kind, payload, MaxBody, "", retryThrottled)
+	if err != nil {
+		return Message{}, err
+	}
+	var draft Message
+	if err := json.Unmarshal(raw, &draft); err != nil || draft.ID == "" {
+		return Message{}, errors.New("graph: a draft without an id")
+	}
+	return draft, nil
+}
+
+// DraftChange is what a reply's or a forward's draft is set to. Every
+// field is written, an empty list too: none of the recipients Graph put
+// on the draft stays unless it is here.
+type DraftChange struct {
+	ToRecipients                  []Recipient        `json:"toRecipients"`
+	CcRecipients                  []Recipient        `json:"ccRecipients"`
+	BccRecipients                 []Recipient        `json:"bccRecipients"`
+	Subject                       string             `json:"subject"`
+	Body                          ItemBody           `json:"body"`
+	Importance                    string             `json:"importance"`
+	SingleValueExtendedProperties []ExtendedProperty `json:"singleValueExtendedProperties"`
+}
+
+// UpdateDraft sets the draft id to d (a PATCH: the same again changes
+// nothing more, so it is tried again as a GET is). Graph answers with the
+// whole message, which is not read. The extended properties d does not
+// name (In-Reply-To, References) stay.
+func (c *Client) UpdateDraft(ctx context.Context, mailbox, id string, d DraftChange) error {
+	for _, list := range []*[]Recipient{&d.ToRecipients, &d.CcRecipients, &d.BccRecipients} {
+		if *list == nil {
+			*list = []Recipient{}
+		}
+	}
+	if d.SingleValueExtendedProperties == nil {
+		d.SingleValueExtendedProperties = []ExtendedProperty{}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(d); err != nil {
+		return err
+	}
+	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	_, err := c.do(ctx, http.MethodPatch, c.user(mailbox)+"/messages/"+url.PathEscape(id), payload, discard, "", retryIdempotent)
+	return err
+}
+
+// DeleteAttachment takes the attachment off the draft messageID; one that
+// is gone already is not an error.
+func (c *Client) DeleteAttachment(ctx context.Context, mailbox, messageID, attachmentID string) error {
+	_, err := c.do(ctx, http.MethodDelete, c.attachmentsLink(mailbox, messageID)+"/"+url.PathEscape(attachmentID), nil, maxMeta, "", retryIdempotent)
+	var refused *Error
+	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+		return nil
+	}
+	return err
+}

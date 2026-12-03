@@ -94,7 +94,7 @@ func newSendFixture(t *testing.T) *sendFixture {
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
 		Mail:           handlers.NewMail(mail.NewStore(db.Pool), f.fake.Graph(noWait), addresses.Mailbox, imageproxy.New(), now),
-		Send:           handlers.NewSend(service),
+		Send:           handlers.NewSend(service, mail.NewStore(f.db.Pool)),
 		SendMetrics:    f.metrics,
 		ReaderMetrics:  f.rMetrics,
 	})
@@ -133,7 +133,7 @@ func (f *sendFixture) with(client *graph.Client, opts ...send.Option) func() {
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
 		Mail:           handlers.NewMail(mail.NewStore(f.db.Pool), client, addresses.Mailbox, imageproxy.New(), now),
-		Send:           handlers.NewSend(service),
+		Send:           handlers.NewSend(service, mail.NewStore(f.db.Pool)),
 	})
 	return func() { f.app = own }
 }
@@ -152,7 +152,7 @@ func (f *sendFixture) limited(limits send.Limits) func() {
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
 		Mail:           handlers.NewMail(mail.NewStore(f.db.Pool), client, addresses.Mailbox, imageproxy.New(), now),
-		Send:           handlers.NewSend(service),
+		Send:           handlers.NewSend(service, mail.NewStore(f.db.Pool)),
 		SendMetrics:    f.metrics,
 	})
 	return func() { f.app = own }
@@ -281,7 +281,14 @@ type upload struct {
 func (f *sendFixture) postForm(sub, key string, m any, files ...upload) answer {
 	f.t.Helper()
 	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
+	contentType := newForm(&buf, m, files...)
+	return f.request("POST", "/v1/me/messages", sub, map[string]string{"Content-Type": contentType, "Idempotency-Key": key}, buf.Bytes())
+}
+
+// newForm writes m (the message part) and files (attachments parts) as
+// multipart/form-data into buf and answers its content type.
+func newForm(buf *bytes.Buffer, m any, files ...upload) string {
+	w := multipart.NewWriter(buf)
 	raw, _ := json.Marshal(m)
 	part, _ := w.CreateFormField("message")
 	_, _ = part.Write(raw)
@@ -293,7 +300,7 @@ func (f *sendFixture) postForm(sub, key string, m any, files ...upload) answer {
 		_, _ = p.Write(u.data)
 	}
 	_ = w.Close()
-	return f.request("POST", "/v1/me/messages", sub, map[string]string{"Content-Type": w.FormDataContentType(), "Idempotency-Key": key}, buf.Bytes())
+	return w.FormDataContentType()
 }
 
 func (f *sendFixture) want(a answer, status int, code string) {

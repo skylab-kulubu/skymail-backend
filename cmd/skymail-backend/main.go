@@ -137,7 +137,8 @@ func main() {
 	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
 		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
 
-	mailHandler := handlers.NewMail(mail.NewStore(db), graphClient, addresses.Mailbox, imageproxy.New(), time.Now)
+	mailStore := mail.NewStore(db)
+	mailHandler := handlers.NewMail(mailStore, graphClient, addresses.Mailbox, imageproxy.New(), time.Now)
 	if names != nil {
 		mailHandler.WithNames(names)
 	}
@@ -148,7 +149,7 @@ func main() {
 		Addresses:      handlers.NewAddresses(addressStore, time.Now),
 		ReaderMetrics:  readerMetrics,
 		Mail:           mailHandler,
-		Send:           handlers.NewSend(sendService),
+		Send:           handlers.NewSend(sendService, mailStore),
 		SendMetrics:    sendMetrics,
 	})
 

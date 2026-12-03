@@ -125,6 +125,11 @@ type Prepared struct {
 	// Hash is what the request asked for: a key used again for another
 	// message is refused by it.
 	Hash []byte
+	// origin is the message a reply or a forward answers (For).
+	origin string
+	// carried is how many of the original's attachments a forward carries
+	// (Carry).
+	carried int
 }
 
 // Errors of sending. The messages are the composer's, in Turkish.
@@ -374,6 +379,10 @@ func (p Prepared) hash() []byte {
 		Importance  string
 		Files       []file
 	}{p.From, p.To, p.Cc, p.Bcc, p.Subject, p.Body, p.Importance, files})
+	if p.origin != "" {
+		// A new message's hash is as it was.
+		raw = append(append(raw, 0), p.origin...)
+	}
 	sum := sha256.Sum256(raw)
 	return sum[:]
 }

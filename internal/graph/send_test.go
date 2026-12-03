@@ -216,3 +216,110 @@ func TestALargeDirectAttachmentsAnswerIsNotRead(t *testing.T) {
 		t.Fatalf("the sent copy: %d", len(msgs))
 	}
 }
+
+// A reply, a reply to all and a forward (ticket 16): Graph's draft from the
+// alias written out, In-Reply-To and References from Exchange; the draft
+// set as SkyMail says, an empty list too; what Graph put on it taken off.
+func TestAResponseDraft(t *testing.T) {
+	fake := fakegraph.New(mailbox, fakegraph.WithClock(func() time.Time { return t0 }), fakegraph.WithAliases(alias))
+	c := fake.Graph()
+	ctx := context.Background()
+	orig := fake.Deliver(fakegraph.Inbound{
+		From:              graph.EmailAddress{Name: "Sponsor", Address: "sponsor@example.com"},
+		ReplyTo:           []graph.EmailAddress{{Address: "yanit@example.com"}},
+		To:                []graph.EmailAddress{{Address: alias}, {Address: mailbox}},
+		Cc:                []graph.EmailAddress{{Address: "cc@example.com"}},
+		Subject:           "Teklif",
+		HTML:              `<p>Asıl ileti <img src="cid:logo"></p>`,
+		InternetMessageID: "<teklif@example.com>",
+		Attachments: []graph.Attachment{
+			{Name: "logo.png", ContentType: "image/png", IsInline: true, ContentID: "logo", ContentBytes: []byte("png")},
+			{Name: "teklif.pdf", ContentType: "application/pdf", ContentBytes: []byte("%PDF teklif")},
+		},
+	})
+
+	o, err := c.Original(ctx, mailbox, orig)
+	if err != nil || *o.Subject != "Teklif" || o.From.EmailAddress.Address != "sponsor@example.com" || len(o.ReplyTo) != 1 ||
+		len(o.ToRecipients) != 2 || len(o.CcRecipients) != 1 || o.Body != nil {
+		t.Fatalf("the original: %+v %v", o, err)
+	}
+	if _, err := c.Original(ctx, mailbox, "yok"); !errors.Is(err, graph.ErrGone) {
+		t.Fatalf("a message not there: %v", err)
+	}
+	from := graph.Recipient{EmailAddress: graph.EmailAddress{Name: "Kağan Kıvanç", Address: alias}}
+	if _, err := c.CreateResponse(ctx, mailbox, orig, "createAnswer", from); !errors.Is(err, graph.ErrNotAResponse) {
+		t.Fatalf("another way: %v", err)
+	}
+
+	draft, err := c.CreateResponse(ctx, mailbox, orig, graph.ReplyAll, from)
+	if err != nil || draft.ID == "" || draft.Body == nil || !strings.Contains(draft.Body.Content, "Asıl ileti") {
+		t.Fatalf("the draft: %+v %v", draft, err)
+	}
+	var asked map[string]map[string]graph.Recipient
+	for _, r := range fake.Requests() {
+		if r.Method == "POST" && strings.HasSuffix(r.Path, "/createReplyAll") {
+			_ = json.Unmarshal(r.Body, &asked)
+		}
+	}
+	if asked["message"]["from"].EmailAddress.Address != alias {
+		t.Fatalf("from is written out: %v", asked)
+	}
+	// The reply's inline image Exchange kept: taken off.
+	atts, err := c.Attachments(ctx, mailbox, draft.ID)
+	if err != nil || len(atts) != 1 || !atts[0].IsInline {
+		t.Fatalf("the reply's attachments: %+v %v", atts, err)
+	}
+	if err := c.DeleteAttachment(ctx, mailbox, draft.ID, atts[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.DeleteAttachment(ctx, mailbox, draft.ID, atts[0].ID); err != nil {
+		t.Fatalf("gone already: %v", err)
+	}
+	const uuid = "2b7e4c1d-5f3a-4e8b-9c6d-0a1b2c3d4e5f"
+	if err := c.UpdateDraft(ctx, mailbox, draft.ID, graph.DraftChange{
+		ToRecipients: []graph.Recipient{{EmailAddress: graph.EmailAddress{Address: "yanit@example.com"}}},
+		Subject:      "RE: Teklif",
+		Body:         graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p>"},
+		Importance:   "normal",
+		SingleValueExtendedProperties: []graph.ExtendedProperty{
+			{ID: graph.SendIDProperty, Value: uuid},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var patch map[string]json.RawMessage
+	for _, r := range fake.Requests() {
+		if r.Method == "PATCH" {
+			_ = json.Unmarshal(r.Body, &patch)
+		}
+	}
+	if string(patch["ccRecipients"]) != "[]" || string(patch["bccRecipients"]) != "[]" || strings.Contains(string(patch["body"]), "\\u003c") {
+		t.Fatalf("the change: %q %q %q", patch["ccRecipients"], patch["bccRecipients"], patch["body"])
+	}
+	if err := c.SendDraft(ctx, mailbox, draft.ID); err != nil {
+		t.Fatal(err)
+	}
+	var sent graph.Message
+	for _, m := range fake.Messages() {
+		if m.ParentFolderID == fakegraph.FolderID(graph.FolderSentItems) {
+			sent = m
+		}
+	}
+	if sent.From == nil || sent.From.EmailAddress.Address != alias || len(sent.CcRecipients) != 0 || len(sent.ToRecipients) != 1 ||
+		len(sent.Attachments) != 0 || sent.Property(graph.SendIDProperty) != uuid || sent.Property(graph.InReplyToProperty) != "<teklif@example.com>" ||
+		*sent.Subject != "RE: Teklif" {
+		t.Fatalf("the sent reply: %+v", sent)
+	}
+
+	// A forward carries every attachment; each can be taken off.
+	fwd, err := c.CreateResponse(ctx, mailbox, orig, graph.Forward, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if atts, err := c.Attachments(ctx, mailbox, fwd.ID); err != nil || len(atts) != 2 {
+		t.Fatalf("the forward's attachments: %+v %v", atts, err)
+	}
+	if err := c.DeleteAttachment(ctx, mailbox, orig, "yok"); err == nil {
+		t.Fatal("an attachment taken off a message that is not a draft")
+	}
+}

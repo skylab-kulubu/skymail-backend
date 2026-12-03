@@ -559,6 +559,19 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, id string, rest
 		s.addAttachment(w, r, it)
 	case len(rest) == 2 && rest[0] == "attachments" && rest[1] == "createUploadSession" && r.Method == http.MethodPost:
 		s.createUploadSession(w, r, it)
+	case len(rest) == 2 && rest[0] == "attachments" && r.Method == http.MethodDelete:
+		if !it.msg.Draft() {
+			graphError(w, http.StatusBadRequest, "ErrorInvalidOperation", "Attachments are taken off drafts.")
+			return
+		}
+		n := len(it.attachments)
+		it.attachments = slices.DeleteFunc(it.attachments, func(a graph.Attachment) bool { return a.ID == rest[1] })
+		if len(it.attachments) == n {
+			graphError(w, http.StatusNotFound, "ErrorItemNotFound", "The attachment was not found.")
+			return
+		}
+		it.msg.HasAttachments = ptr(len(it.attachments) > 0)
+		w.WriteHeader(http.StatusNoContent)
 	case len(rest) >= 2 && rest[0] == "attachments" && r.Method == http.MethodGet:
 		for _, a := range it.attachments {
 			if a.ID != rest[1] {
@@ -1053,6 +1066,13 @@ func (s *Server) createResponse(w http.ResponseWriter, r *http.Request, it *item
 		attachments = s.attachmentsOf(it.attachments)
 	default:
 		d.Subject = ptr("RE: " + subject)
+		// Exchange keeps the inline images the quote shows.
+		for _, a := range it.attachments {
+			if a.IsInline {
+				attachments = append(attachments, a)
+			}
+		}
+		attachments = s.attachmentsOf(attachments)
 		to := orig.ReplyTo
 		if len(to) == 0 && orig.From != nil {
 			to = []graph.Recipient{*orig.From}

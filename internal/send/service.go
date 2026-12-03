@@ -3,6 +3,7 @@ package send
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"strings"
 	"sync"
@@ -35,6 +36,13 @@ const recordTimeout = 30 * time.Second
 // errAddressGone: between the record and the send the sender's address was
 // released (or given to someone else); nothing is sent from it.
 var errAddressGone = errors.New("address_not_active")
+
+// A forward's attachment read again from info@ that is not sent (ticket
+// 16): a program by its content, or the message past MaxMessageSize.
+var (
+	errCarriedBlocked  = errors.New("attachment_blocked")
+	errCarriedTooLarge = errors.New("too_large")
+)
 
 // Errors of a send that Graph did not take. Their params carry the send's
 // id; the record (GET /v1/me/sends/{id}) says the rest.
@@ -105,6 +113,41 @@ func (s *Service) Limits() Limits { return s.limits }
 // Store is the service's record of sends.
 func (s *Service) Store() *Store { return s.store }
 
+// Original is what a reply or a forward of the message id (its immutable id
+// in info@) is made from: its subject, sender, Reply-To and recipients;
+// with attachments, its attachments without their content too.
+// ErrOriginalGone when info@ no longer has it.
+func (s *Service) Original(ctx context.Context, id string, attachments bool) (graph.Message, []graph.Attachment, error) {
+	if s.graph == nil {
+		return graph.Message{}, nil, apperrors.ErrServiceUnavailable
+	}
+	o, err := s.graph.Original(ctx, s.mailbox, id)
+	var list []graph.Attachment
+	if err == nil && attachments {
+		list, err = s.graph.Attachments(ctx, s.mailbox, id)
+	}
+	switch {
+	case errors.Is(err, graph.ErrGone):
+		return o, nil, ErrOriginalGone
+	case err != nil:
+		s.logger.Warn().Str("event", "send_original_unread").Str("error", reader.FailureClass(err)).Msg("the message to answer was not read from Graph")
+		return o, nil, apperrors.ErrServiceUnavailable.WithRetryAfter(5)
+	}
+	return o, list, nil
+}
+
+// Mailbox is the mailbox the service sends from (info@).
+func (s *Service) Mailbox() string { return s.mailbox }
+
+// Respond sends p as sub's reply, reply to all or forward r (ticket 16), as
+// Send sends a new message: recorded first, then Graph's draft answering
+// the original from p.From, its attachments taken off, set to p (the
+// original quoted below the text when r.Quote), p's attachments and a
+// forward's carried ones added, then send.
+func (s *Service) Respond(ctx context.Context, sub, name, key string, p Prepared, r Response) (Send, bool, error) {
+	return s.send(ctx, sub, name, key, p, &r)
+}
+
 // Send sends p as sub (display name name) under the client's key: recorded
 // first (Reserve: the earlier send of the same key answers instead,
 // replayed true; a failed one is tried again), then Graph's draft with
@@ -114,10 +157,15 @@ func (s *Service) Store() *Store { return s.store }
 // clear answer to is unknown, not failed: it may have gone out, and the
 // reader will find it. How it ended is recorded in time of its own.
 func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (Send, bool, error) {
+	return s.send(ctx, sub, name, key, p, nil)
+}
+
+// send is Send, and Respond when r is a reply or a forward.
+func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r *Response) (Send, bool, error) {
 	if s.graph == nil {
 		return Send{}, false, apperrors.ErrServiceUnavailable
 	}
-	r, err := s.store.Reserve(ctx, sub, key, p, s.limits, s.now())
+	res, err := s.store.Reserve(ctx, sub, key, p, s.limits, s.now())
 	if err != nil {
 		var app *apperrors.AppError
 		switch {
@@ -133,12 +181,12 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 		}
 		return Send{}, false, err
 	}
-	rec := r.Send
-	if r.Replayed {
+	rec := res.Send
+	if res.Replayed {
 		s.metrics.count("replayed")
 		return rec, true, Outcome(rec, s.now())
 	}
-	s.watchMailbox(r.Mailbox)
+	s.watchMailbox(res.Mailbox)
 	if rec.Attempts > 1 {
 		s.metrics.count("retried")
 	}
@@ -146,35 +194,49 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	// Graph's part runs to its end whatever the client does.
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
 	defer cancel()
-	draft := graph.Message{
-		From:          &graph.Recipient{EmailAddress: graph.EmailAddress{Name: displayName(name), Address: p.From}},
-		ToRecipients:  p.To,
-		CcRecipients:  p.Cc,
-		BccRecipients: p.Bcc,
-		Subject:       &p.Subject,
-		Body:          &p.Body,
-		Importance:    p.Importance,
-		SingleValueExtendedProperties: []graph.ExtendedProperty{
-			{ID: graph.SendIDProperty, Value: rec.ID.String()},
-		},
-	}
-	draftID, err := s.graph.CreateDraft(gctx, s.mailbox, draft)
-	if err != nil {
-		return s.fail(ctx, rec, "", err)
-	}
-	if err := s.record(ctx, func(ctx context.Context) error { return s.store.SetDraft(ctx, rec.ID, draftID, s.now()) }); err != nil {
-		// Only the record of where the draft is; the send goes on.
-		s.logger.Warn().Str("event", "send_draft_unrecorded").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the draft's id was not recorded")
-	}
-	for _, f := range p.Files {
-		a := graph.Attachment{Name: f.Name, ContentType: f.ContentType, ContentBytes: f.Data}
-		if len(f.Data) < graph.DirectAttachmentLimit {
-			err = s.graph.AddAttachment(gctx, s.mailbox, draftID, a)
-		} else {
-			err = s.graph.UploadAttachment(gctx, s.mailbox, draftID, a)
+	from := graph.Recipient{EmailAddress: graph.EmailAddress{Name: displayName(name), Address: p.From}}
+	var draftID string
+	if r == nil {
+		draftID, err = s.graph.CreateDraft(gctx, s.mailbox, graph.Message{
+			From:          &from,
+			ToRecipients:  p.To,
+			CcRecipients:  p.Cc,
+			BccRecipients: p.Bcc,
+			Subject:       &p.Subject,
+			Body:          &p.Body,
+			Importance:    p.Importance,
+			SingleValueExtendedProperties: []graph.ExtendedProperty{
+				{ID: graph.SendIDProperty, Value: rec.ID.String()},
+			},
+		})
+		if err == nil {
+			s.recordDraft(ctx, rec, draftID)
 		}
-		if err != nil {
+	} else {
+		draftID, err = s.respond(gctx, rec, from, p, *r)
+	}
+	if err != nil {
+		return s.fail(ctx, rec, draftID, err)
+	}
+	size := p.Size - p.AttachmentSum
+	for _, f := range p.Files {
+		size += int64(len(f.Data))
+		if err := s.attach(gctx, draftID, f); err != nil {
 			return s.fail(ctx, rec, draftID, err)
+		}
+	}
+	if r != nil {
+		// A forward's attachments, one at a time: read from info@, checked
+		// by their content as new ones are, added again.
+		for _, a := range r.Carried {
+			f, err := s.carried(gctx, r.Original, a, MaxMessageSize-size)
+			if err != nil {
+				return s.fail(ctx, rec, draftID, err)
+			}
+			size += int64(len(f.Data))
+			if err := s.attach(gctx, draftID, f); err != nil {
+				return s.fail(ctx, rec, draftID, err)
+			}
 		}
 	}
 
@@ -247,6 +309,87 @@ func (s *Service) watchMailbox(u Usage) {
 	}
 }
 
+// respond writes the draft of r from from (ticket 16): Graph's reply,
+// reply to all or forward; whatever Graph put on it taken off (a forward's
+// attachments, a reply's inline images: only the sender's go, a forward's
+// added again after the checks); then set to p: the recipients, the
+// subject, the text with the original quoted below it (r.Quote), the
+// importance, the send UUID. It answers the draft's id also when a later
+// step failed, so the draft is deleted.
+func (s *Service) respond(ctx context.Context, rec Send, from graph.Recipient, p Prepared, r Response) (string, error) {
+	draft, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
+	if err != nil {
+		return "", err
+	}
+	s.recordDraft(ctx, rec, draft.ID)
+	put, err := s.graph.Attachments(ctx, s.mailbox, draft.ID)
+	if err != nil {
+		return draft.ID, err
+	}
+	for _, a := range put {
+		if err := s.graph.DeleteAttachment(ctx, s.mailbox, draft.ID, a.ID); err != nil {
+			return draft.ID, err
+		}
+	}
+	body := p.Body
+	if r.Quote {
+		body = Quoted(p.Body, draft.Body)
+	} else if !strings.EqualFold(body.ContentType, ContentHTML) {
+		body = graph.ItemBody{ContentType: ContentHTML, Content: plainHTML(body.Content)}
+	}
+	return draft.ID, s.graph.UpdateDraft(ctx, s.mailbox, draft.ID, graph.DraftChange{
+		ToRecipients:  p.To,
+		CcRecipients:  p.Cc,
+		BccRecipients: p.Bcc,
+		Subject:       p.Subject,
+		Body:          body,
+		Importance:    p.Importance,
+		SingleValueExtendedProperties: []graph.ExtendedProperty{
+			{ID: graph.SendIDProperty, Value: rec.ID.String()},
+		},
+	})
+}
+
+// recordDraft records where the send's draft is, as soon as it is there.
+// Only the record: the send goes on without it.
+func (s *Service) recordDraft(ctx context.Context, rec Send, draftID string) {
+	if err := s.record(ctx, func(ctx context.Context) error { return s.store.SetDraft(ctx, rec.ID, draftID, s.now()) }); err != nil {
+		s.logger.Warn().Str("event", "send_draft_unrecorded").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the draft's id was not recorded")
+	}
+}
+
+// attach adds f to the draft: in one request under 3 MB, else through an
+// upload session.
+func (s *Service) attach(ctx context.Context, draftID string, f File) error {
+	a := graph.Attachment{Name: f.Name, ContentType: f.ContentType, ContentBytes: f.Data}
+	if len(f.Data) < graph.DirectAttachmentLimit {
+		return s.graph.AddAttachment(ctx, s.mailbox, draftID, a)
+	}
+	return s.graph.UploadAttachment(ctx, s.mailbox, draftID, a)
+}
+
+// carried reads the original's attachment a (its name and type made safe
+// by Carry) for a forward, at most room bytes: a program by its content is
+// errCarriedBlocked, a longer one errCarriedTooLarge.
+func (s *Service) carried(ctx context.Context, original string, a graph.Attachment, room int64) (File, error) {
+	body, err := s.graph.OpenAttachment(ctx, s.mailbox, original, a.ID)
+	if err != nil {
+		return File{}, err
+	}
+	defer body.Close()
+	data, err := io.ReadAll(io.LimitReader(body, max(room, 0)+1))
+	if err != nil {
+		return File{}, err
+	}
+	if int64(len(data)) > room {
+		return File{}, errCarriedTooLarge
+	}
+	if Blocked(a.Name, data) {
+		return File{}, errCarriedBlocked
+	}
+	return File{Name: a.Name, ContentType: a.ContentType, Data: data}, nil
+}
+
 // record runs a write of the send's record in time of its own
 // (recordTimeout), whatever the client did and whatever is left of
 // Graph's time.
@@ -278,6 +421,8 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 		result, event = "send_as_denied", "send_as_denied"
 	case errors.Is(cause, errAddressGone):
 		class, result, event = errAddressGone.Error(), "address_not_active", "send_address_not_active"
+	case errors.Is(cause, errCarriedBlocked), errors.Is(cause, errCarriedTooLarge):
+		class = cause.Error()
 	}
 	s.logger.Warn().Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
 	s.metrics.count(result)
@@ -303,7 +448,8 @@ func passing(err error) bool {
 	if errors.As(err, &refused) {
 		return refused.Status == 429 || refused.Status == 408 || refused.Status >= 500
 	}
-	if errors.Is(err, errAddressGone) || errors.Is(err, graph.ErrTooLarge) || errors.Is(err, graph.ErrForeignUpload) {
+	if errors.Is(err, errAddressGone) || errors.Is(err, graph.ErrTooLarge) || errors.Is(err, graph.ErrForeignUpload) ||
+		errors.Is(err, errCarriedBlocked) || errors.Is(err, errCarriedTooLarge) || errors.Is(err, graph.ErrNotAResponse) {
 		return false
 	}
 	switch class := reader.FailureClass(err); {
@@ -336,6 +482,11 @@ func Outcome(rec Send, now time.Time) error {
 		return ErrSendAsDenied.WithParams(params)
 	case rec.Error == errAddressGone.Error():
 		return mail.ErrNoActiveAddress.WithParams(params)
+	case rec.Error == errCarriedBlocked.Error():
+		return ErrAttachmentBlocked.WithParams(params)
+	case rec.Error == errCarriedTooLarge.Error():
+		params["limit_bytes"] = MaxMessageSize
+		return ErrTooLarge.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
 		e = ErrGraphBusy.WithParams(params)
 	default:
