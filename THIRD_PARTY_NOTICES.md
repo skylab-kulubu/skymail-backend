@@ -53,3 +53,7 @@ SOFTWARE.
 | `cmd/skymail-backend/routes.go` | `main.go` | uyarlama |
 | `.github/workflows/checks.yml` | `.github/workflows/checks.yml` | uyarlama |
 | `Dockerfile` | `Dockerfile` | uyarlama |
+| `internal/graph/client.go` | `internal/bouncereader/graph.go` | uyarlama |
+| `internal/reader/reader.go` | `internal/bouncereader/reader.go` | uyarlama |
+| `internal/reader/config.go` | `internal/bouncereader/config.go` | uyarlama |
+| `internal/reader/lock.go` | `internal/database/bounce_reader.go` | uyarlama |

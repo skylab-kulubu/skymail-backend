@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
@@ -66,33 +65,6 @@ type Indexed struct {
 	MessageID int64
 	Duplicate bool
 	Result    Result
-}
-
-// LockName names the session advisory lock a poll holds
-// (hashtextextended(LockName, 0)): with several tasks, one reads at a time.
-const LockName = "skymail-backend reader"
-
-// WithLock runs fn holding the reader's advisory lock, on a connection of
-// its own; ran is false (and fn not run) when another process holds it. The
-// lock goes with the connection if the process dies. (Adapted from
-// skynotify-backend's NDR reader lock.)
-func (s *Store) WithLock(ctx context.Context, fn func(context.Context) error) (ran bool, err error) {
-	conn, err := s.db.Acquire(ctx)
-	if err != nil {
-		return false, fmt.Errorf("reader lock: %w", err)
-	}
-	defer conn.Release()
-	var locked bool
-	if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended($1, 0))`, LockName).Scan(&locked); err != nil {
-		return false, fmt.Errorf("reader lock: %w", err)
-	}
-	if !locked {
-		return false, nil
-	}
-	defer func() {
-		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, LockName)
-	}()
-	return true, fn(ctx)
 }
 
 // State is where the reader is in a mailbox.
