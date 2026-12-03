@@ -324,7 +324,7 @@ var errBadComposeQuery = apperrors.New("mail.bad_query", "mode is reply, reply-a
 // Reply godoc
 //
 //	@Summary		Reply
-//	@Description	Replies to a message the caller sees in "Benim postalarım" (an access row of their own; anyone else's, or one that does not exist, is 404 mail.not_found, nothing sent), from their own active club address (SPEC §7.1, ticket 16): Graph's createReply with from written out (D2), Exchange writing In-Reply-To and References (the reply joins the conversation), then the draft set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose): from the caller's address; to the original's sender (its Reply-To when it has one; for one's own message, whom it went to), the caller's own address and info@ left out; subject "RE: …". body is the caller's text (HTML through the allow-list, or text); the original goes below it as Exchange quotes it, made safe on the server through the same allow-list (no script, event, form or frame; its inline images are not carried), unless quote is false. Only the caller's attachments go (multipart attachments parts): what Graph puts on the draft (the original's inline images) is taken off. Everything else is a new message's (POST /v1/me/messages): Idempotency-Key, the person's and the mailbox's limits, one send at a time, the from check before the send and after it (the reader), the answers and errors. The original no longer in info@: 409 mail.original_gone.
+//	@Description	Replies to a message the caller sees in "Benim postalarım" (an access row of their own; anyone else's, or one that does not exist, is 404 mail.not_found, nothing sent), from their own active club address (SPEC §7.1, ticket 16): Graph's createReply with from written out (D2), Exchange writing In-Reply-To and References (the reply joins the conversation), then the draft set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose): from the caller's address; to the original's sender (its Reply-To when it has one; for one's own message, whom it went to), the caller's own address and info@ left out; subject "RE: …". body is the caller's text (HTML through the allow-list, or text); the original goes below it unless quote is false: its header lines written by SkyMail from the original (Kimden, Gönderildi, Kime, Bilgi, Konu; never its Bcc), its body made safe on the server through the same allow-list (no script, event, form or frame; its inline images are not carried; one past 2 MB left out, a line says so). The quote counts in the message's size and the person's and the mailbox's bytes. Only the caller's attachments go (multipart attachments parts): what Graph puts on the draft (the original's inline images) is taken off, and the draft is read again before it is sent: one with an attachment SkyMail did not put on it is not sent (502 mail.send_failed, the draft deleted). Everything else is a new message's (POST /v1/me/messages): Idempotency-Key, the person's and the mailbox's limits, one send at a time, the from check before the send and after it (the reader), the answers and errors. The original no longer in info@: 409 mail.original_gone.
 //	@Tags			Mail
 //	@Accept			json
 //	@Accept			mpfd
@@ -446,7 +446,8 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 	if rm.OriginalAttachments != nil && kind != graph.Forward {
 		return send.ErrBadMessage
 	}
-	orig, attachments, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward)
+	quote := rm.Quote == nil || *rm.Quote
+	orig, attachments, body, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward, quote)
 	if err != nil {
 		return err
 	}
@@ -455,7 +456,10 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 	if err != nil {
 		return err
 	}
-	r := send.Response{Kind: kind, Original: m.GraphID(), Quote: rm.Quote == nil || *rm.Quote}
+	r := send.Response{Kind: kind, Original: m.GraphID(), Quote: quote}
+	if p, r, err = send.WithQuote(p, r, orig, body); err != nil {
+		return err
+	}
 	if kind == graph.Forward {
 		if p, r.Carried, err = send.Carry(p, attachments, rm.OriginalAttachments); err != nil {
 			return err
@@ -511,7 +515,7 @@ func (h *Send) Compose(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	orig, attachments, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward)
+	orig, attachments, _, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward, false)
 	if err != nil {
 		return err
 	}

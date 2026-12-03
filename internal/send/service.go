@@ -38,10 +38,13 @@ const recordTimeout = 30 * time.Second
 var errAddressGone = errors.New("address_not_active")
 
 // A forward's attachment read again from info@ that is not sent (ticket
-// 16): a program by its content, or the message past MaxMessageSize.
+// 16): a program by its content, or the message past MaxMessageSize. And a
+// reply's or a forward's draft that has an attachment SkyMail did not put
+// on it just before it is sent: it is not sent.
 var (
 	errCarriedBlocked  = errors.New("attachment_blocked")
 	errCarriedTooLarge = errors.New("too_large")
+	errExtraAttachment = errors.New("unexpected_attachment")
 )
 
 // Errors of a send that Graph did not take. Their params carry the send's
@@ -114,26 +117,37 @@ func (s *Service) Limits() Limits { return s.limits }
 func (s *Service) Store() *Store { return s.store }
 
 // Original is what a reply or a forward of the message id (its immutable id
-// in info@) is made from: its subject, sender, Reply-To and recipients;
-// with attachments, its attachments without their content too.
-// ErrOriginalGone when info@ no longer has it.
-func (s *Service) Original(ctx context.Context, id string, attachments bool) (graph.Message, []graph.Attachment, error) {
+// in info@) is made from: its subject, sender, Reply-To, recipients and
+// when it was sent; with attachments, its attachments without their
+// content too; with body, its body to quote (nil when it is too long to
+// read). ErrOriginalGone when info@ no longer has it.
+func (s *Service) Original(ctx context.Context, id string, attachments, body bool) (graph.Message, []graph.Attachment, *graph.ItemBody, error) {
 	if s.graph == nil {
-		return graph.Message{}, nil, apperrors.ErrServiceUnavailable
+		return graph.Message{}, nil, nil, apperrors.ErrServiceUnavailable
 	}
 	o, err := s.graph.Original(ctx, s.mailbox, id)
 	var list []graph.Attachment
 	if err == nil && attachments {
 		list, err = s.graph.Attachments(ctx, s.mailbox, id)
 	}
+	var text *graph.ItemBody
+	if err == nil && body {
+		var b graph.ItemBody
+		switch b, err = s.graph.MessageBody(ctx, s.mailbox, id); {
+		case err == nil:
+			text = &b
+		case errors.Is(err, graph.ErrTooLarge):
+			err = nil
+		}
+	}
 	switch {
 	case errors.Is(err, graph.ErrGone):
-		return o, nil, ErrOriginalGone
+		return o, nil, nil, ErrOriginalGone
 	case err != nil:
 		s.logger.Warn().Str("event", "send_original_unread").Str("error", reader.FailureClass(err)).Msg("the message to answer was not read from Graph")
-		return o, nil, apperrors.ErrServiceUnavailable.WithRetryAfter(5)
+		return o, nil, nil, apperrors.ErrServiceUnavailable.WithRetryAfter(5)
 	}
-	return o, list, nil
+	return o, list, text, nil
 }
 
 // Mailbox is the mailbox the service sends from (info@).
@@ -238,6 +252,11 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 				return s.fail(ctx, rec, draftID, err)
 			}
 		}
+		// Only the sender's attachments go: one Graph put on the draft
+		// that is still there is never sent.
+		if err := s.onlyOwn(gctx, draftID, len(p.Files)+len(r.Carried)); err != nil {
+			return s.fail(ctx, rec, draftID, err)
+		}
 	}
 
 	// The address may have been released while the draft was written:
@@ -313,31 +332,37 @@ func (s *Service) watchMailbox(u Usage) {
 // reply to all or forward; whatever Graph put on it taken off (a forward's
 // attachments, a reply's inline images: only the sender's go, a forward's
 // added again after the checks); then set to p: the recipients, the
-// subject, the text with the original quoted below it (r.Quote), the
-// importance, the send UUID. It answers the draft's id also when a later
-// step failed, so the draft is deleted.
+// subject, the text with the original quoted below it as SkyMail writes it
+// (r.Quote; Exchange's quote in the draft is never used), the importance,
+// the send UUID. It answers the draft's id also when a later step failed,
+// so the draft is deleted. A draft whose id Graph's answer did not give
+// is left in Drafts: logged and counted, nothing sent.
 func (s *Service) respond(ctx context.Context, rec Send, from graph.Recipient, p Prepared, r Response) (string, error) {
-	draft, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
+	draftID, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
+	if errors.Is(err, graph.ErrDraftUnread) {
+		s.logger.Warn().Str("event", "send_draft_orphaned").Str("send_id", rec.ID.String()).Msg("Graph made the draft but its id was not read; it is left in Drafts")
+		s.metrics.draftLeft()
+	}
 	if err != nil {
 		return "", err
 	}
-	s.recordDraft(ctx, rec, draft.ID)
-	put, err := s.graph.Attachments(ctx, s.mailbox, draft.ID)
+	s.recordDraft(ctx, rec, draftID)
+	put, err := s.graph.Attachments(ctx, s.mailbox, draftID)
 	if err != nil {
-		return draft.ID, err
+		return draftID, err
 	}
 	for _, a := range put {
-		if err := s.graph.DeleteAttachment(ctx, s.mailbox, draft.ID, a.ID); err != nil {
-			return draft.ID, err
+		if err := s.graph.DeleteAttachment(ctx, s.mailbox, draftID, a.ID); err != nil {
+			return draftID, err
 		}
 	}
 	body := p.Body
 	if r.Quote {
-		body = Quoted(p.Body, draft.Body)
+		body = Quoted(p.Body, r.quoted)
 	} else if !strings.EqualFold(body.ContentType, ContentHTML) {
 		body = graph.ItemBody{ContentType: ContentHTML, Content: plainHTML(body.Content)}
 	}
-	return draft.ID, s.graph.UpdateDraft(ctx, s.mailbox, draft.ID, graph.DraftChange{
+	return draftID, s.graph.UpdateDraft(ctx, s.mailbox, draftID, graph.DraftChange{
 		ToRecipients:  p.To,
 		CcRecipients:  p.Cc,
 		BccRecipients: p.Bcc,
@@ -348,6 +373,21 @@ func (s *Service) respond(ctx context.Context, rec Send, from graph.Recipient, p
 			{ID: graph.SendIDProperty, Value: rec.ID.String()},
 		},
 	})
+}
+
+// onlyOwn reads the draft's attachments again just before it is sent: more
+// than want (the sender's and a forward's carried ones) is
+// errExtraAttachment.
+func (s *Service) onlyOwn(ctx context.Context, draftID string, want int) error {
+	list, err := s.graph.Attachments(ctx, s.mailbox, draftID)
+	if err != nil {
+		return err
+	}
+	if len(list) > want {
+		s.logger.Warn().Str("event", "send_extra_attachment").Int("attachments", len(list)).Int("expected", want).Msg("the draft has an attachment SkyMail did not put on it; it is not sent")
+		return errExtraAttachment
+	}
+	return nil
 }
 
 // recordDraft records where the send's draft is, as soon as it is there.
@@ -421,7 +461,7 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 		result, event = "send_as_denied", "send_as_denied"
 	case errors.Is(cause, errAddressGone):
 		class, result, event = errAddressGone.Error(), "address_not_active", "send_address_not_active"
-	case errors.Is(cause, errCarriedBlocked), errors.Is(cause, errCarriedTooLarge):
+	case errors.Is(cause, errCarriedBlocked), errors.Is(cause, errCarriedTooLarge), errors.Is(cause, errExtraAttachment):
 		class = cause.Error()
 	}
 	s.logger.Warn().Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
@@ -429,6 +469,7 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 	if draftID != "" {
 		if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteMessage(ctx, s.mailbox, draftID) }); err != nil {
 			s.logger.Warn().Str("event", "send_draft_left").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the failed send's draft was not deleted")
+			s.metrics.draftLeft()
 		}
 	}
 	if err := s.finish(ctx, &rec, StateFailed, class, passing(cause)); err != nil {
@@ -449,7 +490,8 @@ func passing(err error) bool {
 		return refused.Status == 429 || refused.Status == 408 || refused.Status >= 500
 	}
 	if errors.Is(err, errAddressGone) || errors.Is(err, graph.ErrTooLarge) || errors.Is(err, graph.ErrForeignUpload) ||
-		errors.Is(err, errCarriedBlocked) || errors.Is(err, errCarriedTooLarge) || errors.Is(err, graph.ErrNotAResponse) {
+		errors.Is(err, errCarriedBlocked) || errors.Is(err, errCarriedTooLarge) || errors.Is(err, graph.ErrNotAResponse) ||
+		errors.Is(err, errExtraAttachment) || errors.Is(err, graph.ErrTooManyPages) {
 		return false
 	}
 	switch class := reader.FailureClass(err); {

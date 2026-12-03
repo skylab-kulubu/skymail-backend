@@ -244,12 +244,13 @@ const (
 // ErrNotAResponse is a way to answer that is not Reply, ReplyAll or Forward.
 var ErrNotAResponse = errors.New("graph: not a way to answer a message")
 
-// originalSelect is what a reply or a forward is made from.
-const originalSelect = "subject,from,replyTo,toRecipients,ccRecipients"
+// originalSelect is what a reply or a forward is made from (the quote's
+// header lines included; never bccRecipients).
+const originalSelect = "subject,from,replyTo,toRecipients,ccRecipients,sentDateTime"
 
 // Original is what a reply or a forward of the message id is made from:
-// its subject, From, Reply-To and recipients. ErrGone when it is no longer
-// in the mailbox.
+// its subject, From, Reply-To, To, Cc and when it was sent. ErrGone when it
+// is no longer in the mailbox.
 func (c *Client) Original(ctx context.Context, mailbox, id string) (Message, error) {
 	raw, err := c.get(ctx, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"?$select="+originalSelect, maxMeta, "")
 	if err != nil {
@@ -262,30 +263,88 @@ func (c *Client) Original(ctx context.Context, mailbox, id string) (Message, err
 	return m, nil
 }
 
+// ErrDraftUnread is a reply's or a forward's draft Graph made but whose id
+// was not read from its answer: the draft is in Drafts, and nobody knows
+// which it is.
+var ErrDraftUnread = errors.New("graph: the new draft's id was not read")
+
 // CreateResponse writes a draft answering the message id (Reply, ReplyAll
 // or Forward) from from, written out (D2: without it the draft goes out as
-// the mailbox), and answers the draft: its id and its body, the original
-// quoted as Exchange quotes it. Exchange writes In-Reply-To and References;
-// a forward carries the original's attachments, a reply its inline ones.
-func (c *Client) CreateResponse(ctx context.Context, mailbox, id, kind string, from Recipient) (Message, error) {
+// the mailbox), and answers the draft's id. Exchange writes In-Reply-To and
+// References; a forward carries the original's attachments, a reply its
+// inline ones. Graph answers with the whole draft (the original quoted in
+// it); only its id is read, as it comes, the rest never held: an answer
+// that breaks off before the id is ErrDraftUnread (the draft may be there).
+func (c *Client) CreateResponse(ctx context.Context, mailbox, id, kind string, from Recipient) (string, error) {
 	switch kind {
 	case Reply, ReplyAll, Forward:
 	default:
-		return Message{}, ErrNotAResponse
+		return "", ErrNotAResponse
 	}
 	payload, err := json.Marshal(map[string]any{"message": map[string]any{"from": from}})
 	if err != nil {
-		return Message{}, err
+		return "", err
 	}
-	raw, err := c.do(ctx, http.MethodPost, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"/"+kind, payload, MaxBody, "", retryThrottled)
-	if err != nil {
-		return Message{}, err
+	link := c.user(mailbox) + "/messages/" + url.PathEscape(id) + "/" + kind
+	var draftID string
+	err = c.retrying(ctx, retryThrottled, func() (string, error) {
+		resp, cancel, token, err := c.send(ctx, http.MethodPost, link, payload, "", "application/json", requestTimeout)
+		if err != nil {
+			return token, err
+		}
+		defer cancel()
+		defer resp.Body.Close()
+		draftID, err = firstID(io.LimitReader(resp.Body, MaxBody))
+		return token, err
+	})
+	return draftID, err
+}
+
+// firstID reads a JSON object as it comes up to its "id" (a string), the
+// values before it skipped, never held whole. Anything else (no id, not
+// JSON, a read that breaks off) is ErrDraftUnread.
+func firstID(r io.Reader) (string, error) {
+	dec := json.NewDecoder(r)
+	if t, err := dec.Token(); err != nil || t != json.Delim('{') {
+		return "", ErrDraftUnread
 	}
-	var draft Message
-	if err := json.Unmarshal(raw, &draft); err != nil || draft.ID == "" {
-		return Message{}, errors.New("graph: a draft without an id")
+	for dec.More() {
+		t, err := dec.Token()
+		if err != nil {
+			return "", ErrDraftUnread
+		}
+		if key, _ := t.(string); key == "id" {
+			var id string
+			if err := dec.Decode(&id); err != nil || id == "" {
+				return "", ErrDraftUnread
+			}
+			return id, nil
+		}
+		if err := skipValue(dec); err != nil {
+			return "", ErrDraftUnread
+		}
 	}
-	return draft, nil
+	return "", ErrDraftUnread
+}
+
+// skipValue reads one JSON value token by token.
+func skipValue(dec *json.Decoder) error {
+	depth := 0
+	for {
+		t, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		switch t {
+		case json.Delim('{'), json.Delim('['):
+			depth++
+		case json.Delim('}'), json.Delim(']'):
+			depth--
+		}
+		if depth == 0 {
+			return nil
+		}
+	}
 }
 
 // DraftChange is what a reply's or a forward's draft is set to. Every

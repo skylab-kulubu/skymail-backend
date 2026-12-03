@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 )
@@ -56,6 +57,23 @@ func TestDefaults(t *testing.T) {
 	o.ReplyTo = rcpt("yanit@example.com")
 	if to, _, _ := Defaults(graph.Reply, o, own, mailbox); addressesOf(to) != "yanit@example.com" {
 		t.Errorf("Reply-To: %s", addressesOf(to))
+	}
+	// A Reply-To of one's own or of info@: to who wrote it, never to the
+	// others the message went to.
+	for _, replyTo := range []string{own, "Kagan.Kivanc+x@yildizskylab.com", mailbox} {
+		o.ReplyTo = rcpt(replyTo)
+		if to, _, _ := Defaults(graph.Reply, o, own, mailbox); addressesOf(to) != "sponsor@example.com" {
+			t.Errorf("Reply-To %s: %s", replyTo, addressesOf(to))
+		}
+		if to, cc, _ := Defaults(graph.ReplyAll, o, own, mailbox); addressesOf(to) != "sponsor@example.com,ayse.yilmaz@yildizskylab.com,x@example.com" ||
+			addressesOf(cc) != "y@example.com" {
+			t.Errorf("Reply-To %s, to all: %s; %s", replyTo, addressesOf(to), addressesOf(cc))
+		}
+	}
+	// From info@ itself, its Reply-To one's own: nobody (the person says).
+	o.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Address: mailbox}}
+	if to, _, _ := Defaults(graph.Reply, o, own, mailbox); len(to) != 0 {
+		t.Errorf("from info@: %s", addressesOf(to))
 	}
 	// One's own message: to whom it went.
 	o.ReplyTo, o.From = nil, &graph.Recipient{EmailAddress: graph.EmailAddress{Address: own}}
@@ -169,22 +187,58 @@ func TestAResponsesHashSaysWhatItAnswers(t *testing.T) {
 }
 
 func TestQuoted(t *testing.T) {
-	draft := &graph.ItemBody{ContentType: "html", Content: `<div></div><hr><p onclick="x()">Asıl <b>metin</b><script>alert(1)</script><img src="cid:logo"><img src="https://example.com/a.png"></p>`}
-	b := Quoted(graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p>"}, draft)
-	if b.ContentType != "html" || !strings.HasPrefix(b.Content, "<p>Teşekkürler</p>") || !strings.Contains(b.Content, "<b>metin</b>") ||
-		strings.Contains(b.Content, "script") || strings.Contains(b.Content, "onclick") || strings.Contains(b.Content, "cid:") ||
-		!strings.Contains(b.Content, "https://example.com/a.png") {
+	subject := "Teklif <1>"
+	sent := time.Date(2026, 12, 3, 11, 5, 0, 0, time.UTC)
+	o := graph.Message{
+		Subject:       &subject,
+		SentDateTime:  &sent,
+		From:          &graph.Recipient{EmailAddress: graph.EmailAddress{Name: "Kağan <K>", Address: own}},
+		ToRecipients:  rcpt("a@example.com", "b@example.com"),
+		CcRecipients:  rcpt("c@example.com"),
+		BccRecipients: rcpt("gizli@example.com"),
+	}
+	body := &graph.ItemBody{ContentType: "html", Content: `<p onclick="x()">Asıl <b>metin</b><script>alert(1)</script><img src="cid:logo"><img src="https://example.com/a.png"></p>`}
+	q := QuoteOf(o, body)
+	b := Quoted(graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p>"}, q)
+	for _, want := range []string{"<b>Kimden:</b> Kağan &lt;K&gt; &lt;" + own + "&gt;", "<b>Gönderildi:</b> 3 Aralık 2026 Perşembe 14:05",
+		"<b>Kime:</b> a@example.com; b@example.com", "<b>Bilgi:</b> c@example.com", "<b>Konu:</b> Teklif &lt;1&gt;", "<b>metin</b>", "https://example.com/a.png"} {
+		if !strings.Contains(b.Content, want) {
+			t.Errorf("no %q in %s", want, b.Content)
+		}
+	}
+	// The original's Bcc is never quoted, nor anything unsafe of its body.
+	if b.ContentType != "html" || !strings.HasPrefix(b.Content, "<p>Teşekkürler</p>") || strings.Contains(b.Content, "gizli") ||
+		strings.Contains(b.Content, "Bcc") || strings.Contains(b.Content, "Gizli") ||
+		strings.Contains(b.Content, "script") || strings.Contains(b.Content, "onclick") || strings.Contains(b.Content, "cid:") {
 		t.Fatalf("%s", b.Content)
 	}
-	b = Quoted(graph.ItemBody{ContentType: "text", Content: "Satır 1\n<b>değil</b>"}, &graph.ItemBody{ContentType: "text", Content: "> eski <x>"})
-	if !strings.Contains(b.Content, "Satır 1\n&lt;b&gt;değil&lt;/b&gt;") || !strings.Contains(b.Content, "&gt; eski &lt;x&gt;") || strings.Contains(b.Content, "<b>") {
+	b = Quoted(graph.ItemBody{ContentType: "text", Content: "Satır 1\n<b>değil</b>"}, QuoteOf(graph.Message{}, &graph.ItemBody{ContentType: "text", Content: "> eski <x>"}))
+	if !strings.Contains(b.Content, "Satır 1\n&lt;b&gt;değil&lt;/b&gt;") || !strings.Contains(b.Content, "&gt; eski &lt;x&gt;") || strings.Contains(b.Content, "<b>değil") {
 		t.Fatalf("text: %s", b.Content)
 	}
 	huge := &graph.ItemBody{ContentType: "html", Content: "<p>" + strings.Repeat("a", maxQuote+1) + "</p>"}
-	if b := Quoted(graph.ItemBody{ContentType: "html", Content: "<p>x</p>"}, huge); len(b.Content) > 1000 || !strings.Contains(b.Content, "alıntılanmadı") {
-		t.Fatalf("a quote too long: %d", len(b.Content))
+	for name, body := range map[string]*graph.ItemBody{"too long to quote": huge, "too long to read": nil} {
+		if q := QuoteOf(o, body); len(q) > 1000 || !strings.Contains(q, "alıntılanmadı") || !strings.Contains(q, "Kimden") {
+			t.Errorf("%s: %d", name, len(q))
+		}
 	}
-	if b := Quoted(graph.ItemBody{ContentType: "html", Content: "<p>x</p>"}, nil); b.Content != "<p>x</p>" {
-		t.Fatalf("no draft body: %s", b.Content)
+}
+
+func TestAQuoteCountsInTheMessagesSize(t *testing.T) {
+	p, err := Prepare(message(), nil, own, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := &graph.ItemBody{ContentType: "html", Content: "<p>" + strings.Repeat("a", 1000) + "</p>"}
+	got, r, err := WithQuote(p, Response{Kind: graph.Reply, Original: "m1", Quote: true}, graph.Message{}, body)
+	if err != nil || got.Size <= p.Size+1000 || got.Size != p.Size+int64(len(r.quoted)) || !bytes.Equal(got.Hash, p.Hash) {
+		t.Fatalf("%d after %d: %v", got.Size, p.Size, err)
+	}
+	if got, _, err := WithQuote(p, Response{Kind: graph.Reply, Original: "m1"}, graph.Message{}, body); err != nil || got.Size != p.Size {
+		t.Fatalf("without the quote: %d %v", got.Size, err)
+	}
+	p.Size = MaxMessageSize - 10
+	if _, _, err := WithQuote(p, Response{Kind: graph.Reply, Original: "m1", Quote: true}, graph.Message{}, body); code(err) != "mail.too_large" {
+		t.Fatalf("past 25 MB: %v", err)
 	}
 }
