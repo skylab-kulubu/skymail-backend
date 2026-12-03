@@ -179,7 +179,7 @@ func newMailFixture(t *testing.T) *mailFixture {
 			{Name: "logo.png", ContentType: "image/png", IsInline: true, ContentID: "<logo@x>", ContentBytes: pngBytes},
 			{Name: "rapor.pdf", ContentType: "application/pdf", ContentBytes: []byte("%PDF-1.7 rapor")},
 			{Name: "resim.svg", ContentType: "image/svg+xml", ContentBytes: []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`)},
-			{Name: "fatura‮fdp.exe", ContentType: "application/x-msdownload", ContentBytes: []byte("MZ")},
+			{Name: "fatura\u202efdp.exe", ContentType: "application/x-msdownload", ContentBytes: []byte("MZ")},
 		},
 	}
 	f.fake.Deliver(m1)
@@ -471,7 +471,7 @@ func TestMailRoutes(t *testing.T) {
 		check(svg.URL+"?inline=1", "application/octet-stream", "attachment", true, []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`))
 		check(exe.URL, "application/octet-stream", "attachment", true, []byte("MZ"))
 		resp, _ := f.fetch("GET", exe.URL, subUse, "")
-		if d := resp.Header.Get("Content-Disposition"); !strings.Contains(d, "faturafdp.exe") || strings.ContainsRune(d, '‮') {
+		if d := resp.Header.Get("Content-Disposition"); !strings.Contains(d, "faturafdp.exe") || strings.ContainsRune(d, '\u202e') {
 			t.Errorf("bidi name: %q", d)
 		}
 		f.status("GET", base+"/attachments/fake-attachment-999999", subUse, "", 404, "mail.attachment_not_found")
