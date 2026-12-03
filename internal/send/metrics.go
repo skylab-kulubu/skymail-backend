@@ -29,11 +29,12 @@ type Metrics struct {
 const (
 	LimitMessagesPerMinute        = "messages_per_minute"
 	LimitBytesPerFiveMinutes      = "bytes_per_5_minutes"
+	LimitRecipientsPerDay         = "recipients_per_day"
 	LimitExternalRecipientsPerDay = "external_recipients_per_day"
 )
 
 // limitNames are the mailbox's limits, in the metrics' order.
-var limitNames = []string{LimitMessagesPerMinute, LimitBytesPerFiveMinutes, LimitExternalRecipientsPerDay}
+var limitNames = []string{LimitMessagesPerMinute, LimitBytesPerFiveMinutes, LimitRecipientsPerDay, LimitExternalRecipientsPerDay}
 
 // NewMetrics counts from zero.
 func NewMetrics() *Metrics {
@@ -138,7 +139,7 @@ func (m *Metrics) WriteMailbox(ctx context.Context, w io.Writer) {
 		return
 	}
 	all := u.of(limits)
-	fmt.Fprintf(w, "# HELP skymail_send_mailbox_used The use of a mailbox's limit in its window (messages a minute, bytes in 5 minutes, external recipients in 24 hours).\n# TYPE skymail_send_mailbox_used gauge\n")
+	fmt.Fprintf(w, "# HELP skymail_send_mailbox_used The use of a mailbox's limit in its window (messages a minute, bytes in 5 minutes as they go to Graph, recipients and external recipients in 24 hours).\n# TYPE skymail_send_mailbox_used gauge\n")
 	for _, l := range all {
 		fmt.Fprintf(w, "skymail_send_mailbox_used{limit=%q} %d\n", l.name, l.used)
 	}
@@ -167,6 +168,7 @@ func (u Usage) of(l MailboxLimits) []limitUse {
 	return []limitUse{
 		{LimitMessagesPerMinute, int64(u.MessagesPerMinute), int64(l.MessagesPerMinute)},
 		{LimitBytesPerFiveMinutes, u.BytesPerFiveMinutes, l.BytesPerFiveMinutes},
+		{LimitRecipientsPerDay, int64(u.RecipientsPerDay), int64(l.RecipientsPerDay)},
 		{LimitExternalRecipientsPerDay, int64(u.ExternalRecipientsPerDay), int64(l.ExternalRecipientsPerDay)},
 	}
 }

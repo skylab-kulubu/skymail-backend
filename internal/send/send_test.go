@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 )
 
 const own = "kagan.kivanc@yildizskylab.com"
@@ -255,6 +256,33 @@ func TestAttachments(t *testing.T) {
 		t.Fatalf("sum %d", p.AttachmentSum)
 	}
 
+	// What goes to Graph: the body and subject as they are, an attachment
+	// under 3 MB in base64 (4 bytes for every 3, padded), one of 3 MB and
+	// more as it is (an upload session).
+	m := message()
+	under, at := make([]byte, graph.DirectAttachmentLimit-1), make([]byte, graph.DirectAttachmentLimit)
+	p, err = Prepare(m, []File{{Name: "a.txt", Data: []byte("a")}, {Name: "b.txt", Data: []byte("abcd")}, {Name: "c.txt", Data: under}, {Name: "d.txt", Data: at}}, own, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := int64(len(p.Body.Content) + len(p.Subject))
+	if want := text + 4 + 8 + 4*int64((len(under)+2)/3) + int64(len(at)); p.Outgoing != want || p.Size != text+5+int64(len(under)+len(at)) {
+		t.Fatalf("outgoing %d, want %d; size %d", p.Outgoing, want, p.Size)
+	}
+	// The most one message sends: 25 MB in attachments under 3 MB.
+	most := make([]File, 0, MaxAttachments)
+	for left := MaxMessageSize - len(m.Body.Content) - len(m.Subject); left > 0; {
+		n := min(left, graph.DirectAttachmentLimit-1)
+		most = append(most, File{Name: "a.txt", Data: make([]byte, n)})
+		left -= n
+	}
+	if p, err = Prepare(m, most, own, DefaultLimits()); err != nil || p.Outgoing > MaxOutgoingSize || p.Outgoing <= MaxMessageSize {
+		t.Fatalf("outgoing %d of at most %d: %v", p.Outgoing, MaxOutgoingSize, err)
+	}
+	if MinMB != 34 || MinMB<<20 < MaxOutgoingSize || MaxMailboxMB >= 150 {
+		t.Fatalf("MB settings from %d to %d", MinMB, MaxMailboxMB)
+	}
+
 	// 25 MB in all, body included.
 	big := bytes.Repeat([]byte{'a'}, MaxMessageSize-100)
 	if _, err := Prepare(message(), []File{{Name: "a.txt", Data: big}}, own, DefaultLimits()); err != nil {
@@ -311,25 +339,29 @@ func TestKeysAndLimits(t *testing.T) {
 	}
 	l, err := LimitsFromEnv(func(string) string { return "" })
 	if err != nil || l != (Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100, BytesPerFiveMinutes: 50 << 20,
-		Mailbox: MailboxLimits{MessagesPerMinute: 25, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}) {
+		Mailbox: MailboxLimits{MessagesPerMinute: 25, RecipientsPerDay: 8000, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}) {
 		t.Fatalf("defaults: %+v %v", l, err)
 	}
-	env := map[string]string{EnvMessagesPerMinute: "5", EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "20", EnvMBPerFiveMinutes: "30",
-		EnvMailboxMessagesPerMinute: "30", EnvMailboxExternalRecipientsPerDay: "1000", EnvMailboxMBPerFiveMinutes: "149"}
+	env := map[string]string{EnvMessagesPerMinute: "5", EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "20", EnvMBPerFiveMinutes: "34",
+		EnvMailboxMessagesPerMinute: "30", EnvMailboxRecipientsPerDay: "10000", EnvMailboxExternalRecipientsPerDay: "1000", EnvMailboxMBPerFiveMinutes: "140"}
 	l, err = LimitsFromEnv(func(k string) string { return env[k] })
-	if err != nil || l != (Limits{5, 50, 20, 30 << 20, MailboxLimits{30, 1000, 149 << 20}}) {
+	if err != nil || l != (Limits{5, 50, 20, 34 << 20, MailboxLimits{30, 10000, 1000, 140 << 20}}) {
 		t.Fatalf("set: %+v %v", l, err)
 	}
 	for _, bad := range []map[string]string{
 		{EnvMessagesPerMinute: "0"}, {EnvMessagesPerMinute: "31"}, {EnvRecipientsPerDay: "x"},
 		{EnvRecipientsPerMessage: "501"}, {EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "60"},
-		// A message of 25 MB must fit a person's 5 minutes, and Graph takes
-		// 150 MB a mailbox.
-		{EnvMBPerFiveMinutes: "24"}, {EnvMBPerFiveMinutes: "150"}, {EnvMailboxMBPerFiveMinutes: "150"},
+		// A message of 25 MB as it goes (33.3 MB) must fit a person's 5
+		// minutes, and Graph takes 150 MB a mailbox, the JSON around too.
+		{EnvMBPerFiveMinutes: "33"}, {EnvMBPerFiveMinutes: "141"}, {EnvMailboxMBPerFiveMinutes: "33"}, {EnvMailboxMBPerFiveMinutes: "141"},
 		{EnvMailboxMessagesPerMinute: "0"}, {EnvMailboxMessagesPerMinute: "31"},
+		{EnvMailboxRecipientsPerDay: "10001"}, {EnvMailboxRecipientsPerDay: "0"},
 		{EnvMailboxExternalRecipientsPerDay: "10001"}, {EnvMailboxExternalRecipientsPerDay: "0"},
 		// A person's share is never more than the mailbox's.
 		{EnvMBPerFiveMinutes: "100", EnvMailboxMBPerFiveMinutes: "90"},
+		{EnvRecipientsPerDay: "9000"},
+		// External recipients are some of the recipients.
+		{EnvMailboxExternalRecipientsPerDay: "9000"},
 		// A message to its most recipients must fit the mailbox's day.
 		{EnvMailboxExternalRecipientsPerDay: "99"},
 	} {

@@ -45,7 +45,7 @@ const (
 // The limits these tests keep: a person's small, so they are reached; the
 // mailbox's large (their own test sets them small).
 var testLimits = send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 100 << 20,
-	Mailbox: send.MailboxLimits{MessagesPerMinute: 30, ExternalRecipientsPerDay: 1000, BytesPerFiveMinutes: 149 << 20}}
+	Mailbox: send.MailboxLimits{MessagesPerMinute: 30, RecipientsPerDay: 10000, ExternalRecipientsPerDay: 1000, BytesPerFiveMinutes: 140 << 20}}
 
 type sendFixture struct {
 	t        *testing.T
@@ -966,12 +966,22 @@ func TestSending(t *testing.T) {
 			}
 		}
 		// One at a time, whichever task sends it (the record says so):
-		// another message waits (it counts against the minute).
+		// another message waits (nothing of it is counted: its transaction
+		// is rolled back) until the record would be cut off, 11 minutes
+		// after its last attempt.
 		key := f.key()
 		a := f.post(subYK, key, msg(kagan, "Yine de", sponsor))
 		f.want(a, 429, "mail.rate_limited")
-		if a.header.Get("Retry-After") != "5" || !strings.Contains(a.body, `"limit":"concurrent_sends"`) || !strings.Contains(a.body, "Önceki iletin hâlâ gönderiliyor") {
+		if a.header.Get("Retry-After") != "660" || !strings.Contains(a.body, `"limit":"concurrent_sends"`) || !strings.Contains(a.body, "Önceki iletin hâlâ gönderiliyor") {
 			t.Fatalf("%v %s", a.header, a.body)
+		}
+		if _, err := f.db.Pool.Exec(ctx, `UPDATE sends SET created_at = created_at - interval '10 minutes 30.5 seconds' WHERE idempotency_key = 'suruyor'`); err != nil {
+			t.Fatal(err)
+		}
+		a = f.post(subYK, key, msg(kagan, "Yine de", sponsor))
+		f.want(a, 429, "mail.rate_limited")
+		if a.header.Get("Retry-After") != "30" || !strings.Contains(a.body, `"retry_after":30`) {
+			t.Fatalf("a record 10.5 minutes old: %v %s", a.header, a.body)
 		}
 		if _, err := f.db.Pool.Exec(ctx, `UPDATE sends SET state = 'sent' WHERE idempotency_key = 'suruyor'`); err != nil {
 			t.Fatal(err)
@@ -1056,7 +1066,7 @@ func TestSending(t *testing.T) {
 
 	run("the mailbox's limits: everyone's sends together, 429 in Turkish with Retry-After, never over at once", func(t *testing.T) {
 		box := send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 6 << 20,
-			Mailbox: send.MailboxLimits{MessagesPerMinute: 4, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}}
+			Mailbox: send.MailboxLimits{MessagesPerMinute: 4, RecipientsPerDay: 12, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}}
 		restore := f.limited(box)
 		defer restore()
 		mailboxLimited := func(a answer, limit string, max int, retryAfter int, text string) {
@@ -1101,6 +1111,8 @@ func TestSending(t *testing.T) {
 			`skymail_send_mailbox_limit{limit="messages_per_minute"} 4`,
 			`skymail_send_mailbox_usage_ratio{limit="messages_per_minute"} 1`,
 			`skymail_send_mailbox_limit{limit="bytes_per_5_minutes"} 8388608`,
+			`skymail_send_mailbox_limit{limit="recipients_per_day"} 12`,
+			`skymail_send_mailbox_used{limit="recipients_per_day"} 5`,
 			`skymail_send_mailbox_limit{limit="external_recipients_per_day"} 6`,
 			`skymail_send_mailbox_used{limit="external_recipients_per_day"} 5`,
 			`skymail_send_total{result="mailbox_rate_limited"} 2`,
@@ -1132,6 +1144,28 @@ func TestSending(t *testing.T) {
 			t.Fatalf("%d external recipients", n)
 		}
 
+		// Recipients of 24 hours, the club's own addresses too (Exchange's
+		// recipient rate limit of a mailbox): nobody outside here.
+		f.later()
+		t0 = f.clock
+		club := func(n int) []string {
+			out := []string{}
+			for i := range n {
+				out = append(out, fmt.Sprintf("uye%d@yildizskylab.com", i))
+			}
+			return out
+		}
+		f.want(f.post(subYK, f.key(), msg(kagan, "Gün 1", club(5)...)), 202, "")
+		at(time.Minute)
+		f.want(f.post(subUse, f.key(), msg(ayse, "Gün 2", club(5)...)), 202, "")
+		at(2 * time.Minute)
+		mailboxLimited(f.post(subDK, f.key(), msg(dkUye, "Gün 3", club(3)...)),
+			"recipients_per_day", 12, int((24*time.Hour - 2*time.Minute).Seconds()), "kutudan 24 saatte en çok 12 alıcıya gönderilebilir.")
+		f.want(f.post(subDK, f.key(), msg(dkUye, "Gün 4", club(2)...)), 202, "")
+		if len(f.sentCopies("Gün 3")) != 0 || f.count(`SELECT coalesce(sum(recipients), 0) FROM sends WHERE created_at >= $1`, t0) != 12 {
+			t.Fatal("over the mailbox's day")
+		}
+
 		// Bytes of 5 minutes: a person's share first, then the mailbox's.
 		f.later()
 		t0 = f.clock
@@ -1147,20 +1181,33 @@ func TestSending(t *testing.T) {
 		at(62 * time.Second)
 		f.want(f.postForm(subUse, f.key(), msg(ayse, "Bayt 3", sponsor), file(big)), 202, "")
 		at(63 * time.Second)
-		mailboxLimited(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(1536<<10)),
+		// 0.75 MB under 3 MB goes in base64: 1 MB, over the mailbox's 8 MB
+		// with the 7 MB of the two before (as it came, 7.75 MB, it would
+		// fit). Graph counts what it is sent.
+		mailboxLimited(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(768<<10)),
 			"bytes_per_5_minutes", 8, 237, "kutuya 5 dakikada en çok 8 MB yüklenebilir.")
 		at(5*time.Minute + time.Second)
-		// 1.5 MB in one request (Graph answers it with its content).
-		f.want(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(1536<<10)), 202, "")
+		// In one request (Graph answers it with its content).
+		f.want(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(768<<10)), 202, "")
 		if len(f.sentCopies("Bayt 2")) != 0 || len(f.sentCopies("Bayt 4")) != 1 {
 			t.Fatal("a held send went")
+		}
+		// The tries count what went to Graph, the record the size as it
+		// came: the 3.5 MB as they are (an upload session), the 0.75 MB as
+		// 1 MB of base64.
+		more := func(sub string, at time.Time) int {
+			return f.count(`SELECT a.bytes - s.size_bytes FROM send_attempts a
+				JOIN sends s ON s.sender_sub = a.sender_sub AND s.last_attempt_at = a.at WHERE a.sender_sub = $1 AND a.at = $2`, sub, at)
+		}
+		if ayses, dks := more(subUse, t0.Add(62*time.Second)), more(subDK, f.clock); ayses != 0 || dks != 1<<20-768<<10 {
+			t.Fatalf("over the size as it came: %d, %d bytes", ayses, dks)
 		}
 
 		// At once: never over the mailbox's minute (2 here).
 		f.later()
 		restore()
 		restore = f.limited(send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 6 << 20,
-			Mailbox: send.MailboxLimits{MessagesPerMinute: 2, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}})
+			Mailbox: send.MailboxLimits{MessagesPerMinute: 2, RecipientsPerDay: 12, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}})
 		sent, held := 0, 0
 		for _, a := range f.atOnce(
 			sendAs{subYK, f.key(), msg(kagan, "Aynı anda kutu", sponsor)},

@@ -12,8 +12,10 @@
 // Limits per person (SPEC §7.1, settings): messages a minute, recipients a
 // rolling 24 hours, recipients a message, bytes in 5 minutes, one send at a
 // time. The mailbox's own limits (ticket 40), everyone's sends together:
-// messages a minute, bytes in 5 minutes, recipients outside the club's
-// domain in 24 hours (the tenant's TERRL, shared with SkyNotify). A send is
+// messages a minute, bytes in 5 minutes, recipients in 24 hours (Exchange's
+// recipient rate limit of a mailbox), recipients outside the club's domain
+// in 24 hours (the tenant's TERRL, shared with SkyNotify). Bytes are what
+// goes to Graph (Outgoing: an attachment under 3 MB in base64). A send is
 // recorded (sends) before Graph is asked, under the mailbox's lock, with the
 // client's Idempotency-Key: the same request again answers the first send
 // and never sends a second time.
@@ -64,6 +66,10 @@ const (
 	MaxAttachments = 25
 	// MaxFileName bounds an attachment's name, in bytes.
 	MaxFileName = 255
+	// MaxOutgoingSize bounds what one message sends Graph (Outgoing): its
+	// MaxMessageSize in attachments under DirectAttachmentLimit, each
+	// base64 (4 bytes for every 3, a file's last group padded).
+	MaxOutgoingSize = 4 * ((MaxMessageSize + 2*MaxAttachments + 2) / 3)
 )
 
 // Body content types.
@@ -112,16 +118,24 @@ type File struct {
 
 // Prepared is a message checked and made ready for Graph.
 type Prepared struct {
-	From          string
-	To, Cc, Bcc   []graph.Recipient
-	Subject       string
-	Body          graph.ItemBody
-	Importance    string
-	Files         []File
-	Recipients    int
-	External      int // outside the club's domain (info@ and the club addresses are the mailbox's own)
+	From        string
+	To, Cc, Bcc []graph.Recipient
+	Subject     string
+	Body        graph.ItemBody
+	Importance  string
+	Files       []File
+	Recipients  int
+	External    int // outside the club's domain (info@ and the club addresses are the mailbox's own)
+	// Size is the message's: its body, subject and attachments as they
+	// came (MaxMessageSize; the record's size_bytes).
 	Size          int64
 	AttachmentSum int64
+	// Outgoing is what the send uploads to Graph, as Graph counts it (its
+	// 150 MB of 5 minutes is the requests' bodies): the body and subject,
+	// an attachment under DirectAttachmentLimit in base64 (in the JSON of
+	// one request), a larger one as it is (an upload session's bytes).
+	// The bytes of 5 minutes count this.
+	Outgoing int64
 	// Hash is what the request asked for: a key used again for another
 	// message is refused by it.
 	Hash []byte
@@ -234,6 +248,7 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 		return p, ErrTooManyAttachments.WithParams(map[string]any{"limit": MaxAttachments})
 	}
 	p.Size = int64(len(p.Body.Content) + len(p.Subject))
+	p.Outgoing = p.Size
 	for i, f := range files {
 		name, ok := FileName(f.Name)
 		if !ok {
@@ -244,6 +259,7 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 		}
 		p.AttachmentSum += int64(len(f.Data))
 		p.Size += int64(len(f.Data))
+		p.Outgoing += outgoing(len(f.Data))
 		if p.Size > MaxMessageSize {
 			return p, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 		}
@@ -251,6 +267,16 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 	}
 	p.Hash = p.hash()
 	return p, nil
+}
+
+// outgoing is what an attachment of n bytes uploads to Graph: base64 (4
+// bytes for every 3, the last group padded) under DirectAttachmentLimit, in
+// the JSON of one request; as it is from there, through an upload session.
+func outgoing(n int) int64 {
+	if n < graph.DirectAttachmentLimit {
+		return 4 * int64((n+2)/3)
+	}
+	return int64(n)
 }
 
 // recipients checks list and adds each new address to seen: an address
@@ -403,8 +429,9 @@ type Limits struct {
 	// RecipientsPerMessage: To, Cc and Bcc of one message.
 	RecipientsPerMessage int
 	// BytesPerFiveMinutes: what a person's sends upload to the mailbox
-	// (bodies and attachments) in any 5 minutes, failed tries too (Graph
-	// counts the upload): a share of the mailbox's.
+	// (bodies and attachments as they go, Prepared.Outgoing) in any 5
+	// minutes, failed tries too (Graph counts the upload): a share of the
+	// mailbox's.
 	BytesPerFiveMinutes int64
 	// Mailbox are info@'s own, everyone's sends together.
 	Mailbox MailboxLimits
@@ -417,21 +444,37 @@ type MailboxLimits struct {
 	// MessagesPerMinute: sends Graph is asked to take in any 60 seconds
 	// (Exchange: 30 a mailbox; Outlook's sends from info@ count there too).
 	MessagesPerMinute int
+	// RecipientsPerDay: recipients in any 24 hours, the club's own
+	// addresses too (Exchange's recipient rate limit: 10 000 a mailbox,
+	// inside the tenant or out; Outlook's sends from info@ count there too).
+	// SkyNotify sends from mailboxes of its own: not a share of this.
+	RecipientsPerDay int
 	// ExternalRecipientsPerDay: recipients outside the club's domain in
 	// any 24 hours: SkyMail's share of the tenant's 10 000 (TERRL; over it
 	// no mailbox of the tenant sends out for a day), SkyNotify's 9 000 and
 	// Outlook's sends from info@ left to them.
 	ExternalRecipientsPerDay int
 	// BytesPerFiveMinutes: bodies and attachments uploaded to the mailbox
-	// in any 5 minutes (Graph: 150 MB a mailbox).
+	// in any 5 minutes, as they go (Prepared.Outgoing; Graph: 150 MB a
+	// mailbox, which counts the requests' bodies whole, the JSON around
+	// them and Outlook's sends from info@ too: kept MaxMailboxMB or below).
 	BytesPerFiveMinutes int64
 }
 
 // DefaultLimits are SPEC §7.1's and ticket 40's.
 func DefaultLimits() Limits {
 	return Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100, BytesPerFiveMinutes: 50 << 20,
-		Mailbox: MailboxLimits{MessagesPerMinute: 25, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}
+		Mailbox: MailboxLimits{MessagesPerMinute: 25, RecipientsPerDay: 8000, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}
 }
+
+// The bounds of the MB settings: at least one message as it goes
+// (MaxOutgoingSize, 34 MB), at most MaxMailboxMB: 10 MB below Graph's 150
+// for what the bytes do not count (the JSON of the requests: recipients,
+// fields; Outlook's sends from info@).
+const (
+	MinMB        = (MaxOutgoingSize + 1<<20 - 1) >> 20
+	MaxMailboxMB = 140
+)
 
 // The variables the limits are read from.
 const (
@@ -440,6 +483,7 @@ const (
 	EnvRecipientsPerMessage            = "SKYMAIL_SEND_RECIPIENTS_PER_MESSAGE"
 	EnvMBPerFiveMinutes                = "SKYMAIL_SEND_MB_PER_5_MINUTES"
 	EnvMailboxMessagesPerMinute        = "SKYMAIL_SEND_MAILBOX_MESSAGES_PER_MINUTE"
+	EnvMailboxRecipientsPerDay         = "SKYMAIL_SEND_MAILBOX_RECIPIENTS_PER_DAY"
 	EnvMailboxExternalRecipientsPerDay = "SKYMAIL_SEND_MAILBOX_EXTERNAL_RECIPIENTS_PER_DAY"
 	EnvMailboxMBPerFiveMinutes         = "SKYMAIL_SEND_MAILBOX_MB_PER_5_MINUTES"
 )
@@ -447,9 +491,10 @@ const (
 // LimitsFromEnv reads the limits; an unset variable keeps its default, one
 // that is not a whole number in range stops startup. The upper bounds are
 // Exchange's and Graph's for a mailbox (30 messages a minute, 10 000
-// recipients a day, 500 a message, under 150 MB of uploads in 5 minutes):
-// a person's limit is a share of them. A person's bytes take at least one
-// message of 25 MB.
+// recipients a day, 500 a message, under 150 MB of uploads in 5 minutes:
+// MaxMailboxMB): a person's limit is a share of them, never more than the
+// mailbox's. The bytes take at least one message of 25 MB as it goes
+// (MinMB).
 func LimitsFromEnv(getenv func(string) string) (Limits, error) {
 	l := DefaultLimits()
 	personMB, mailboxMB := int(l.BytesPerFiveMinutes>>20), int(l.Mailbox.BytesPerFiveMinutes>>20)
@@ -461,10 +506,11 @@ func LimitsFromEnv(getenv func(string) string) (Limits, error) {
 		{EnvMessagesPerMinute, 1, 30, &l.MessagesPerMinute},
 		{EnvRecipientsPerDay, 1, 10000, &l.RecipientsPerDay},
 		{EnvRecipientsPerMessage, 1, 500, &l.RecipientsPerMessage},
-		{EnvMBPerFiveMinutes, MaxMessageSize >> 20, 149, &personMB},
+		{EnvMBPerFiveMinutes, MinMB, MaxMailboxMB, &personMB},
 		{EnvMailboxMessagesPerMinute, 1, 30, &l.Mailbox.MessagesPerMinute},
+		{EnvMailboxRecipientsPerDay, 1, 10000, &l.Mailbox.RecipientsPerDay},
 		{EnvMailboxExternalRecipientsPerDay, 1, 10000, &l.Mailbox.ExternalRecipientsPerDay},
-		{EnvMailboxMBPerFiveMinutes, MaxMessageSize >> 20, 149, &mailboxMB},
+		{EnvMailboxMBPerFiveMinutes, MinMB, MaxMailboxMB, &mailboxMB},
 	} {
 		raw := strings.TrimSpace(getenv(v.name))
 		if raw == "" {
@@ -482,6 +528,10 @@ func LimitsFromEnv(getenv func(string) string) (Limits, error) {
 		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvRecipientsPerMessage, l.RecipientsPerMessage, EnvRecipientsPerDay, l.RecipientsPerDay)
 	case l.RecipientsPerMessage > l.Mailbox.ExternalRecipientsPerDay:
 		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvRecipientsPerMessage, l.RecipientsPerMessage, EnvMailboxExternalRecipientsPerDay, l.Mailbox.ExternalRecipientsPerDay)
+	case l.RecipientsPerDay > l.Mailbox.RecipientsPerDay:
+		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvRecipientsPerDay, l.RecipientsPerDay, EnvMailboxRecipientsPerDay, l.Mailbox.RecipientsPerDay)
+	case l.Mailbox.ExternalRecipientsPerDay > l.Mailbox.RecipientsPerDay:
+		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvMailboxExternalRecipientsPerDay, l.Mailbox.ExternalRecipientsPerDay, EnvMailboxRecipientsPerDay, l.Mailbox.RecipientsPerDay)
 	case personMB > mailboxMB:
 		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvMBPerFiveMinutes, personMB, EnvMailboxMBPerFiveMinutes, mailboxMB)
 	}
