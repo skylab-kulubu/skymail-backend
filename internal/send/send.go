@@ -30,12 +30,14 @@ import (
 	"mime"
 	"net/mail"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailhtml"
@@ -157,6 +159,12 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 	from := strings.ToLower(strings.TrimSpace(m.From))
 	if from == "" {
 		return p, ErrBadMessage
+	}
+	// Never info@ or a function name from a person's send, whatever the
+	// address table says (info@ is the team's, ticket 18).
+	if local, domain, _ := strings.Cut(from, "@"); from == addresses.Mailbox ||
+		(domain == addresses.Domain && slices.Contains(addresses.Reserved, strings.SplitN(local, "+", 2)[0])) {
+		return p, ErrFromNotAllowed
 	}
 	// Written out, as it is: no plus tag, no other address, no display
 	// name in it.
@@ -298,9 +306,10 @@ func headerText(s string) bool {
 
 // FileName is an attachment's name as SkyMail sends it: its last path
 // part, without format characters (the bidirectional controls that make
-// "fatura‮fdp.exe" read as "fatura.pdf", zero-width ones) or control
+// "fatura\u202efdp.exe" read as "fatura.pdf", zero-width ones) or control
 // characters, without the dots and spaces Windows drops at its end; ok is
-// false when nothing is left or it is longer than MaxFileName bytes.
+// false when nothing is left, it is longer than MaxFileName bytes, or it
+// has a colon (an NTFS stream name: "rapor.pdf:x.exe").
 func FileName(raw string) (string, bool) {
 	if i := strings.LastIndexAny(raw, `/\`); i >= 0 {
 		raw = raw[i+1:]
@@ -312,17 +321,20 @@ func FileName(raw string) (string, bool) {
 		return r
 	}, raw)
 	clean = strings.TrimRight(strings.TrimSpace(clean), ". ")
-	if clean == "" || len(clean) > MaxFileName {
+	if clean == "" || len(clean) > MaxFileName || strings.ContainsRune(clean, ':') {
 		return "", false
 	}
 	return clean, true
 }
 
 // ContentType is the type an attachment is sent with: the one it came
-// with when it reads as a media type (its parameters dropped), else the
-// one its name's extension says, else application/octet-stream.
+// with when it reads as a media type (its parameters dropped) and is not
+// a container (multipart/*, message/*: a file sent as one would be read as
+// parts or a message of its own), else the one its name's extension says,
+// else application/octet-stream.
 func ContentType(declared, name string) string {
-	if t, _, err := mime.ParseMediaType(declared); err == nil && strings.Count(t, "/") == 1 {
+	if t, _, err := mime.ParseMediaType(declared); err == nil && strings.Count(t, "/") == 1 &&
+		!strings.HasPrefix(t, "multipart/") && !strings.HasPrefix(t, "message/") {
 		return strings.ToLower(t)
 	}
 	if t, _, err := mime.ParseMediaType(mime.TypeByExtension(strings.ToLower(path.Ext(name)))); err == nil && t != "" {

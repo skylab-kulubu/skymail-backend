@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -161,4 +164,27 @@ func TestOnlyAThrottleRetriesAPost(t *testing.T) {
 			t.Fatal("the draft is still there")
 		}
 	})
+}
+
+func TestAnUploadIsNotRedirected(t *testing.T) {
+	var elsewhere int
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/createUploadSession"):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"uploadUrl": "`+server.URL+`/upload"}`)
+		case r.URL.Path == "/upload":
+			http.Redirect(w, r, server.URL+"/elsewhere", http.StatusTemporaryRedirect)
+		default:
+			elsewhere++
+		}
+	}))
+	defer server.Close()
+	c := graph.NewClient(server.URL+"/v1.0", graph.StaticToken("t"), server.Client())
+	err := c.UploadAttachment(context.Background(), mailbox, "draft", graph.Attachment{Name: "a.bin", ContentBytes: make([]byte, graph.DirectAttachmentLimit)})
+	var refused *graph.Error
+	if !errors.As(err, &refused) || refused.Status != http.StatusTemporaryRedirect || elsewhere != 0 {
+		t.Fatalf("%v, %d requests elsewhere", err, elsewhere)
+	}
 }

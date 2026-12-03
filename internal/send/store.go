@@ -107,7 +107,9 @@ func scanSend(row pgx.Row) (Send, error) {
 //     unknown;
 //   - an earlier send of key answers instead (replayed true): the same
 //     request is never sent twice; key used for another message is
-//     ErrKeyReused;
+//     ErrKeyReused. A failed one sent nothing: the same request takes its
+//     record back to sending and tries again (the checks below apply as
+//     to a new send);
 //   - from must still be sub's active address (mail.ErrNoActiveAddress,
 //     ErrFromNotAllowed);
 //   - the limits: messages in the last minute (every send counts) and
@@ -128,13 +130,17 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return err
 		}
 		earlier, err := scanSend(tx.QueryRow(ctx, `SELECT `+sendColumns+` FROM sends WHERE sender_sub = $1 AND idempotency_key = $2`, sub, key))
+		retry := uuid.Nil
 		switch {
 		case err == nil:
 			if !bytes.Equal(earlier.hash, p.Hash) {
 				return ErrKeyReused
 			}
-			out, replayed = earlier, true
-			return nil
+			if earlier.State != StateFailed {
+				out, replayed = earlier, true
+				return nil
+			}
+			retry = earlier.ID
 		case !errors.Is(err, pgx.ErrNoRows):
 			return err
 		}
@@ -150,7 +156,18 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return ErrFromNotAllowed
 		}
 
-		if err := checkLimits(ctx, tx, sub, p, limits, now); err != nil {
+		if err := checkLimits(ctx, tx, sub, p, limits, now, retry); err != nil {
+			return err
+		}
+
+		if retry != uuid.Nil {
+			// The same UUID: a draft of the failed try left behind is never
+			// sent, and the reader reads no draft.
+			out, err = scanSend(tx.QueryRow(ctx, `
+				UPDATE sends SET state = 'sending', error = NULL, draft_id = NULL, sent_at = NULL,
+					recipients = $2, attachments = $3, size_bytes = $4, created_at = $5, updated_at = $5
+				WHERE id = $1 AND state = 'failed'
+				RETURNING `+sendColumns, retry, p.Recipients, len(p.Files), p.Size, now))
 			return err
 		}
 
@@ -166,12 +183,13 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 }
 
 // checkLimits refuses a send that would go over a limit, saying when it
-// would fit.
-func checkLimits(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time) error {
+// would fit. retry is the failed record tried again (uuid.Nil: none): it
+// counts as the new send, not as an earlier one.
+func checkLimits(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time, retry uuid.UUID) error {
 	rows, err := tx.Query(ctx, `
 		SELECT created_at, recipients, state FROM sends
-		WHERE sender_sub = $1 AND created_at > $2
-		ORDER BY created_at`, sub, now.Add(-24*time.Hour))
+		WHERE sender_sub = $1 AND created_at > $2 AND id <> $3
+		ORDER BY created_at`, sub, now.Add(-24*time.Hour), retry)
 	if err != nil {
 		return err
 	}
@@ -244,6 +262,17 @@ func rateLimited(limit string, max int, message string, wait time.Duration) erro
 	e := ErrRateLimited.WithParams(map[string]any{"limit": limit, "max": max, "retry_after": seconds})
 	e.Message = message
 	return e.WithRetryAfter(seconds)
+}
+
+// StillActive says address is still the active address of the send id's
+// sender: checked again just before the send, as the draft can take a
+// while (a large upload) and the address may be released meanwhile.
+func (s *Store) StillActive(ctx context.Context, id uuid.UUID, address string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM sends s JOIN addresses a ON a.owner_sub = s.sender_sub
+			WHERE s.id = $1 AND a.address = $2 AND a.state = 'active')`, id, address).Scan(&ok)
+	return ok, err
 }
 
 // SetDraft records the draft Graph made for the send.

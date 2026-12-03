@@ -98,6 +98,48 @@ func newSendFixture(t *testing.T) *sendFixture {
 	return f
 }
 
+// hooked is a Graph client of the fake whose requests go through before
+// first: an error from it fails the request unsent.
+func (f *sendFixture) hooked(before func(*http.Request) error) *graph.Client {
+	return graph.NewClient(fakegraph.BaseURL, graph.StaticToken("fake"),
+		&http.Client{Transport: hookTransport{base: f.fake.Client().Transport, before: before}},
+		graph.WithSleep(func(context.Context, time.Duration) error { return nil }))
+}
+
+type hookTransport struct {
+	base   http.RoundTripper
+	before func(*http.Request) error
+}
+
+func (h hookTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if err := h.before(r); err != nil {
+		return nil, err
+	}
+	return h.base.RoundTrip(r)
+}
+
+// with serves the next requests with a service sending through client
+// (opts on top), until the returned func puts the fixture's own back.
+func (f *sendFixture) with(client *graph.Client, opts ...send.Option) func() {
+	now := func() time.Time { return f.clock }
+	service := send.NewService(send.NewStore(f.db.Pool), client, addresses.Mailbox, testLimits, now,
+		append([]send.Option{send.WithMetrics(f.metrics), send.WithLogger(zerolog.New(f.logs))}, opts...)...)
+	own := f.app
+	f.app = newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(f.t)),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		Mail:           handlers.NewMail(mail.NewStore(f.db.Pool), client, addresses.Mailbox, imageproxy.New(), now),
+		Send:           handlers.NewSend(service),
+	})
+	return func() { f.app = own }
+}
+
+// on says r is a POST whose path ends with suffix.
+func on(r *http.Request, suffix string) bool {
+	return r.Method == "POST" && strings.HasSuffix(r.URL.Path, suffix)
+}
+
 func (f *sendFixture) poll() {
 	f.t.Helper()
 	if err := f.reader.Poll(context.Background()); err != nil {
@@ -342,7 +384,7 @@ func TestSending(t *testing.T) {
 		large := bytes.Repeat([]byte("s"), 4<<20)
 		a := f.postForm(subUse, f.key(), msg(ayse, "Ekli ileti", sponsor),
 			upload{"rapor.pdf", "application/pdf", pdf},
-			upload{"sunum‮fdp.pdf", "application/pdf", large})
+			upload{"sunum\u202efdp.pdf", "application/pdf", large})
 		f.want(a, 202, "")
 		s := a.send(t)
 		if s.Attachments != 2 || s.SizeBytes < int64(len(large)+len(pdf)) {
@@ -368,7 +410,7 @@ func TestSending(t *testing.T) {
 			"exe":                   {{"kurulum.exe", "application/octet-stream", []byte("x")}},
 			"a program as a pdf":    {{"rapor.pdf", "application/pdf", []byte("MZ\x90\x00program")}},
 			"a script":              {{"betik.vbs", "text/plain", []byte("x")}},
-			"double extension, RLO": {{"fatura‮exe.pdf.exe", "application/pdf", []byte("x")}},
+			"double extension, RLO": {{"fatura\u202eexe.pdf.exe", "application/pdf", []byte("x")}},
 		} {
 			a := f.postForm(subUse, f.key(), msg(ayse, "Zararli", sponsor), files...)
 			if a.status != 400 || a.code() != "mail.attachment_blocked" {
@@ -573,10 +615,12 @@ func TestSending(t *testing.T) {
 		if _, ok := f.fake.Message(*draft); ok {
 			t.Fatal("the draft was left in info@")
 		}
+		// The same request again: nothing went out, so it is tried again,
+		// under the same record.
 		sendsBefore := f.requests("POST", "/send")
 		f.want(f.post(subMember, key, msg(yeniUye, "Yeni adres", sponsor)), 409, "mail.send_as_denied")
-		if f.requests("POST", "/send") != sendsBefore {
-			t.Fatal("the replay asked Graph again")
+		if f.requests("POST", "/send") != sendsBefore+1 || f.count(`SELECT count(*) FROM sends WHERE sender_sub = $1`, subMember) != 1 {
+			t.Fatal("the failed send was not tried again under its record")
 		}
 		if !strings.Contains(f.logs.String(), `"event":"send_as_denied"`) {
 			t.Fatalf("log: %s", f.logs.String())
@@ -647,6 +691,114 @@ func TestSending(t *testing.T) {
 		f.noContent("Belirsiz", "Yükleme olmadı", "buyuk.pdf", sponsor)
 	})
 
+	run("a failed send is tried again with the same key; a sent one never", func(t *testing.T) {
+		f.later()
+		key := f.key()
+		// Graph throttles the draft four times: nothing went out.
+		f.fake.FailNextOn("/messages", 4, 429, "ApplicationThrottled", "1")
+		a := f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
+		f.want(a, 503, "mail.graph_busy")
+		var first string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT id::text FROM sends WHERE idempotency_key = $1 AND state = 'failed'`, key).Scan(&first); err != nil {
+			t.Fatal(err)
+		}
+		a = f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
+		f.want(a, 202, "")
+		if s := a.send(t); s.ID.String() != first || s.State != send.StateSent || s.Error != "" || a.header.Get("Idempotent-Replayed") != "" {
+			t.Fatalf("tried again: %s", a.body)
+		}
+		if len(f.sentCopies("Yoğun")) != 1 || f.count(`SELECT count(*) FROM sends WHERE idempotency_key = $1`, key) != 1 {
+			t.Fatal("one record, one message")
+		}
+		// Sent now: the same request again sends nothing.
+		again := f.post(subUse, key, msg(ayse, "Yoğun", sponsor))
+		if again.status != 202 || again.header.Get("Idempotent-Replayed") != "true" || len(f.sentCopies("Yoğun")) != 1 {
+			t.Fatalf("%d %v", again.status, again.header)
+		}
+		// Another message under the failed key is still refused.
+		key = f.key()
+		f.fake.FailNextOn("/messages", 4, 429, "", "1")
+		f.want(f.post(subUse, key, msg(ayse, "Yoğun 2", sponsor)), 503, "mail.graph_busy")
+		f.want(f.post(subUse, key, msg(ayse, "Başka", sponsor)), 422, "mail.idempotency_key_reused")
+	})
+
+	run("Graph's time runs out: how the send ended is still recorded, never left sending", func(t *testing.T) {
+		f.later()
+		// The send hangs until Graph's time is over: unknown, recorded.
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if on(r, "/send") {
+				<-r.Context().Done()
+				return r.Context().Err()
+			}
+			return nil
+		}), send.WithSendTimeout(300*time.Millisecond))
+		a := f.post(subUse, f.key(), msg(ayse, "Süre doldu", sponsor))
+		restore()
+		f.want(a, 202, "")
+		s := a.send(t)
+		if s.State != send.StateUnknown || s.Error != "timeout" {
+			t.Fatalf("%+v", s)
+		}
+		var state string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT state FROM sends WHERE id = $1`, s.ID).Scan(&state); err != nil || state != send.StateUnknown {
+			t.Fatalf("recorded %s %v", state, err)
+		}
+		// The upload hangs: failed, the draft deleted, recorded.
+		restore = f.with(f.hooked(func(r *http.Request) error {
+			if on(r, "/createUploadSession") {
+				<-r.Context().Done()
+				return r.Context().Err()
+			}
+			return nil
+		}), send.WithSendTimeout(300*time.Millisecond))
+		a = f.postForm(subUse, f.key(), msg(ayse, "Yükleme süresi", sponsor), upload{"buyuk.pdf", "application/pdf", bytes.Repeat([]byte("p"), 3<<20)})
+		restore()
+		f.want(a, 502, "mail.send_failed")
+		var draft string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT state || ' ' || error || ' ' || draft_id FROM sends WHERE sender_sub = $1 AND created_at = $2 AND attachments = 1`, subUse, f.clock).Scan(&draft); err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(draft)
+		if fields[0] != send.StateFailed || fields[1] != "timeout" {
+			t.Fatalf("recorded %s", draft)
+		}
+		if _, ok := f.fake.Message(fields[2]); ok {
+			t.Fatal("the draft was left")
+		}
+	})
+
+	run("the address is released while the draft is written: nothing is sent", func(t *testing.T) {
+		f.later()
+		released := false
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if on(r, "/attachments") && !released {
+				released = true
+				if _, err := addresses.NewStore(f.db.Pool).Release(context.Background(), subYK, dkUye, f.clock); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		sends := f.requests("POST", "/send")
+		a := f.postForm(subDK, f.key(), msg(dkUye, "Bırakılırken", sponsor), upload{"not.txt", "text/plain", []byte("not")})
+		restore()
+		f.want(a, 403, "mail.no_active_address")
+		var state, failure, draft string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT state, error, draft_id FROM sends WHERE sender_sub = $1 AND state = 'failed'`, subDK).Scan(&state, &failure, &draft); err != nil {
+			t.Fatal(err)
+		}
+		if failure != "address_not_active" || f.requests("POST", "/send") != sends || len(f.sentCopies("Bırakılırken")) != 0 {
+			t.Fatalf("%s %s", state, failure)
+		}
+		if _, ok := f.fake.Message(draft); ok {
+			t.Fatal("the draft was left")
+		}
+		// Back to DK for the tests that follow.
+		if _, err := addresses.NewStore(f.db.Pool).Assign(ctx, subYK, dkUye, subDK, f.clock); err != nil {
+			t.Fatal(err)
+		}
+	})
+
 	run("from_mismatch: the reader's alarm, kept on the record", func(t *testing.T) {
 		f.later()
 		f.fake.IgnoreFrom(true)
@@ -666,7 +818,7 @@ func TestSending(t *testing.T) {
 		f.want(f.request("GET", "/v1/me/sends?state=bogus", subDK, nil, nil), 400, "mail.bad_query")
 		a = f.request("GET", "/v1/me/sends", subDK, nil, nil)
 		_ = json.Unmarshal([]byte(a.body), &list)
-		if len(list.Items) != 2 || list.Items[0].ID != s.ID {
+		if len(list.Items) != 3 || list.Items[0].ID != s.ID {
 			t.Fatalf("newest first: %s", a.body)
 		}
 		var m strings.Builder

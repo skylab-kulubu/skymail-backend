@@ -50,6 +50,15 @@ func TestFromIsOnlyTheCallersOwnAddress(t *testing.T) {
 			t.Errorf("from %q: %v, want %q", from, err, want)
 		}
 	}
+	// info@ and the function names, never from a person's send, even were
+	// they "their own".
+	for _, reserved := range []string{"info@yildizskylab.com", "postmaster@yildizskylab.com", "yk+x@yildizskylab.com", "INFO@yildizskylab.com"} {
+		m := message()
+		m.From = reserved
+		if _, err := Prepare(m, nil, strings.ToLower(reserved), DefaultLimits()); code(err) != "mail.from_not_allowed" {
+			t.Errorf("from %s as its own: %v", reserved, err)
+		}
+	}
 	// No active address: nothing may be sent from.
 	if _, err := Prepare(message(), nil, "", DefaultLimits()); code(err) != "mail.from_not_allowed" {
 		t.Errorf("without an address: %v", err)
@@ -191,7 +200,8 @@ func TestAttachments(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
-	for name, raw := range map[string]string{"empty": "", "only controls": "\u202e\u200b", "dots": "...", "too long": strings.Repeat("a", MaxFileName+1)} {
+	for name, raw := range map[string]string{"empty": "", "only controls": "\u202e\u200b", "dots": "...", "too long": strings.Repeat("a", MaxFileName+1),
+		"an NTFS stream": "rapor.pdf:gizli.exe", "a colon": "Toplantı: notlar.pdf"} {
 		if _, err := Prepare(message(), []File{{Name: raw, Data: pdf}}, own, DefaultLimits()); code(err) != "mail.bad_attachment" {
 			t.Errorf("name %s: %v", name, err)
 		}
@@ -201,6 +211,9 @@ func TestAttachments(t *testing.T) {
 		{Name: "C:\\Users\\a\\Desktop\\rapor\u200e.pdf", ContentType: "application/pdf; name=\"x.exe\"", Data: pdf},
 		{Name: "../../etc/notlar.txt", ContentType: "text/plain\r\nX-Evil: 1", Data: []byte("not")},
 		{Name: "veri", ContentType: "", Data: []byte{1, 2}},
+		{Name: "ek.pdf", ContentType: "multipart/mixed; boundary=x", Data: pdf},
+		{Name: "ileti.txt", ContentType: "message/rfc822", Data: []byte("x")},
+		{Name: "kutu", ContentType: "message/partial", Data: []byte("x")},
 	}, own, DefaultLimits())
 	if err != nil {
 		t.Fatal(err)
@@ -209,13 +222,16 @@ func TestAttachments(t *testing.T) {
 		{Name: "rapor.pdf", ContentType: "application/pdf"},
 		{Name: "notlar.txt", ContentType: "text/plain"},
 		{Name: "veri", ContentType: "application/octet-stream"},
+		{Name: "ek.pdf", ContentType: "application/pdf"},
+		{Name: "ileti.txt", ContentType: "text/plain"},
+		{Name: "kutu", ContentType: "application/octet-stream"},
 	}
 	for i, w := range want {
 		if p.Files[i].Name != w.Name || p.Files[i].ContentType != w.ContentType {
 			t.Errorf("file %d: %q %q, want %q %q", i, p.Files[i].Name, p.Files[i].ContentType, w.Name, w.ContentType)
 		}
 	}
-	if p.AttachmentSum != int64(len(pdf)+5) {
+	if p.AttachmentSum != int64(2*len(pdf)+7) {
 		t.Fatalf("sum %d", p.AttachmentSum)
 	}
 
@@ -298,6 +314,11 @@ func TestTheDisplayNameIsTheCallersOwn(t *testing.T) {
 		"":                             "",
 		"info@yildizskylab.com":        "",
 		"Kağan\r\nBcc: x@example.com":  "",
+		"info\uff20yildizskylab.com":   "",
+		"info\ufe6byildizskylab.com":   "",
+		"Kağan <info>":                 "",
+		"\"Başkan\"":                   "",
+		"=?utf-8?b?aW5mb0B4?=":         "",
 		strings.Repeat("a", MaxName+1): "",
 	} {
 		if got := displayName(name); got != want {

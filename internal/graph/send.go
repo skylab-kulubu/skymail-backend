@@ -188,7 +188,11 @@ func (c *Client) putOnce(ctx context.Context, link string, piece []byte, start, 
 	req.ContentLength = int64(len(piece))
 	req.Header.Set("Content-Type", "application/octet-stream")
 	req.Header.Set("Content-Range", "bytes "+strconv.FormatInt(start, 10)+"-"+strconv.FormatInt(start+int64(len(piece))-1, 10)+"/"+strconv.FormatInt(total, 10))
-	resp, err := c.http.Do(req)
+	// A redirect is not followed: the piece goes only where uploadURL
+	// allowed (a 3xx is an answer like any other refusal).
+	client := *c.http
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
 	if err != nil {
 		// Without the URL: it carries the session's authorization.
 		var urlErr *url.Error
