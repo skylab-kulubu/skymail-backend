@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 )
@@ -113,6 +114,23 @@ func TestRecipients(t *testing.T) {
 	}
 	if p.To[0].EmailAddress.Address != "a@example.com" {
 		t.Fatalf("the domain is lower-cased: %q", p.To[0].EmailAddress.Address)
+	}
+	if p.External != 3 {
+		t.Fatalf("external recipients: %d", p.External)
+	}
+
+	// The mailbox's own addresses (info@, the club addresses) are not
+	// outside the tenant: only the others count against its 24 hours.
+	m = message()
+	m.To = []Recipient{{Address: "ayse.yilmaz@YildizSkyLab.com"}, {Address: "a@example.com"}}
+	m.Cc = []Recipient{{Address: "info@yildizskylab.com"}, {Address: "b@mail.yildizskylab.com"}}
+	m.Bcc = []Recipient{{Address: "x@yildizskylab.com.example.com"}}
+	p, err = Prepare(m, nil, own, DefaultLimits())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Recipients != 5 || p.External != 3 {
+		t.Fatalf("%d recipients, %d external", p.Recipients, p.External)
 	}
 
 	m = message()
@@ -292,17 +310,28 @@ func TestKeysAndLimits(t *testing.T) {
 		}
 	}
 	l, err := LimitsFromEnv(func(string) string { return "" })
-	if err != nil || l != (Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100}) {
+	if err != nil || l != (Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100, BytesPerFiveMinutes: 50 << 20,
+		Mailbox: MailboxLimits{MessagesPerMinute: 25, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}) {
 		t.Fatalf("defaults: %+v %v", l, err)
 	}
-	env := map[string]string{EnvMessagesPerMinute: "5", EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "20"}
+	env := map[string]string{EnvMessagesPerMinute: "5", EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "20", EnvMBPerFiveMinutes: "30",
+		EnvMailboxMessagesPerMinute: "30", EnvMailboxExternalRecipientsPerDay: "1000", EnvMailboxMBPerFiveMinutes: "149"}
 	l, err = LimitsFromEnv(func(k string) string { return env[k] })
-	if err != nil || l != (Limits{5, 50, 20}) {
+	if err != nil || l != (Limits{5, 50, 20, 30 << 20, MailboxLimits{30, 1000, 149 << 20}}) {
 		t.Fatalf("set: %+v %v", l, err)
 	}
 	for _, bad := range []map[string]string{
 		{EnvMessagesPerMinute: "0"}, {EnvMessagesPerMinute: "31"}, {EnvRecipientsPerDay: "x"},
 		{EnvRecipientsPerMessage: "501"}, {EnvRecipientsPerDay: "50", EnvRecipientsPerMessage: "60"},
+		// A message of 25 MB must fit a person's 5 minutes, and Graph takes
+		// 150 MB a mailbox.
+		{EnvMBPerFiveMinutes: "24"}, {EnvMBPerFiveMinutes: "150"}, {EnvMailboxMBPerFiveMinutes: "150"},
+		{EnvMailboxMessagesPerMinute: "0"}, {EnvMailboxMessagesPerMinute: "31"},
+		{EnvMailboxExternalRecipientsPerDay: "10001"}, {EnvMailboxExternalRecipientsPerDay: "0"},
+		// A person's share is never more than the mailbox's.
+		{EnvMBPerFiveMinutes: "100", EnvMailboxMBPerFiveMinutes: "90"},
+		// A message to its most recipients must fit the mailbox's day.
+		{EnvMailboxExternalRecipientsPerDay: "99"},
 	} {
 		if _, err := LimitsFromEnv(func(k string) string { return bad[k] }); err == nil {
 			t.Errorf("%v was taken", bad)
@@ -326,5 +355,31 @@ func TestTheDisplayNameIsTheCallersOwn(t *testing.T) {
 		if got := displayName(name); got != want {
 			t.Errorf("%q: %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestWindows(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	items := []use{{now.Add(-50 * time.Second), 2}, {now.Add(-30 * time.Second), 3}, {now.Add(-10 * time.Second), 1}}
+	for _, c := range []struct {
+		add  int64
+		fits bool
+		wait time.Duration
+	}{
+		{0, true, 0},
+		{2, true, 0},                 // 6 of 8 used: 2 more fit
+		{3, false, 10 * time.Second}, // the first must leave the minute
+		{5, false, 30 * time.Second}, // the first two
+		{7, false, 30 * time.Second}, // the first two: 1 + 7
+		{9, false, time.Minute},      // never within the window: a whole one
+		{8, false, 50 * time.Second}, // all three: exactly the limit
+	} {
+		wait, fits := fit(items, c.add, 8, time.Minute, now)
+		if fits != c.fits || wait != c.wait {
+			t.Errorf("%d more: fits %v in %s, want %v in %s", c.add, fits, wait, c.fits, c.wait)
+		}
+	}
+	if _, fits := fit(nil, 8, 8, time.Minute, now); !fits {
+		t.Error("an empty window holds the limit")
 	}
 }

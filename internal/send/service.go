@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -55,7 +56,17 @@ type Service struct {
 	logger  zerolog.Logger
 	// timeout bounds Graph's part of one send (sendTimeout).
 	timeout time.Duration
+
+	// near are the mailbox's limits whose use was at least NearLimit at
+	// the last send: the warning is given once as it gets there.
+	mu   sync.Mutex
+	near map[string]bool
 }
+
+// NearLimit is the share of a mailbox's limit whose use is warned of
+// (ticket 40): a log line send_mailbox_near_limit and
+// skymail_send_mailbox_near_limit_total.
+const NearLimit = 0.8
 
 // Option changes a Service.
 type Option func(*Service)
@@ -73,10 +84,15 @@ func WithSendTimeout(d time.Duration) Option { return func(s *Service) { s.timeo
 // NewService sends from mailbox through client (nil: no Graph, every send
 // is refused before it is recorded) within limits.
 func NewService(store *Store, client *graph.Client, mailbox string, limits Limits, now func() time.Time, opts ...Option) *Service {
-	s := &Service{store: store, graph: client, mailbox: strings.ToLower(mailbox), limits: limits, now: now, logger: zerolog.Nop(), timeout: sendTimeout}
+	s := &Service{store: store, graph: client, mailbox: strings.ToLower(mailbox), limits: limits, now: now, logger: zerolog.Nop(),
+		timeout: sendTimeout, near: map[string]bool{}}
 	for _, opt := range opts {
 		opt(s)
 	}
+	s.metrics.watch(func(ctx context.Context) (Usage, MailboxLimits, error) {
+		u, err := s.store.MailboxUsage(ctx, s.now())
+		return u, s.limits.Mailbox, err
+	})
 	return s
 }
 
@@ -101,17 +117,28 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	if s.graph == nil {
 		return Send{}, false, apperrors.ErrServiceUnavailable
 	}
-	rec, replayed, err := s.store.Reserve(ctx, sub, key, p, s.limits, s.now())
+	r, err := s.store.Reserve(ctx, sub, key, p, s.limits, s.now())
 	if err != nil {
-		if errors.Is(err, ErrRateLimited) {
+		var app *apperrors.AppError
+		switch {
+		case errors.Is(err, ErrMailboxRateLimited) && errors.As(err, &app):
+			// Everyone is held: worth a line (no content, the limit).
+			limit, _ := app.Params["limit"].(string)
+			s.metrics.count("mailbox_rate_limited")
+			s.metrics.mailboxLimited(limit)
+			s.logger.Warn().Str("event", "send_mailbox_limited").Str("limit", limit).Int("retry_after", app.RetryAfter).
+				Msg("the mailbox's sending limit is reached; sends wait")
+		case errors.Is(err, ErrRateLimited):
 			s.metrics.count("rate_limited")
 		}
 		return Send{}, false, err
 	}
-	if replayed {
+	rec := r.Send
+	if r.Replayed {
 		s.metrics.count("replayed")
 		return rec, true, Outcome(rec, s.now())
 	}
+	s.watchMailbox(r.Mailbox)
 	if rec.Attempts > 1 {
 		s.metrics.count("retried")
 	}
@@ -184,6 +211,40 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 		return Send{}, false, err
 	}
 	return rec, false, nil
+}
+
+// Busy answers a send of sub's under key that came while another of
+// theirs is being sent: the same request still being sent is
+// ErrInProgress, as Send answers it (poll the send), any other
+// ErrConcurrent (one at a time; nothing is recorded).
+func (s *Service) Busy(ctx context.Context, sub, key string) error {
+	rec, sending, err := s.store.Sending(ctx, sub, key)
+	if err != nil {
+		return err
+	}
+	if sending {
+		s.metrics.count("replayed")
+		return Outcome(rec, s.now())
+	}
+	s.metrics.count("rate_limited")
+	return ErrConcurrent
+}
+
+// watchMailbox warns once as the use of one of the mailbox's limits gets to
+// NearLimit (the log line and the counter), again only after it went
+// below.
+func (s *Service) watchMailbox(u Usage) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, l := range u.of(s.limits.Mailbox) {
+		near := l.max > 0 && float64(l.used) >= NearLimit*float64(l.max)
+		if near && !s.near[l.name] {
+			s.metrics.nearLimit(l.name)
+			s.logger.Warn().Str("event", "send_mailbox_near_limit").Str("limit", l.name).Int64("used", l.used).Int64("max", l.max).
+				Msg("the mailbox's sending is near its limit")
+		}
+		s.near[l.name] = near
+	}
 }
 
 // record runs a write of the send's record in time of its own

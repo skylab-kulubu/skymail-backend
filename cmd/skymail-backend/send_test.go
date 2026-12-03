@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -41,8 +42,10 @@ const (
 	sponsor = "sponsor@example.com"
 )
 
-// The limits these tests keep: small, so they are reached.
-var testLimits = send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5}
+// The limits these tests keep: a person's small, so they are reached; the
+// mailbox's large (their own test sets them small).
+var testLimits = send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 100 << 20,
+	Mailbox: send.MailboxLimits{MessagesPerMinute: 30, ExternalRecipientsPerDay: 1000, BytesPerFiveMinutes: 149 << 20}}
 
 type sendFixture struct {
 	t        *testing.T
@@ -133,6 +136,60 @@ func (f *sendFixture) with(client *graph.Client, opts ...send.Option) func() {
 		Send:           handlers.NewSend(service),
 	})
 	return func() { f.app = own }
+}
+
+// limited serves the next requests with a service keeping limits instead of
+// testLimits (the fixture's Graph, metrics and log), until the returned
+// func puts the fixture's own back.
+func (f *sendFixture) limited(limits send.Limits) func() {
+	now := func() time.Time { return f.clock }
+	client := f.fake.Graph(graph.WithSleep(func(context.Context, time.Duration) error { return nil }))
+	service := send.NewService(send.NewStore(f.db.Pool), client, addresses.Mailbox, limits, now,
+		send.WithMetrics(f.metrics), send.WithLogger(zerolog.New(f.logs)))
+	own := f.app
+	f.app = newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(f.t)),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		Mail:           handlers.NewMail(mail.NewStore(f.db.Pool), client, addresses.Mailbox, imageproxy.New(), now),
+		Send:           handlers.NewSend(service),
+		SendMetrics:    f.metrics,
+	})
+	return func() { f.app = own }
+}
+
+// sendAs is one send of atOnce: m as sub under key.
+type sendAs struct {
+	sub, key string
+	m        map[string]any
+}
+
+// atOnce posts the sends all at once (no test helper that stops the test
+// runs off its goroutine); a request that got no answer is status 0.
+func (f *sendFixture) atOnce(sends ...sendAs) []answer {
+	out := make([]answer, len(sends))
+	app := f.app
+	var wg sync.WaitGroup
+	for i, s := range sends {
+		token := bearer(f.t, s.sub)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			raw, _ := json.Marshal(s.m)
+			req := httptest.NewRequest("POST", "/v1/me/messages", bytes.NewReader(raw))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Idempotency-Key", s.key)
+			req.Header.Set("Authorization", token)
+			resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
+			if err != nil {
+				return
+			}
+			body, _ := io.ReadAll(resp.Body)
+			out[i] = answer{status: resp.StatusCode, body: string(body), header: resp.Header}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 // on says r is a POST whose path ends with suffix.
@@ -561,43 +618,32 @@ func TestSending(t *testing.T) {
 		// Two still fit.
 		f.want(f.post(subYK, f.key(), msg(kagan, "İki alıcı", six[:2]...)), 202, "")
 
-		// At once, a fresh minute: exactly the limit goes.
+		// At once, a fresh minute: one at a time (the others 429 at once),
+		// never over the minute.
 		f.later()
-		var wg sync.WaitGroup
-		statuses := make([]int, 5)
-		for i := range statuses {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				raw, _ := json.Marshal(msg(kagan, "Yarış "+strconv.Itoa(i), sponsor))
-				req := httptest.NewRequest("POST", "/v1/me/messages", bytes.NewReader(raw))
-				req.Header.Set("Content-Type", "application/json")
-				req.Header.Set("Idempotency-Key", fmt.Sprintf("yaris-%d", i))
-				req.Header.Set("Authorization", bearer(t, subYK))
-				resp, err := f.app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
-				if err == nil {
-					statuses[i] = resp.StatusCode
-				}
-			}()
+		var race []sendAs
+		for i := range 5 {
+			race = append(race, sendAs{subYK, fmt.Sprintf("yaris-%d", i), msg(kagan, "Yarış "+strconv.Itoa(i), sponsor)})
 		}
-		wg.Wait()
-		sent, limited := 0, 0
-		for _, s := range statuses {
-			switch s {
-			case 202:
+		sent := 0
+		for _, a := range f.atOnce(race...) {
+			switch {
+			case a.status == 202:
 				sent++
-			case 429:
-				limited++
+			case a.status == 429 && a.code() == "mail.rate_limited":
+			default:
+				t.Fatalf("%d %s", a.status, a.body)
 			}
 		}
-		if sent != 3 || limited != 2 {
-			t.Fatalf("statuses %v", statuses)
+		if sent < 1 || sent > 3 || f.count(`SELECT count(*) FROM sends WHERE idempotency_key LIKE 'yaris-%'`) != sent {
+			t.Fatalf("%d sent", sent)
 		}
 		var m strings.Builder
 		_, _ = f.metrics.WriteTo(&m)
-		// 4 here, and up to 3 of the same key at once above.
+		// 2 here before, the race's, and those of the same key at once
+		// above.
 		var limitedTotal int
-		if _, err := fmt.Sscanf(m.String()[strings.Index(m.String(), `{result="rate_limited"} `)+len(`{result="rate_limited"} `):], "%d", &limitedTotal); err != nil || limitedTotal < 4 || limitedTotal > 7 {
+		if _, err := fmt.Sscanf(m.String()[strings.Index(m.String(), `{result="rate_limited"} `)+len(`{result="rate_limited"} `):], "%d", &limitedTotal); err != nil || limitedTotal < 2+5-sent {
 			t.Fatalf("metrics:\n%s", m.String())
 		}
 	})
@@ -919,7 +965,18 @@ func TestSending(t *testing.T) {
 				t.Fatal("no Retry-After")
 			}
 		}
-		f.want(f.post(subYK, f.key(), msg(kagan, "Yine de", sponsor)), 202, "")
+		// One at a time, whichever task sends it (the record says so):
+		// another message waits (it counts against the minute).
+		key := f.key()
+		a := f.post(subYK, key, msg(kagan, "Yine de", sponsor))
+		f.want(a, 429, "mail.rate_limited")
+		if a.header.Get("Retry-After") != "5" || !strings.Contains(a.body, `"limit":"concurrent_sends"`) || !strings.Contains(a.body, "Önceki iletin hâlâ gönderiliyor") {
+			t.Fatalf("%v %s", a.header, a.body)
+		}
+		if _, err := f.db.Pool.Exec(ctx, `UPDATE sends SET state = 'sent' WHERE idempotency_key = 'suruyor'`); err != nil {
+			t.Fatal(err)
+		}
+		f.want(f.post(subYK, key, msg(kagan, "Yine de", sponsor)), 202, "")
 	})
 
 	run("a retry of an old send is not cut off by the sender's next request", func(t *testing.T) {
@@ -933,15 +990,17 @@ func TestSending(t *testing.T) {
 			t.Fatal(err)
 		}
 		var during string
+		var other error
 		nested := false
 		restore := f.with(f.hooked(func(r *http.Request) error {
 			if on(r, "/send") && !nested {
 				nested = true
 				// While the retry is being sent, the same person sends
-				// another message.
-				if a := f.post(subYK, f.key(), msg(kagan, "Arada", sponsor)); a.status != 202 {
-					return fmt.Errorf("the other send: %d %s", a.status, a.body)
-				}
+				// another message (through another task: this one would
+				// not take it): the sweep of cut-off sends runs, then one
+				// at a time holds it.
+				_, other = send.NewStore(f.db.Pool).Reserve(context.Background(), subYK, "arada",
+					prepared(t, msg(kagan, "Arada", sponsor)), testLimits, f.clock)
 				if err := f.db.Pool.QueryRow(context.Background(), `SELECT state FROM sends WHERE idempotency_key = 'eski'`).Scan(&during); err != nil {
 					return err
 				}
@@ -951,12 +1010,176 @@ func TestSending(t *testing.T) {
 		a := f.post(subYK, "eski", msg(kagan, "Eski deneme", sponsor))
 		restore()
 		f.want(a, 202, "")
-		if s := a.send(t); during != send.StateSending || s.State != send.StateSent || s.Attempts != 2 {
-			t.Fatalf("while the other was sent: %s; then %s", during, a.body)
+		if s := a.send(t); during != send.StateSending || s.State != send.StateSent || s.Attempts != 2 || !errors.Is(other, send.ErrConcurrent) {
+			t.Fatalf("while the other was sent: %s (%v); then %s", during, other, a.body)
 		}
+		f.want(f.post(subYK, "arada", msg(kagan, "Arada", sponsor)), 202, "")
 		if len(f.sentCopies("Eski deneme")) != 1 || len(f.sentCopies("Arada")) != 1 {
 			t.Fatal("both go, once each")
 		}
+	})
+
+	run("one send at a time per person: another waits (429), the same one is in progress (409); others are not held", func(t *testing.T) {
+		f.later()
+		firstKey := f.key()
+		var other, same, ayses answer
+		nested := false
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if on(r, "/send") && !nested {
+				nested = true
+				// Kağan's first send is with Graph.
+				other = f.post(subYK, f.key(), msg(kagan, "İkinci", sponsor))
+				same = f.post(subYK, firstKey, msg(kagan, "Birinci", sponsor))
+				ayses = f.post(subUse, f.key(), msg(ayse, "Ayşe de", sponsor))
+			}
+			return nil
+		}))
+		first := f.post(subYK, firstKey, msg(kagan, "Birinci", sponsor))
+		restore()
+		f.want(first, 202, "")
+		if other.status != 429 || other.code() != "mail.rate_limited" || other.header.Get("Retry-After") != "5" ||
+			!strings.Contains(other.body, `"limit":"concurrent_sends"`) || !strings.Contains(other.body, "Önceki iletin hâlâ gönderiliyor; o gidince yenisini gönder.") {
+			t.Fatalf("another message meanwhile: %d %v %s", other.status, other.header, other.body)
+		}
+		if same.status != 409 || same.code() != "mail.send_in_progress" || !strings.Contains(same.body, first.send(t).ID.String()) {
+			t.Fatalf("the same one meanwhile: %d %s", same.status, same.body)
+		}
+		if ayses.status != 202 {
+			t.Fatalf("someone else meanwhile: %d %s", ayses.status, ayses.body)
+		}
+		if len(f.sentCopies("İkinci")) != 0 || len(f.sentCopies("Birinci")) != 1 || f.count(`SELECT count(*) FROM sends WHERE sender_sub = $1 AND created_at = $2`, subYK, f.clock) != 1 {
+			t.Fatal("the one held was recorded or sent")
+		}
+		// It went: the next one goes.
+		f.want(f.post(subYK, f.key(), msg(kagan, "İkinci", sponsor)), 202, "")
+	})
+
+	run("the mailbox's limits: everyone's sends together, 429 in Turkish with Retry-After, never over at once", func(t *testing.T) {
+		box := send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 6 << 20,
+			Mailbox: send.MailboxLimits{MessagesPerMinute: 4, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}}
+		restore := f.limited(box)
+		defer restore()
+		mailboxLimited := func(a answer, limit string, max int, retryAfter int, text string) {
+			t.Helper()
+			f.want(a, 429, "mail.mailbox_rate_limited")
+			if a.header.Get("Retry-After") != strconv.Itoa(retryAfter) || !strings.Contains(a.body, `"limit":"`+limit+`"`) ||
+				!strings.Contains(a.body, fmt.Sprintf(`"max":%d`, max)) || !strings.Contains(a.body, "Kulüp kutusunun gönderim sınırı doldu: "+text) {
+				t.Fatalf("%v %s, want %s Retry-After %d", a.header, a.body, limit, retryAfter)
+			}
+		}
+
+		// Messages a minute: two people reach it together; neither has
+		// reached their own.
+		f.later()
+		t0 := f.clock
+		at := func(d time.Duration) { f.clock = t0.Add(d) }
+		for i, who := range []struct{ sub, from string }{{subYK, kagan}, {subYK, kagan}, {subUse, ayse}, {subUse, ayse}} {
+			at(time.Duration(i) * 5 * time.Second)
+			f.want(f.post(who.sub, f.key(), msg(who.from, "Kutu dakika "+strconv.Itoa(i), sponsor)), 202, "")
+		}
+		at(20 * time.Second)
+		mailboxLimited(f.post(subDK, f.key(), msg(dkUye, "Kutu dolu", sponsor)), "messages_per_minute", 4, 40, "kutudan dakikada en çok 4 ileti gidebilir.")
+		at(25 * time.Second)
+		mailboxLimited(f.post(subYK, f.key(), msg(kagan, "Kutu dolu", sponsor)), "messages_per_minute", 4, 35, "kutudan dakikada en çok 4 ileti gidebilir.")
+		at(61 * time.Second)
+		f.want(f.post(subDK, f.key(), msg(dkUye, "Kutu boşaldı", sponsor)), 202, "")
+		if len(f.sentCopies("Kutu dolu")) != 0 || f.count(`SELECT count(*) FROM sends WHERE created_at BETWEEN $1 AND $2`, t0, f.clock) != 5 {
+			t.Fatal("a held send was recorded or sent")
+		}
+		// The warning came once, as the minute got to 80 % (the 4th of 4);
+		// the metrics say how near each limit is.
+		if n := strings.Count(f.logs.String(), `"event":"send_mailbox_near_limit","limit":"messages_per_minute"`); n != 1 ||
+			!strings.Contains(f.logs.String(), `"event":"send_mailbox_limited","limit":"messages_per_minute"`) {
+			t.Fatalf("%d warnings:\n%s", n, f.logs.String())
+		}
+		metrics := f.request("GET", "/v1/metrics", "", nil, nil).body
+		for _, line := range []string{
+			`skymail_send_mailbox_limited_total{limit="messages_per_minute"} 2`,
+			`skymail_send_mailbox_near_limit_total{limit="messages_per_minute"} 1`,
+			// 5 s, 10 s, 15 s and 61 s are in the minute at 61 s.
+			`skymail_send_mailbox_used{limit="messages_per_minute"} 4`,
+			`skymail_send_mailbox_limit{limit="messages_per_minute"} 4`,
+			`skymail_send_mailbox_usage_ratio{limit="messages_per_minute"} 1`,
+			`skymail_send_mailbox_limit{limit="bytes_per_5_minutes"} 8388608`,
+			`skymail_send_mailbox_limit{limit="external_recipients_per_day"} 6`,
+			`skymail_send_mailbox_used{limit="external_recipients_per_day"} 5`,
+			`skymail_send_total{result="mailbox_rate_limited"} 2`,
+		} {
+			if !strings.Contains(metrics, line+"\n") {
+				t.Fatalf("no %s in\n%s", line, metrics)
+			}
+		}
+
+		// External recipients of 24 hours: the mailbox's own addresses
+		// (info@, the club addresses) are not outside the tenant.
+		f.later()
+		t0 = f.clock
+		m := msg(kagan, "Dış 1", ayse, sponsor)
+		m["bcc"] = []map[string]string{{"address": "c@example.com"}}
+		f.want(f.post(subYK, f.key(), m), 202, "")
+		at(time.Minute)
+		f.want(f.post(subUse, f.key(), msg(ayse, "Dış 2", kagan, "a@example.com", "b@example.com", "d@example.com")), 202, "")
+		at(2 * time.Minute)
+		mailboxLimited(f.post(subDK, f.key(), msg(dkUye, "Dış 3", "e@example.com", "f@example.com")),
+			"external_recipients_per_day", 6, int((24*time.Hour - 2*time.Minute).Seconds()), "kutudan 24 saatte en çok 6 dış alıcıya gönderilebilir.")
+		f.want(f.post(subDK, f.key(), msg(dkUye, "İçeride", kagan, ayse, addresses.Mailbox)), 202, "")
+		at(3 * time.Minute)
+		f.want(f.post(subDK, f.key(), msg(dkUye, "Dış 4", "e@example.com")), 202, "")
+		at(4 * time.Minute)
+		mailboxLimited(f.post(subDK, f.key(), msg(dkUye, "Dış 5", "f@example.com")),
+			"external_recipients_per_day", 6, int((24*time.Hour - 4*time.Minute).Seconds()), "kutudan 24 saatte en çok 6 dış alıcıya gönderilebilir.")
+		if n := f.count(`SELECT coalesce(sum(external_recipients), 0) FROM sends WHERE created_at >= $1`, t0); n != 6 {
+			t.Fatalf("%d external recipients", n)
+		}
+
+		// Bytes of 5 minutes: a person's share first, then the mailbox's.
+		f.later()
+		t0 = f.clock
+		file := func(size int) upload { return upload{"ek.pdf", "application/pdf", bytes.Repeat([]byte("p"), size)} }
+		const big = 3584 << 10 // 3.5 MB
+		f.want(f.postForm(subYK, f.key(), msg(kagan, "Bayt 1", sponsor), file(big)), 202, "")
+		at(61 * time.Second)
+		a := f.postForm(subYK, f.key(), msg(kagan, "Bayt 2", sponsor), file(big))
+		f.want(a, 429, "mail.rate_limited")
+		if a.header.Get("Retry-After") != "239" || !strings.Contains(a.body, `"limit":"bytes_per_5_minutes"`) || !strings.Contains(a.body, "5 dakikada en çok 6 MB gönderebilirsin.") {
+			t.Fatalf("%v %s", a.header, a.body)
+		}
+		at(62 * time.Second)
+		f.want(f.postForm(subUse, f.key(), msg(ayse, "Bayt 3", sponsor), file(big)), 202, "")
+		at(63 * time.Second)
+		mailboxLimited(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(1536<<10)),
+			"bytes_per_5_minutes", 8, 237, "kutuya 5 dakikada en çok 8 MB yüklenebilir.")
+		at(5*time.Minute + time.Second)
+		// 1.5 MB in one request (Graph answers it with its content).
+		f.want(f.postForm(subDK, f.key(), msg(dkUye, "Bayt 4", sponsor), file(1536<<10)), 202, "")
+		if len(f.sentCopies("Bayt 2")) != 0 || len(f.sentCopies("Bayt 4")) != 1 {
+			t.Fatal("a held send went")
+		}
+
+		// At once: never over the mailbox's minute (2 here).
+		f.later()
+		restore()
+		restore = f.limited(send.Limits{MessagesPerMinute: 3, RecipientsPerDay: 10, RecipientsPerMessage: 5, BytesPerFiveMinutes: 6 << 20,
+			Mailbox: send.MailboxLimits{MessagesPerMinute: 2, ExternalRecipientsPerDay: 6, BytesPerFiveMinutes: 8 << 20}})
+		sent, held := 0, 0
+		for _, a := range f.atOnce(
+			sendAs{subYK, f.key(), msg(kagan, "Aynı anda kutu", sponsor)},
+			sendAs{subUse, f.key(), msg(ayse, "Aynı anda kutu", sponsor)},
+			sendAs{subDK, f.key(), msg(dkUye, "Aynı anda kutu", sponsor)},
+		) {
+			switch {
+			case a.status == 202:
+				sent++
+			case a.status == 429 && a.code() == "mail.mailbox_rate_limited":
+				held++
+			default:
+				t.Fatalf("%d %s", a.status, a.body)
+			}
+		}
+		if sent != 2 || held != 1 || len(f.sentCopies("Aynı anda kutu")) != 2 {
+			t.Fatalf("%d sent, %d held", sent, held)
+		}
+		f.noContent("Kutu dolu", "Bayt", sponsor, "e@example.com", "ek.pdf")
 	})
 }
 
@@ -969,6 +1192,12 @@ func with(m map[string]any, key string, v any) map[string]any {
 // sha is the request hash SkyMail keeps for m from Kağan.
 func sha(t *testing.T, f *sendFixture, m map[string]any) []byte {
 	t.Helper()
+	return prepared(t, m).Hash
+}
+
+// prepared is m from Kağan, ready to send.
+func prepared(t *testing.T, m map[string]any) send.Prepared {
+	t.Helper()
 	raw, _ := json.Marshal(m)
 	var message send.Message
 	if err := json.Unmarshal(raw, &message); err != nil {
@@ -978,5 +1207,5 @@ func sha(t *testing.T, f *sendFixture, m map[string]any) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return p.Hash
+	return p
 }

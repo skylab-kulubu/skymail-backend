@@ -10,10 +10,13 @@
 // the team's sends are ticket 18's.
 //
 // Limits per person (SPEC §7.1, settings): messages a minute, recipients a
-// rolling 24 hours, recipients a message. A send is recorded (sends) before
-// Graph is asked, under the sender's lock, with the client's
-// Idempotency-Key: the same request again answers the first send and never
-// sends a second time.
+// rolling 24 hours, recipients a message, bytes in 5 minutes, one send at a
+// time. The mailbox's own limits (ticket 40), everyone's sends together:
+// messages a minute, bytes in 5 minutes, recipients outside the club's
+// domain in 24 hours (the tenant's TERRL, shared with SkyNotify). A send is
+// recorded (sends) before Graph is asked, under the mailbox's lock, with the
+// client's Idempotency-Key: the same request again answers the first send
+// and never sends a second time.
 //
 // The reader checks every send afterwards: it finds the sent copy by the
 // send UUID (only a sent copy has it) and compares its from with the
@@ -116,6 +119,7 @@ type Prepared struct {
 	Importance    string
 	Files         []File
 	Recipients    int
+	External      int // outside the club's domain (info@ and the club addresses are the mailbox's own)
 	Size          int64
 	AttachmentSum int64
 	// Hash is what the request asked for: a key used again for another
@@ -185,6 +189,11 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 		return p, err
 	}
 	p.Recipients = len(seen)
+	for address := range seen {
+		if _, domain, _ := strings.Cut(address, "@"); domain != addresses.Domain {
+			p.External++
+		}
+	}
 	if p.Recipients == 0 {
 		return p, ErrNoRecipients
 	}
@@ -383,57 +392,98 @@ func ValidKey(key string) bool {
 	return true
 }
 
-// Limits are a person's sending limits (SPEC §7.1); every send counts,
-// info@'s included (ticket 18).
+// Limits are a person's sending limits (SPEC §7.1) and the mailbox's
+// (ticket 40); every send counts, info@'s included (ticket 18).
 type Limits struct {
-	// MessagesPerMinute: messages in any 60 seconds.
+	// MessagesPerMinute: send requests in any 60 seconds.
 	MessagesPerMinute int
 	// RecipientsPerDay: recipients in any 24 hours (rolling, as
 	// Exchange's recipient rate limit).
 	RecipientsPerDay int
 	// RecipientsPerMessage: To, Cc and Bcc of one message.
 	RecipientsPerMessage int
+	// BytesPerFiveMinutes: what a person's sends upload to the mailbox
+	// (bodies and attachments) in any 5 minutes, failed tries too (Graph
+	// counts the upload): a share of the mailbox's.
+	BytesPerFiveMinutes int64
+	// Mailbox are info@'s own, everyone's sends together.
+	Mailbox MailboxLimits
 }
 
-// DefaultLimits are SPEC §7.1's.
+// MailboxLimits are the limits of info@ itself (SPEC §7.1, D5): below
+// Exchange's and Graph's, which would hold every sender at once (and the
+// tenant's, which would hold SkyNotify's mailboxes too).
+type MailboxLimits struct {
+	// MessagesPerMinute: sends Graph is asked to take in any 60 seconds
+	// (Exchange: 30 a mailbox; Outlook's sends from info@ count there too).
+	MessagesPerMinute int
+	// ExternalRecipientsPerDay: recipients outside the club's domain in
+	// any 24 hours: SkyMail's share of the tenant's 10 000 (TERRL; over it
+	// no mailbox of the tenant sends out for a day), SkyNotify's 9 000 and
+	// Outlook's sends from info@ left to them.
+	ExternalRecipientsPerDay int
+	// BytesPerFiveMinutes: bodies and attachments uploaded to the mailbox
+	// in any 5 minutes (Graph: 150 MB a mailbox).
+	BytesPerFiveMinutes int64
+}
+
+// DefaultLimits are SPEC §7.1's and ticket 40's.
 func DefaultLimits() Limits {
-	return Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100}
+	return Limits{MessagesPerMinute: 10, RecipientsPerDay: 300, RecipientsPerMessage: 100, BytesPerFiveMinutes: 50 << 20,
+		Mailbox: MailboxLimits{MessagesPerMinute: 25, ExternalRecipientsPerDay: 800, BytesPerFiveMinutes: 120 << 20}}
 }
 
 // The variables the limits are read from.
 const (
-	EnvMessagesPerMinute    = "SKYMAIL_SEND_MESSAGES_PER_MINUTE"
-	EnvRecipientsPerDay     = "SKYMAIL_SEND_RECIPIENTS_PER_DAY"
-	EnvRecipientsPerMessage = "SKYMAIL_SEND_RECIPIENTS_PER_MESSAGE"
+	EnvMessagesPerMinute               = "SKYMAIL_SEND_MESSAGES_PER_MINUTE"
+	EnvRecipientsPerDay                = "SKYMAIL_SEND_RECIPIENTS_PER_DAY"
+	EnvRecipientsPerMessage            = "SKYMAIL_SEND_RECIPIENTS_PER_MESSAGE"
+	EnvMBPerFiveMinutes                = "SKYMAIL_SEND_MB_PER_5_MINUTES"
+	EnvMailboxMessagesPerMinute        = "SKYMAIL_SEND_MAILBOX_MESSAGES_PER_MINUTE"
+	EnvMailboxExternalRecipientsPerDay = "SKYMAIL_SEND_MAILBOX_EXTERNAL_RECIPIENTS_PER_DAY"
+	EnvMailboxMBPerFiveMinutes         = "SKYMAIL_SEND_MAILBOX_MB_PER_5_MINUTES"
 )
 
 // LimitsFromEnv reads the limits; an unset variable keeps its default, one
 // that is not a whole number in range stops startup. The upper bounds are
-// the mailbox's own (30 messages a minute, 10 000 recipients a day, 500 a
-// message): a person's limit is a share of them.
+// Exchange's and Graph's for a mailbox (30 messages a minute, 10 000
+// recipients a day, 500 a message, under 150 MB of uploads in 5 minutes):
+// a person's limit is a share of them. A person's bytes take at least one
+// message of 25 MB.
 func LimitsFromEnv(getenv func(string) string) (Limits, error) {
 	l := DefaultLimits()
+	personMB, mailboxMB := int(l.BytesPerFiveMinutes>>20), int(l.Mailbox.BytesPerFiveMinutes>>20)
 	for _, v := range []struct {
-		name string
-		max  int
-		into *int
+		name     string
+		min, max int
+		into     *int
 	}{
-		{EnvMessagesPerMinute, 30, &l.MessagesPerMinute},
-		{EnvRecipientsPerDay, 10000, &l.RecipientsPerDay},
-		{EnvRecipientsPerMessage, 500, &l.RecipientsPerMessage},
+		{EnvMessagesPerMinute, 1, 30, &l.MessagesPerMinute},
+		{EnvRecipientsPerDay, 1, 10000, &l.RecipientsPerDay},
+		{EnvRecipientsPerMessage, 1, 500, &l.RecipientsPerMessage},
+		{EnvMBPerFiveMinutes, MaxMessageSize >> 20, 149, &personMB},
+		{EnvMailboxMessagesPerMinute, 1, 30, &l.Mailbox.MessagesPerMinute},
+		{EnvMailboxExternalRecipientsPerDay, 1, 10000, &l.Mailbox.ExternalRecipientsPerDay},
+		{EnvMailboxMBPerFiveMinutes, MaxMessageSize >> 20, 149, &mailboxMB},
 	} {
 		raw := strings.TrimSpace(getenv(v.name))
 		if raw == "" {
 			continue
 		}
 		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > v.max {
-			return l, fmt.Errorf("%s must be a whole number from 1 to %d, not %q", v.name, v.max, raw)
+		if err != nil || n < v.min || n > v.max {
+			return l, fmt.Errorf("%s must be a whole number from %d to %d, not %q", v.name, v.min, v.max, raw)
 		}
 		*v.into = n
 	}
-	if l.RecipientsPerMessage > l.RecipientsPerDay {
+	l.BytesPerFiveMinutes, l.Mailbox.BytesPerFiveMinutes = int64(personMB)<<20, int64(mailboxMB)<<20
+	switch {
+	case l.RecipientsPerMessage > l.RecipientsPerDay:
 		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvRecipientsPerMessage, l.RecipientsPerMessage, EnvRecipientsPerDay, l.RecipientsPerDay)
+	case l.RecipientsPerMessage > l.Mailbox.ExternalRecipientsPerDay:
+		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvRecipientsPerMessage, l.RecipientsPerMessage, EnvMailboxExternalRecipientsPerDay, l.Mailbox.ExternalRecipientsPerDay)
+	case personMB > mailboxMB:
+		return l, fmt.Errorf("%s (%d) is more than %s (%d)", EnvMBPerFiveMinutes, personMB, EnvMailboxMBPerFiveMinutes, mailboxMB)
 	}
 	return l, nil
 }
