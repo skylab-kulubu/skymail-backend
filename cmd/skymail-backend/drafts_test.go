@@ -212,6 +212,10 @@ func TestDrafts(t *testing.T) {
 			t.Fatalf("%d %s", again.status, again.body)
 		}
 		f.want(f.request("POST", draftPath(first.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 404, "mail.draft_not_found")
+		// Another send's key is not this draft's send.
+		other := f.key()
+		f.want(f.post(subYK, other, msg(kagan, "Başka gönderim", sponsor)), 202, "")
+		f.want(f.request("POST", draftPath(first.ID, "/send"), subYK, map[string]string{"Idempotency-Key": other}, nil), 404, "mail.draft_not_found")
 	})
 
 	run("a send that fails leaves the draft; one without recipients is refused; deleting removes it from info@", func(t *testing.T) {

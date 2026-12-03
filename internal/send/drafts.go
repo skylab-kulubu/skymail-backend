@@ -78,6 +78,7 @@ type Draft struct {
 	graphID string
 	owner   string
 	sent    bool
+	sendID  *uuid.UUID
 }
 
 // GraphID is the draft's id in info@.
@@ -210,6 +211,7 @@ func scanDraft(row pgx.Row) (Draft, error) {
 		}
 	}
 	d.CreatedAt, d.UpdatedAt = d.CreatedAt.UTC(), d.UpdatedAt.UTC()
+	d.sendID = d.LastSendID
 	if d.sent {
 		d.LastSendID = nil
 	}
@@ -261,6 +263,9 @@ func (s *Store) Draft(ctx context.Context, owner string, id int64, sent bool) (D
 
 // Sent says the draft's send may have gone out.
 func (d Draft) Sent() bool { return d.sent }
+
+// SentAs says the draft's send that may have gone out is id.
+func (d Draft) SentAs(id uuid.UUID) bool { return d.sent && d.sendID != nil && *d.sendID == id }
 
 func recipientsJSON(list []graph.Recipient) []byte {
 	out := make([]Recipient, 0, len(list))

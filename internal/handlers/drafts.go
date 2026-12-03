@@ -513,7 +513,7 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 		// Sent: the same key answers its send again; another is a draft
 		// that is no longer one.
 		rec, err := h.service.Store().ByKey(c.Context(), sub, key)
-		if err != nil {
+		if err != nil || !d.SentAs(rec.ID) {
 			return send.ErrDraftNotFound
 		}
 		c.Set("Idempotent-Replayed", "true")
