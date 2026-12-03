@@ -372,14 +372,53 @@ func (p Period) Covers(t time.Time) bool {
 // Periods are the stretches of the given addresses, by address, oldest
 // first; an address never active is missing from the map.
 func (s *Store) Periods(ctx context.Context, list []string) (map[string][]Period, error) {
-	rows, err := s.db.Query(ctx, `
+	return PeriodsOf(ctx, s.db, list)
+}
+
+// Querier is a pool, a connection or a transaction.
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// PeriodsOf are the stretches of the given addresses read through q, by
+// address, oldest first.
+func PeriodsOf(ctx context.Context, q Querier, list []string) (map[string][]Period, error) {
+	periods, err := queryPeriods(ctx, q, `address = ANY($1)`, list)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]Period{}
+	for _, p := range periods {
+		out[p.Address] = append(out[p.Address], p)
+	}
+	return out, nil
+}
+
+// PeriodsOfOwners are the stretches the given people had any address for,
+// by owner, oldest first.
+func PeriodsOfOwners(ctx context.Context, q Querier, owners []string) (map[string][]Period, error) {
+	periods, err := queryPeriods(ctx, q, `owner_sub = ANY($1)`, owners)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string][]Period{}
+	for _, p := range periods {
+		if p.OwnerSub != nil {
+			out[*p.OwnerSub] = append(out[*p.OwnerSub], p)
+		}
+	}
+	return out, nil
+}
+
+func queryPeriods(ctx context.Context, q Querier, where string, arg []string) ([]Period, error) {
+	rows, err := q.Query(ctx, `
 		SELECT address, owner_sub, active_from, active_until FROM address_periods
-		WHERE address = ANY($1) ORDER BY address, active_from, id`, list)
+		WHERE `+where+` ORDER BY address, active_from, id`, arg)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[string][]Period{}
+	var out []Period
 	for rows.Next() {
 		var p Period
 		if err := rows.Scan(&p.Address, &p.OwnerSub, &p.From, &p.Until); err != nil {
@@ -390,7 +429,7 @@ func (s *Store) Periods(ctx context.Context, list []string) (map[string][]Period
 			u := p.Until.UTC()
 			p.Until = &u
 		}
-		out[p.Address] = append(out[p.Address], p)
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }
