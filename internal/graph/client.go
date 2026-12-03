@@ -266,7 +266,7 @@ func (c *Client) do(ctx context.Context, method, link string, payload []byte, li
 			attempt--
 			continue
 		}
-		retry := !isGraph && !errors.Is(err, ErrTooLarge) && !errors.Is(err, errToken)
+		retry := !isGraph && !errors.Is(err, ErrTooLarge) && !errors.Is(err, ErrToken)
 		wait := time.Duration(1<<(attempt-1)) * time.Second
 		if isGraph {
 			switch refused.Status {
@@ -286,15 +286,16 @@ func (c *Client) do(ctx context.Context, method, link string, payload []byte, li
 	}
 }
 
-// errToken marks a failure to get a token: msauth already tried.
-var errToken = errors.New("graph token")
+// ErrToken marks a failure to get a token (msauth already tried; its error
+// names no secret).
+var ErrToken = errors.New("graph token")
 
 func (c *Client) once(ctx context.Context, method, link string, payload []byte, limit int64, prefer string) ([]byte, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w", errToken, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrToken, err)
 	}
 	var reader io.Reader
 	if payload != nil {
