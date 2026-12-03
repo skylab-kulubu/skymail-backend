@@ -231,6 +231,129 @@ func (c *Client) FolderID(ctx context.Context, mailbox, wellKnown string) (strin
 	return folder.ID, nil
 }
 
+// MessageBody is a message's body as info@ keeps it, HTML or text (for
+// showing it; search reads BodyText). ErrGone when the message is no longer
+// there, ErrTooLarge past MaxBody.
+func (c *Client) MessageBody(ctx context.Context, mailbox, id string) (ItemBody, error) {
+	link := c.user(mailbox) + "/messages/" + url.PathEscape(id) + "?$select=body"
+	raw, err := c.get(ctx, link, MaxBody, "")
+	if err != nil {
+		return ItemBody{}, err
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return ItemBody{}, errors.New("graph: a message that is not JSON")
+	}
+	if m.Body == nil {
+		return ItemBody{ContentType: "text"}, nil
+	}
+	return *m.Body, nil
+}
+
+// attachmentSelect are an attachment's properties without its content:
+// each is a property of Graph's attachment type itself (contentId is only
+// a file attachment's, so a list cannot select it).
+const attachmentSelect = "id,name,contentType,size,isInline"
+
+// MaxAttachment is the largest attachment served: what an upload session
+// takes (Graph's limit).
+const MaxAttachment = 150 << 20
+
+// streamTimeout bounds reading one attachment through.
+const streamTimeout = 10 * time.Minute
+
+func (c *Client) attachmentsLink(mailbox, messageID string) string {
+	return c.user(mailbox) + "/messages/" + url.PathEscape(messageID) + "/attachments"
+}
+
+// Attachments are a message's attachments without their content. ErrGone
+// when the message is no longer there.
+func (c *Client) Attachments(ctx context.Context, mailbox, messageID string) ([]Attachment, error) {
+	raw, err := c.get(ctx, c.attachmentsLink(mailbox, messageID)+"?$select="+attachmentSelect, maxMeta, "")
+	if err != nil {
+		return nil, err
+	}
+	var page struct {
+		Value []Attachment `json:"value"`
+	}
+	if err := json.Unmarshal(raw, &page); err != nil {
+		return nil, errors.New("graph: an attachment list that is not JSON")
+	}
+	for i := range page.Value {
+		page.Value[i].ContentBytes = nil
+	}
+	return page.Value, nil
+}
+
+// Attachment is one attachment of a message, its Content-ID and content
+// included; an answer larger than limit bytes is ErrTooLarge. ErrGone when
+// it is not there.
+func (c *Client) Attachment(ctx context.Context, mailbox, messageID, attachmentID string, limit int64) (Attachment, error) {
+	raw, err := c.get(ctx, c.attachmentsLink(mailbox, messageID)+"/"+url.PathEscape(attachmentID), limit, "")
+	if err != nil {
+		return Attachment{}, err
+	}
+	var a Attachment
+	if err := json.Unmarshal(raw, &a); err != nil {
+		return Attachment{}, errors.New("graph: an attachment that is not JSON")
+	}
+	return a, nil
+}
+
+// OpenAttachment is an attachment's content as it comes from Graph ($value),
+// not read into memory; the caller closes it. Past MaxAttachment the read
+// fails with ErrTooLarge. ErrGone when the attachment is not there.
+func (c *Client) OpenAttachment(ctx context.Context, mailbox, messageID, attachmentID string) (io.ReadCloser, error) {
+	link := c.attachmentsLink(mailbox, messageID) + "/" + url.PathEscape(attachmentID) + "/$value"
+	var body io.ReadCloser
+	err := c.retrying(ctx, func() (string, error) {
+		resp, cancel, token, err := c.send(ctx, http.MethodGet, link, nil, "", "*/*", streamTimeout)
+		if err != nil {
+			return token, err
+		}
+		body = &limitedBody{body: resp.Body, cancel: cancel, left: MaxAttachment}
+		return token, nil
+	})
+	var refused *Error
+	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
+		return nil, ErrGone
+	}
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// limitedBody is a response body read to at most left bytes; closing it
+// ends its request.
+type limitedBody struct {
+	body   io.ReadCloser
+	cancel context.CancelFunc
+	left   int64
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.left <= 0 {
+		var probe [1]byte
+		if n, _ := b.body.Read(probe[:]); n > 0 {
+			return 0, ErrTooLarge
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > b.left {
+		p = p[:b.left]
+	}
+	n, err := b.body.Read(p)
+	b.left -= int64(n)
+	return n, err
+}
+
+func (b *limitedBody) Close() error {
+	err := b.body.Close()
+	b.cancel()
+	return err
+}
+
 // get makes a GET with the application's token, retrying as the package
 // comment says, and reads at most limit bytes of the answer. A 404 is
 // ErrGone.
@@ -247,14 +370,29 @@ func (c *Client) get(ctx context.Context, link string, limit int64, prefer strin
 // unavailable Graph or a failed connection (idempotent requests only, which
 // is every request the reader makes), and once with a new token after a 401.
 func (c *Client) do(ctx context.Context, method, link string, payload []byte, limit int64, prefer string) ([]byte, error) {
+	var body []byte
+	err := c.retrying(ctx, func() (string, error) {
+		b, token, err := c.once(ctx, method, link, payload, limit, prefer)
+		body = b
+		return token, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// retrying runs try until it succeeds or may not be tried again (see do);
+// try returns the token it used.
+func (c *Client) retrying(ctx context.Context, try func() (string, error)) error {
 	renewed := false
 	for attempt := 1; ; attempt++ {
-		body, token, err := c.once(ctx, method, link, payload, limit, prefer)
+		token, err := try()
 		if err == nil {
-			return body, nil
+			return nil
 		}
 		if ctx.Err() != nil {
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 		var refused *Error
 		isGraph := errors.As(err, &refused)
@@ -278,10 +416,10 @@ func (c *Client) do(ctx context.Context, method, link string, payload []byte, li
 			}
 		}
 		if !retry || attempt >= maxAttempts || wait > maxRetryWait {
-			return nil, err
+			return err
 		}
 		if err := c.sleep(ctx, wait); err != nil {
-			return nil, err
+			return err
 		}
 	}
 }
@@ -290,12 +428,34 @@ func (c *Client) do(ctx context.Context, method, link string, payload []byte, li
 // names no secret).
 var ErrToken = errors.New("graph token")
 
+// once sends one request and reads at most limit bytes of its answer.
 func (c *Client) once(ctx context.Context, method, link string, payload []byte, limit int64, prefer string) ([]byte, string, error) {
-	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	resp, cancel, token, err := c.send(ctx, method, link, payload, prefer, "application/json", requestTimeout)
+	if err != nil {
+		return nil, token, err
+	}
 	defer cancel()
+	defer resp.Body.Close()
+	var body bytes.Buffer
+	n, err := io.Copy(&body, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, token, fmt.Errorf("graph: read the answer: %w", err)
+	}
+	if n > limit {
+		return nil, token, ErrTooLarge
+	}
+	return body.Bytes(), token, nil
+}
+
+// send makes one request within timeout and answers its response when
+// Graph took it (2xx); the caller reads and closes the body, then calls
+// cancel. A refusal is an *Error with Graph's status and code.
+func (c *Client) send(ctx context.Context, method, link string, payload []byte, prefer, accept string, timeout time.Duration) (*http.Response, context.CancelFunc, string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %w", ErrToken, err)
+		cancel()
+		return nil, nil, "", fmt.Errorf("%w: %w", ErrToken, err)
 	}
 	var reader io.Reader
 	if payload != nil {
@@ -303,10 +463,11 @@ func (c *Client) once(ctx context.Context, method, link string, payload []byte, 
 	}
 	req, err := http.NewRequestWithContext(ctx, method, link, reader)
 	if err != nil {
-		return nil, token, errors.New("graph: a link that is not a URL")
+		cancel()
+		return nil, nil, token, errors.New("graph: a link that is not a URL")
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	// One Prefer header, its preferences separated by commas (RFC 7240).
 	prefs := `IdType="ImmutableId"`
 	if prefer != "" {
@@ -318,16 +479,18 @@ func (c *Client) once(ctx context.Context, method, link string, payload []byte, 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		cancel()
 		// Without the URL: only that Graph did not answer.
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return nil, token, fmt.Errorf("graph: %w", err)
+		return nil, nil, token, fmt.Errorf("graph: %w", err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		cancel()
 		var parsed struct {
 			Error struct {
 				Code string `json:"code"`
@@ -338,17 +501,9 @@ func (c *Client) once(ctx context.Context, method, link string, payload []byte, 
 		if errorCode.MatchString(parsed.Error.Code) {
 			refused.Code = parsed.Error.Code
 		}
-		return nil, token, refused
+		return nil, nil, token, refused
 	}
-	var body bytes.Buffer
-	n, err := io.Copy(&body, io.LimitReader(resp.Body, limit+1))
-	if err != nil {
-		return nil, token, fmt.Errorf("graph: read the answer: %w", err)
-	}
-	if n > limit {
-		return nil, token, ErrTooLarge
-	}
-	return body.Bytes(), token, nil
+	return resp, cancel, token, nil
 }
 
 // retryAfter reads a Retry-After header: seconds, or an HTTP date.

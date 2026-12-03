@@ -4,7 +4,7 @@ SkyMail'in arka ucu: YK üyelerinin kulüp adresleri (`ad.soyad@yildizskylab.com
 
 SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
 
-Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor) ve `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür). Okuma ve gönderim uçları sıradaki biletlerle gelir.
+Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür) ve "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur). Gönderim ve ekip kutusu sıradaki biletlerle gelir.
 
 ## Uçlar
 
@@ -24,6 +24,18 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 | `POST /v1/addresses/{address}/confirm-removed` | Kaldırma istenmiş adres → `removed`. `skymail:manage`. |
 | `DELETE /v1/addresses/{address}` | `pending` atamayı geri al. Yeni adres silinir (karantina yok); `released`/`available`/`removed`'dan yeniden atanmış adres önceki hâline döner, karantina ve kaldırma isteği dahil. `skymail:manage`. |
 | `GET /v1/addresses/exchange-plan` | Takma ad sihirbazının girdisi: eklenecek (`pending`) ve kaldırılacak (kaldırması istenmiş) adresler, `generated_at` ile. `skymail:manage` ya da `skymail:read`. |
+| `GET /v1/me/threads?view=…` | "Benim postalarım"daki konuşmalar, en yenisi önce, sayfalı. Görünüm `inbox` (varsayılan), `starred`, `sent`, `drafts` (bilet 17'ye dek boş), `archive`, `junk`, `trash`; süzgeçler `unread`, `starred`, `has_attachments`, `from`, `to`, `after`, `before`, `page`, `page_size`. Etkin adres gerekir. |
+| `GET /v1/me/threads/{id}` | Konuşmadaki, çağıranın gördüğü iletiler (gövdesiz), eskisi önce. |
+| `GET /v1/me/messages/{id}` | İleti, gövdesi Graph'tan, sunucuda süzülmüş; ekleri ve uzak görselleri (vekil yolları). Açmak okundu yapmaz. |
+| `GET /v1/me/messages/{id}/attachments/{aid}` | Ek, Graph'tan akışla, önbelleksiz; `inline=1` yalnız görselde (PDF indirilir). |
+| `GET /v1/me/messages/{id}/remote-images/{n}` | Gövdedeki n'inci uzak görsel, SkyMail'in vekiliyle. |
+| `POST /v1/me/messages/{id}/{action}` | `read`, `unread`, `star`, `unstar`, `archive`, `unarchive`, `trash`, `restore`: çağıranın kendi durumu. |
+| `POST /v1/me/messages/batch` | Aynı değişiklik birden çok iletiye ya da konuşmaya (`message_ids`, `thread_ids`; en çok 500); hepsi ya da hiçbiri. |
+| `POST /v1/me/trash/empty` | Çöpteki iletileri görünümden kalıcı gizler; `info@`'da kalırlar. |
+| `GET /v1/me/search?q=…` | Tam metin arama (konu, gönderen, Kime/Bilgi, düz metin) + listenin süzgeçleri; konuşma döner. |
+| `GET /v1/me/counts` | Görünüm başına okunmamış konuşma sayısı (rozetler). |
+| `GET /v1/people` | DK: etkin adresi olan herkes. `skymail:read`. |
+| `GET /v1/people/{sub}/threads`, `…/threads/{id}`, `…/messages/{id}`, `…/messages/{id}/attachments/{aid}`, `…/messages/{id}/remote-images/{n}`, `…/search` | DK: bir kişinin "Benim postalarım"ı, salt okur; açış denetim kaydına. `skymail:read`. |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (OpenAPI 3.1, `docs/` koddaki açıklamalardan üretilir). |
 
 ### Kimlik
@@ -95,6 +107,35 @@ Kulüp alan adındaki adresler karşılaştırılırken yerel kısım ilk `+`'da
 
 `skymail_reader_polls_total{result=ok|failed|skipped}`, `skymail_reader_messages_total{result=indexed|duplicate|known|draft|outbox|before_opening|gone|body_too_large|junk_changed|unindexable|would_index}`, `skymail_reader_classified_total{class=person|team|person_team}`, `skymail_reader_hints_total{hint=bcc|released_address}`, `skymail_reader_reconciliations_total`, `skymail_reader_lag_seconds` (son dizine alınan en yeni iletinin gelişinden dizine girişine), `skymail_reader_last_success_timestamp_seconds`; hepsi `mode` etiketiyle.
 
+### Benim postalarım: okuma uçları
+
+SPEC §6.4–6.6, bilet 14; `internal/mail`, `internal/mailhtml`, `internal/imageproxy`, `internal/handlers/mail.go`.
+
+**Kim:** `/v1/me/...` posta uçlarını çağıranın **etkin** (`active`) kulüp adresi açar; her istekte bakılır, rol değil (kulüp e-postası kararı). Adres bırakılınca hemen 403 `mail.no_active_address` (token beklenmez). Rolsüz token'ın kimlik denetiminden geçmesi bilet 35'te. DK (`skymail:read`) `/v1/people/{sub}/...` ile etkin adresi olan ya da olmuş herkesin görünümünü okur; YK dahil başka kimse başkasının görünümünü okuyamaz. DK başkasının görünümünü yalnız okur: `/v1/people` altında her yazma isteği 403. "Benim postalarım" çağıranın kendisinindir: adresi olan DK üyesi kendi postasında durumları herkes gibi değiştirir. Hiçbir GET durum değiştirmez; açmak okundu yapmaz.
+
+**Gizlilik:**
+- Her ileti kendi `access` satırıyla süzülür; `thread_id` görünürlük vermez. Sahte `References` ya da ikinci kopya (`duplicate_of`) başkasının iletisini konuşmaya katsa da o ileti listede, konuşmada, sayıda ve aramada yoktur.
+- Konuşmanın satırı (son ileti, zamanı, sayılar) görünümün gördüğü iletilerden hesaplanır; `threads.last_message_at` gösterilmez.
+- Görülmeyen ileti, konuşma, ek ve durum isteği 404 `mail.not_found`: başkasının iletisi olmayan iletiden ayırt edilmez. Toplu değişiklikte biri görülmüyorsa hiçbiri değişmez.
+- Bcc listesi yalnız gönderene, kendi görünümünde gösterilir (DK'ya ve Bcc alıcısına gösterilmez); aramaya da girmez. `via` ("neden görüyorum") yalnız görünümün sahibine.
+- Gönderilmiş: görünümün gönderdiği (Gönderilmiş Öğeler'deki kopya, `via` `sent` ya da `from`). Kutuya dönen ve From'u kişinin adresi olan kopya (`via=from`, gelen) "Gelen"dedir: From taklit edilebilir.
+
+**Görünümler** (bir konuşma, gördüğü iletilerden biri o görünümdeyse görünür): Gelen = alınan, arşivlenmemiş, gereksiz ve çöp değil; Yıldızlı; Gönderilmiş; Arşiv; Gereksiz (SCL ≥ 5 ya da Gereksiz klasörü); Çöp; Taslaklar bilet 17'de. Çöpteki konuşma satırı yalnız çöpteki iletileri sayar, öbürleri çöptekileri saymaz.
+
+**Durum:** `message_states (message_id, view, read_at, starred_at, archived_at, trashed_at, hidden_at)`, görünüm başına (ekip görünümü bilet 18'de aynı tabloyu kullanır); `access` satırına bağlı, o gidince gider. `info@`'daki Exchange durumu değişmez. "Çöpü boşalt" `hidden_at` yazar: ileti o görünümde bir daha görünmez, geri alınamaz; `info@`'dan ve öbür görünümlerden silinmez. DK, kişinin çöpü boşaltarak gizlediği iletiyi o kişinin çöpünde `hidden: true` işaretiyle görmeye devam eder (denetim; açışı denetim kaydına yazılır).
+
+**Arama:** `messages.search` (üretilmiş `tsvector`, GIN): konu (A), gönderen ve Kime/Bilgi adları ve adresleri (B; adres parçalarıyla), düz metin gövde (C); `simple` sözlük, Türkçe harfler katlanır (`skymail_fold`: ç→c, ğ→g, ı/I/İ→i, ö→o, ş→s, ü→u). Sorgu `websearch_to_tsquery` (sözcükler, "öbek", OR, -sözcük). Varsayılan: gereksiz ve çöp dışındaki her görünüm; `view` ile tek görünüm.
+
+**Gövde süzgeci** (`internal/mailhtml`, SPEC §6.6): izin listesi (öğe, öznitelik, stil özelliği); betik, olay özniteliği, form, çerçeve, SVG/MathML içerikleriyle atılır. Bağlantı yalnız `http`, `https`, `mailto` ve SkyMail'in kendi sitesi (`mail.`, `sandbox-mail.`) dışı; ana makine adı karşılaştırmadan önce DNS'in okuduğu biçime çevrilir (IDNA/UTS 46: tam genişlikli harf ve nokta, yumuşak tire, sondaki nokta; okunamayan ad atılır) ve bağlantı o biçimle yazılır; `target=_blank rel="noopener noreferrer nofollow"`. Göreli ve aynı site adresleri, `srcset`, `background`, CSS `url()` (kodlanmışı dahil: ters bölü ve izinli olmayan işlev geçmez) atılır. `cid:` görseli ekin yoluna (`…/attachments/{aid}?inline=1`) çevrilir; uzak görselin `src`'si yoktur, `data-skymail-remote-src` vekil yolunu taşır (ön yüz "Görselleri göster"de `src`'ye koyar; varsayılan kapalı). Kulüp alan adındaki görseller hiç alınmaz. HTML'deki bütün yollar `/v1/` ile başlar: ön yüzün sunucusu kendi önekine çevirir.
+
+**Ekler:** içerik türü Graph'ınki yalnız izin listesindeyse (PNG, JPEG, GIF, WebP, PDF), yoksa `application/octet-stream`; `X-Content-Type-Options: nosniff`; `Cache-Control: no-store`; `inline=1` yalnız görselde (PNG, JPEG, GIF, WebP), PDF ve öbürü `Content-Disposition: attachment` (PDF ön izlemesi bilet 23); PDF dışındaki yanıtlarda `Content-Security-Policy: sandbox`. Dosya adından biçim karakterleri (Unicode Cf: yön denetimleri U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, sıfır genişlikliler, yumuşak tire) ve denetim karakterleri atılır. Liste `$select=id,name,contentType,size,isInline` ile içeriksiz okunur; gövde `cid:` andığında satır içi ekler tek tek okunup `contentId` eşlenir (en çok 20).
+
+**Uzak görsel vekili** (`internal/imageproxy`; bilet 23'ün 03.12 kararı): yalnız iletinin kendi gövdesindeki adresler (istemci adres veremez). Kulüp alan adı (her yazımıyla) ilk istekte ve her yönlendirmede reddedilir. Bağlanılan adres bağlanırken denetlenir: yalnız genel internet (loopback, özel, link-local, site-local, CGNAT, çok noktaya yayın, belgeleme, NAT64, 6to4 ve rölesi, IPv4 uyumlu/çevrilmiş IPv6, IETF ayrılmış … değil), port 80/443, vekil yok, çerez ve referrer yok, en çok 3 yönlendirme, 10 sn. Yanıt baytlarıyla PNG, JPEG, GIF ya da WebP olmalı (SVG değil), en çok 5 MB. Gövdedeki adresler 15 dk bellekte tutulur.
+
+**DK denetim kaydı:** DK'nın her konuşma, ileti, ek ve uzak görsel açışı, içerik verilmeden önce `audit_log`'a: `mail.thread_opened`, `mail.message_opened`, `mail.attachment_opened`, `mail.remote_image_opened`; `target` `message:<id>` ya da `thread:<id>`, ayrıntıda görünüm (ve ek kimliği ya da görsel numarası). Listesi ve araması da (Microsoft Purview'daki SearchQueryInitiated kalıbı): `mail.threads_listed` (görünüm, klasör, sayfa, süzgeçler) ve `mail.searched` (görünüm, arama metni `q`, klasör, süzgeçler), `target` görünüm. `actor_sub` DK. Yazılamazsa içerik verilmez. Kişinin kendi okuması ve araması yazılmaz.
+
+**Graph:** gövde ve ekler her açışta Graph'tan (`SKYMAIL_GRAPH`); ileti `info@`'da yoksa dizindeki düz metin `body_unavailable: true` ile döner; Graph cevap vermezse 503 (`Retry-After: 5`). `SKYMAIL_GRAPH=graph`, okuyucu kapalı ve sertifika yokken gövde ve ekler 503.
+
 ### Sahte Graph
 
 `SKYMAIL_GRAPH=fake` (`internal/graph/fakegraph`): bellek içi `info@` kutusu, Graph'ın HTTP dilini süreç içinde konuşur; gerçek `internal/graph` istemcisi ona karşı çalışır. Liste sorgusu (`$filter`, `$orderby`, `$select`, `$expand`, `$top`, `$skip`), taslak, `sendMail`, `send`, `createReply`/`createReplyAll`/`createForward`, ek (doğrudan en çok 3 MB, 3–150 MB upload session), ileti en çok 25 MB. Kiracı denemesinin bulguları: takma ad gönderebilir, başka adres `ErrorSendAsDenied`; `from` yazılmayan yanıt `info@`'dan, yeni `conversationId` ile (D2); kutuya Bcc ile gelen kopyada takma ad yok, yalnız `X-MS-Exchange-Organization-Recipient-P2-Type: Bcc` (D3); gönderim UUID'si yalnız gönderilmiş kopyada. Sandbox'ta takma ad sihirbazı koşmadığı için alan adındaki her adres takma addır. Kutu bellektedir: görev yeniden başlayınca boşalır, dizin kalır.
@@ -112,7 +153,7 @@ Kulüp alan adındaki adresler karşılaştırılırken yerel kısım ilk `+`'da
 | `TRUSTED_PROXY_RANGES` | | özel ve loopback aralıkları | `X-Forwarded-For`'una inanılan vekil aralıkları (virgülle CIDR ya da adres). |
 
 | `SKYMAIL_READER` | | `off` | Okuyucu: `off`, `dry-run` (okur ve sınıflar, yalnız kendi yerini yazar; sayaçlar ne dizine gireceğini söyler) ya da `on`. Başka değer başlatmayı durdurur. |
-| `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
+| `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 
 ## Yerelde çalıştırma
 
