@@ -289,7 +289,7 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 					recipients, external_recipients, attachments, size_bytes, created_at, last_attempt_at, updated_at)
 				VALUES ($1, $2, $3, 'sending', $4, $5, $6, $7, $8, $9, $10, $10, $10)
 				RETURNING `+sendColumns,
-				uuid.New(), sub, p.From, key, p.Hash, p.Recipients, p.External, len(p.Files), p.Size, now))
+				uuid.New(), sub, p.From, key, p.Hash, p.Recipients, p.External, len(p.Files)+p.carried, p.Size, now))
 		}
 		if err != nil {
 			return err

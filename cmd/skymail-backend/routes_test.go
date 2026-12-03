@@ -258,6 +258,11 @@ func TestBodyLimitsByRoute(t *testing.T) {
 		{"/v1/me/messages?x=1", 20 << 20, 401},
 		{"/v1/me/messages", handlers.MaxSendRequest, 401},
 		{"/v1/me/messages", handlers.MaxSendRequest + 1, 413},
+		// A reply, a reply to all and a forward take attachments too.
+		{"/v1/me/messages/42/reply", 20 << 20, 401},
+		{"/v1/me/messages/42/reply-all", 20 << 20, 401},
+		{"/v1/me/messages/42/forward", handlers.MaxSendRequest + 1, 413},
+		{"/v1/me/messages/42/forward", 20 << 20, 401},
 		// Written otherwise than its route: the small limit.
 		{"/v1/me/messages/", 2 << 20, 413},
 		{"/v1/me/messages/42/read", 2 << 20, 413},

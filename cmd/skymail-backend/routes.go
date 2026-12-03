@@ -118,6 +118,14 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Get("/me/messages/:id/remote-images/:n", h.Own, h.RemoteImage)
 		v1.Get("/me/search", h.Own, h.Search)
 		v1.Get("/me/counts", h.Own, h.Counts)
+		if sh := deps.Send; sh != nil {
+			// Replying and forwarding (ticket 16), before the changes of
+			// state, whose path they share.
+			v1.Get("/me/messages/:id/compose", h.Own, sh.Compose)
+			v1.Post("/me/messages/:id/reply", h.Own, sh.Reply)
+			v1.Post("/me/messages/:id/reply-all", h.Own, sh.ReplyAll)
+			v1.Post("/me/messages/:id/forward", h.Own, sh.Forward)
+		}
 		v1.Post("/me/messages/batch", h.Own, h.Batch)
 		v1.Post("/me/messages/:id/:action", h.Own, h.SetState)
 		v1.Post("/me/trash/empty", h.Own, h.EmptyTrash)
@@ -150,6 +158,9 @@ func newApp(deps appDeps) *fiber.App {
 // Patterns as the routes', a :name segment matching any one segment.
 var largeBodies = []bodyRoute{
 	{fiber.MethodPost, "/v1/me/messages", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/me/messages/:id/reply", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/me/messages/:id/reply-all", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/me/messages/:id/forward", handlers.MaxSendRequest},
 }
 
 type bodyRoute struct {

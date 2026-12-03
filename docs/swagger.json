@@ -360,6 +360,64 @@
                 },
                 "type": "object"
             },
+            "handlers.ReplyRequest": {
+                "properties": {
+                    "bcc": {
+                        "items": {
+                            "$ref": "#/components/schemas/send.Recipient"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "body": {
+                        "$ref": "#/components/schemas/send.Body"
+                    },
+                    "cc": {
+                        "items": {
+                            "$ref": "#/components/schemas/send.Recipient"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "from": {
+                        "description": "From is the caller's own active club address (the default).",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "importance": {
+                        "enum": [
+                            "low",
+                            "normal",
+                            "high"
+                        ],
+                        "type": "string"
+                    },
+                    "original_attachments": {
+                        "description": "OriginalAttachments (a forward only): the ids of the original's\nattachments to carry (GET /v1/me/messages/{id}: attachments[].id);\nleft out, every one but the inline images.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "quote": {
+                        "description": "Quote: the original, made safe on the server, goes below the text\n(default true).",
+                        "type": "boolean"
+                    },
+                    "subject": {
+                        "example": "RE: Sponsorluk görüşmesi",
+                        "type": "string"
+                    },
+                    "to": {
+                        "items": {
+                            "$ref": "#/components/schemas/send.Recipient"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
             "handlers.SendRequest": {
                 "properties": {
                     "bcc": {
@@ -740,6 +798,7 @@
                 "type": "object"
             },
             "send.Body": {
+                "description": "Body is the sender's own text; the original goes below it.",
                 "properties": {
                     "content": {
                         "example": "\u003cp\u003eMerhaba\u003c/p\u003e",
@@ -752,6 +811,61 @@
                         ],
                         "example": "html",
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "send.CarriedAttachment": {
+                "properties": {
+                    "content_type": {
+                        "example": "application/pdf",
+                        "type": "string"
+                    },
+                    "id": {
+                        "type": "string"
+                    },
+                    "name": {
+                        "example": "rapor.pdf",
+                        "type": "string"
+                    },
+                    "size": {
+                        "example": 48213,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "send.Compose": {
+                "properties": {
+                    "attachments": {
+                        "description": "Attachments are the original's attachments a forward carries (none\nfor a reply).",
+                        "items": {
+                            "$ref": "#/components/schemas/send.CarriedAttachment"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "cc": {
+                        "items": {
+                            "$ref": "#/components/schemas/send.Recipient"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "from": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "subject": {
+                        "example": "RE: Sponsorluk görüşmesi",
+                        "type": "string"
+                    },
+                    "to": {
+                        "items": {
+                            "$ref": "#/components/schemas/send.Recipient"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
                     }
                 },
                 "type": "object"
@@ -2203,6 +2317,298 @@
                 ]
             }
         },
+        "/v1/me/messages/{id}/compose": {
+            "get": {
+                "description": "The defaults of a reply (mode reply), a reply to all (reply-all) or a forward (forward) of a message the caller sees (anyone else's: 404 mail.not_found): what POST /v1/me/messages/{id}/{mode} sends with for what its request leaves out. from the caller's own address; to and cc as the reply routes say (the original's Reply-To read from info@); the subject with \"RE: \" or \"FW: \"; for a forward the attachments it carries by default (the original's file attachments but the inline images). The composer shows these to the person; the original itself is GET /v1/me/messages/{id}. Nothing is written. info@ no longer has it: 409 mail.original_gone.",
+                "parameters": [
+                    {
+                        "description": "The message's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "reply, reply-all or forward",
+                        "in": "query",
+                        "name": "mode",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "reply",
+                                "reply-all",
+                                "forward"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Compose"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.original_gone"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "What a reply or a forward is sent with",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/forward": {
+            "post": {
+                "description": "As the reply (POST /v1/me/messages/{id}/reply), through Graph's createForward: to whom the request says (no default: 400 mail.no_recipients), subject \"FW: …\", the original quoted below the text. The original's attachments are carried again, never as Graph copies them: original_attachments names the ones to carry (GET /v1/me/messages/{id}: attachments[].id; left out, every one but the inline images), each read from info@ and checked as a new attachment (programs and scripts by name and by content: 400 mail.attachment_blocked, params.attachment_id when the name says so; a missing one or one that is not a file 400 mail.bad_attachment), within the message's 25 MB and 25 attachments with the caller's own.",
+                "parameters": [
+                    {
+                        "description": "The message's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "A new key per message (a UUID)",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "body",
+                                        "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "as the reply; mail.attachment_blocked, mail.bad_attachment (params.attachment_id)"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address, mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.idempotency_key_reused"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Forward",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
         "/v1/me/messages/{id}/remote-images/{n}": {
             "get": {
                 "description": "The nth remote image of the message's body (remote_images), fetched by SkyMail (SPEC §6.6; ticket 23's 03.12 decision): the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.",
@@ -2274,6 +2680,368 @@
                     }
                 ],
                 "summary": "A remote image of my message, through SkyMail",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/reply": {
+            "post": {
+                "description": "Replies to a message the caller sees in \"Benim postalarım\" (an access row of their own; anyone else's, or one that does not exist, is 404 mail.not_found, nothing sent), from their own active club address (SPEC §7.1, ticket 16): Graph's createReply with from written out (D2), Exchange writing In-Reply-To and References (the reply joins the conversation), then the draft set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose): from the caller's address; to the original's sender (its Reply-To when it has one; for one's own message, whom it went to), the caller's own address and info@ left out; subject \"RE: …\". body is the caller's text (HTML through the allow-list, or text); the original goes below it unless quote is false: its header lines written by SkyMail from the original (Kimden, Gönderildi, Kime, Bilgi, Konu; never its Bcc), its body made safe on the server through the same allow-list (no script, event, form or frame; its inline images are not carried; one past 2 MB left out, a line says so). The quote counts in the message's size and the person's and the mailbox's bytes. Only the caller's attachments go (multipart attachments parts): what Graph puts on the draft (the original's inline images) is taken off, and the draft is read again before it is sent: one with an attachment SkyMail did not put on it is not sent (502 mail.send_failed, the draft deleted). Everything else is a new message's (POST /v1/me/messages): Idempotency-Key, the person's and the mailbox's limits, one send at a time, the from check before the send and after it (the reader), the answers and errors. The original no longer in info@: 409 mail.original_gone.",
+                "parameters": [
+                    {
+                        "description": "The message's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "A new key per message (a UUID)",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "body",
+                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_message, mail.no_recipients, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.too_many_attachments, mail.attachment_blocked, mail.bad_attachment, mail.idempotency_key_required"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address, mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.idempotency_key_reused"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Reply",
+                "tags": [
+                    "Mail"
+                ]
+            }
+        },
+        "/v1/me/messages/{id}/reply-all": {
+            "post": {
+                "description": "As the reply (POST /v1/me/messages/{id}/reply), through Graph's createReplyAll: by default to the original's sender (its Reply-To when it has one) and its To, cc its Cc; the caller's own address and info@ left out (plus tags too), the other club addresses kept (they are people of the conversation). The lists the request gives are used as they are.",
+                "parameters": [
+                    {
+                        "description": "The message's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "A new key per message (a UUID)",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "body",
+                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "as the reply"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address, mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.idempotency_key_reused"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Reply to all",
                 "tags": [
                     "Mail"
                 ]

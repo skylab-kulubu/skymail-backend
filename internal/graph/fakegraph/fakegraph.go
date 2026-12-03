@@ -85,6 +85,9 @@ type Server struct {
 	delay time.Duration
 	// ignoreFrom: sends go out from the mailbox whatever their from says.
 	ignoreFrom bool
+	// attachmentPage: a message's attachment list comes in pages of this
+	// many (0: one page).
+	attachmentPage int
 }
 
 type item struct {
@@ -209,6 +212,14 @@ func (s *Server) DeliveryDelay(d time.Duration) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.delay = d.Truncate(time.Second)
+}
+
+// PageAttachments lists a message's attachments n at a time, the next page
+// behind @odata.nextLink, as Graph may (0: all in one page).
+func (s *Server) PageAttachments(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.attachmentPage = n
 }
 
 // IgnoreFrom makes sends go out from the mailbox itself whatever their
@@ -554,11 +565,37 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, id string, rest
 			a.ContentBytes = nil
 			list[i] = a
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"value": list})
+		body := map[string]any{"value": list}
+		if n := s.attachmentPage; n > 0 {
+			skip, _ := strconv.Atoi(r.URL.Query().Get("$skip"))
+			skip = min(max(skip, 0), len(list))
+			body["value"] = list[skip:min(skip+n, len(list))]
+			if skip+n < len(list) {
+				next := *r.URL
+				nq := next.Query()
+				nq.Set("$skip", strconv.Itoa(skip+n))
+				next.RawQuery = nq.Encode()
+				body["@odata.nextLink"] = next.String()
+			}
+		}
+		writeJSON(w, http.StatusOK, body)
 	case len(rest) == 1 && rest[0] == "attachments" && r.Method == http.MethodPost:
 		s.addAttachment(w, r, it)
 	case len(rest) == 2 && rest[0] == "attachments" && rest[1] == "createUploadSession" && r.Method == http.MethodPost:
 		s.createUploadSession(w, r, it)
+	case len(rest) == 2 && rest[0] == "attachments" && r.Method == http.MethodDelete:
+		if !it.msg.Draft() {
+			graphError(w, http.StatusBadRequest, "ErrorInvalidOperation", "Attachments are taken off drafts.")
+			return
+		}
+		n := len(it.attachments)
+		it.attachments = slices.DeleteFunc(it.attachments, func(a graph.Attachment) bool { return a.ID == rest[1] })
+		if len(it.attachments) == n {
+			graphError(w, http.StatusNotFound, "ErrorItemNotFound", "The attachment was not found.")
+			return
+		}
+		it.msg.HasAttachments = ptr(len(it.attachments) > 0)
+		w.WriteHeader(http.StatusNoContent)
 	case len(rest) >= 2 && rest[0] == "attachments" && r.Method == http.MethodGet:
 		for _, a := range it.attachments {
 			if a.ID != rest[1] {
@@ -1044,7 +1081,7 @@ func (s *Server) createResponse(w http.ResponseWriter, r *http.Request, it *item
 		subject = *orig.Subject
 	}
 	d := graph.Message{From: from, Body: &graph.ItemBody{ContentType: "html",
-		Content: "<div>" + body.Comment + "</div><hr><div>" + bodyHTML(orig.Body) + "</div>"}}
+		Content: "<div>" + body.Comment + "</div><hr>" + quoteHeader(orig) + "<div>" + bodyHTML(orig.Body) + "</div>"}}
 	var attachments []graph.Attachment
 	switch kind {
 	case "createForward":
@@ -1053,6 +1090,13 @@ func (s *Server) createResponse(w http.ResponseWriter, r *http.Request, it *item
 		attachments = s.attachmentsOf(it.attachments)
 	default:
 		d.Subject = ptr("RE: " + subject)
+		// Exchange keeps the inline images the quote shows.
+		for _, a := range it.attachments {
+			if a.IsInline {
+				attachments = append(attachments, a)
+			}
+		}
+		attachments = s.attachmentsOf(attachments)
 		to := orig.ReplyTo
 		if len(to) == 0 && orig.From != nil {
 			to = []graph.Recipient{*orig.From}
@@ -1075,6 +1119,27 @@ func (s *Server) createResponse(w http.ResponseWriter, r *http.Request, it *item
 	id := s.add(draft, attachments)
 	out, _ := s.render(s.items[id], r)
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// quoteHeader is the original's header lines as Exchange writes them above
+// the quote: on the sender's own copy its Bcc too.
+func quoteHeader(m graph.Message) string {
+	line := func(label string, list []graph.Recipient) string {
+		if len(list) == 0 {
+			return ""
+		}
+		return "<b>" + label + ":</b> " + strings.Join(graph.Addresses(list), "; ") + "<br>"
+	}
+	from := []graph.Recipient{}
+	if m.From != nil {
+		from = append(from, *m.From)
+	}
+	subject := ""
+	if m.Subject != nil {
+		subject = *m.Subject
+	}
+	return `<div id="divRplyFwdMsg"><font face="Calibri">` + line("From", from) + line("To", m.ToRecipients) +
+		line("Cc", m.CcRecipients) + line("Bcc", m.BccRecipients) + "<b>Subject:</b> " + subject + "</font></div>"
 }
 
 func bodyHTML(b *graph.ItemBody) string {
