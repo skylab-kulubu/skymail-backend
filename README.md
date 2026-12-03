@@ -22,8 +22,8 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me` ve a
 | `POST /v1/addresses/{address}/release` | `active` → `released` (12 ay karantina). `skymail:manage`. |
 | `POST /v1/addresses/{address}/request-removal` | `released`/`available` adresin takma adının Exchange'ten kaldırılmasını iste. `skymail:manage`. |
 | `POST /v1/addresses/{address}/confirm-removed` | Kaldırma istenmiş adres → `removed`. `skymail:manage`. |
-| `DELETE /v1/addresses/{address}` | `pending` atamayı geri al (Exchange'e hiç eklenmedi; karantina yok). `skymail:manage`. |
-| `GET /v1/addresses/exchange-plan` | Takma ad sihirbazının girdisi: eklenecek (`pending`) ve kaldırılacak (kaldırması istenmiş) adresler. `skymail:manage`. |
+| `DELETE /v1/addresses/{address}` | `pending` atamayı geri al. Yeni adres silinir (karantina yok); `released`/`available`/`removed`'dan yeniden atanmış adres önceki hâline döner, karantina ve kaldırma isteği dahil. `skymail:manage`. |
+| `GET /v1/addresses/exchange-plan` | Takma ad sihirbazının girdisi: eklenecek (`pending`) ve kaldırılacak (kaldırması istenmiş) adresler, `generated_at` ile. `skymail:manage` ya da `skymail:read`. |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (OpenAPI 3.1, `docs/` koddaki açıklamalardan üretilir). |
 
 ### Kimlik
@@ -38,7 +38,7 @@ Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın
 
 ### Adres eşlemesi
 
-Kulüp adresi `ad.soyad@yildizskylab.com`, `info@`'nun Exchange takma adıdır (SPEC §5, ADR-0100 karar 3). Tablo `addresses`; adres küçük harf, harf/rakam/nokta/tire, `@`'ten önce en çok 64, yalnız `yildizskylab.com` (veritabanında da CHECK). Kulübün işlev adları (`info`, `postmaster`, `yk`, `dk` …) kişiye verilmez (400 `address.reserved`). Kişi başına en çok bir `pending` ya da `active` adres (benzersiz dizin).
+Kulüp adresi `ad.soyad@yildizskylab.com`, `info@`'nun Exchange takma adıdır (SPEC §5, ADR-0100 karar 3). Tablo `addresses`; adres küçük harf, harf/rakam/nokta/tire, `@`'ten önce en çok 64, yalnız `yildizskylab.com` (veritabanında da CHECK). Kulübün işlev adları ve kiracıdaki kutular (`info`, `postmaster`, `yk`, `dk`, `bildirim`, `kvkk` …) kişiye verilmez (400 `address.reserved`). Kişi başına en çok bir `pending` ya da `active` adres (benzersiz dizin).
 
 | Durum | Anlamı | Nereden |
 |---|---|---|

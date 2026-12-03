@@ -48,12 +48,12 @@ func QuarantineEnd(t time.Time) time.Time {
 // maxLocalPart is RFC 5321's limit on the part before the @.
 const maxLocalPart = 64
 
-// Reserved are the club's function names: never a person's address (SPEC §5,
-// ADR-0100 decision 2).
+// Reserved are the club's function names, and the mailboxes the tenant has
+// (bildirim, kvkk): never a person's address (SPEC §5, ADR-0100 decision 2).
 var Reserved = []string{
 	"info", "admin", "administrator", "postmaster", "abuse", "hostmaster", "webmaster",
 	"noreply", "no-reply", "security", "hesap", "bilgi", "skylab", "duyuru", "yk", "dk",
-	"iletisim", "destek", "privacy", "mail",
+	"iletisim", "destek", "privacy", "mail", "bildirim", "kvkk",
 }
 
 var localPart = regexp.MustCompile(`^[a-z0-9]+([.-][a-z0-9]+)*$`)

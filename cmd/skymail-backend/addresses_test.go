@@ -126,7 +126,6 @@ func TestAddressRoutes(t *testing.T) {
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/request-removal", ""},
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/confirm-removed", ""},
 			{"DELETE", "/v1/addresses/kagan.kivanc@yildizskylab.com", ""},
-			{"GET", "/v1/addresses/exchange-plan", ""},
 		}
 		for _, r := range writes {
 			for _, sub := range []string{subUse, subDK, subNoRole} {
@@ -138,10 +137,13 @@ func TestAddressRoutes(t *testing.T) {
 				t.Errorf("%s %s without a token: %d", r.method, r.path, status)
 			}
 		}
-		// The list: YK and DK (read-only); not use alone, not without a role.
-		for sub, want := range map[string]int{subYK: 200, subDK: 200, subUse: 403, subNoRole: 403} {
-			if status, _ := c.do("GET", "/v1/addresses", sub, ""); status != want {
-				t.Errorf("GET /v1/addresses as %s: %d, want %d", sub, status, want)
+		// The list and the plan: YK and DK (read-only); not use alone, not
+		// without a role.
+		for _, path := range []string{"/v1/addresses", "/v1/addresses/exchange-plan"} {
+			for sub, want := range map[string]int{subYK: 200, subDK: 200, subUse: 403, subNoRole: 403} {
+				if status, _ := c.do("GET", path, sub, ""); status != want {
+					t.Errorf("GET %s as %s: %d, want %d", path, sub, status, want)
+				}
 			}
 		}
 		// My address: use only.

@@ -232,6 +232,71 @@ func TestStore(t *testing.T) {
 		}
 	})
 
+	t.Run("cancelling a reassignment restores the quarantine", func(t *testing.T) {
+		const addr = "geri.donen@yildizskylab.com"
+		const a, b = "a0a0a0a0-a0a0-4a0a-8a0a-a0a0a0a0a0a0", "b0b0b0b0-b0b0-4b0b-8b0b-b0b0b0b0b0b0"
+		mustAssignActive(t, store, addr, a, t0)
+		released, err := store.Release(ctx, yk1, addr, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		asked, err := store.RequestRemoval(ctx, yk2, addr, t0.Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A comes back while removal was asked: pending, the alias may be gone.
+		back, err := store.Assign(ctx, yk1, addr, a, t0.Add(2*time.Hour))
+		if err != nil || back.State != addresses.StatePending || back.QuarantineUntil != nil {
+			t.Fatalf("take back: %+v %v", back, err)
+		}
+		if err := store.Cancel(ctx, yk1, addr); err != nil {
+			t.Fatal(err)
+		}
+		found, err := store.Lookup(ctx, []string{addr})
+		row := found[addr]
+		if err != nil || row.State != addresses.StateReleased || *row.OwnerSub != a ||
+			!row.QuarantineUntil.Equal(*released.QuarantineUntil) || !row.ReleasedAt.Equal(*released.ReleasedAt) ||
+			!row.RemovalRequestedAt.Equal(*asked.RemovalRequestedAt) || *row.RemovalRequestedBy != yk2 ||
+			!row.ExchangeConfirmedAt.Equal(t0) {
+			t.Fatalf("restored: %+v %v", row, err)
+		}
+		// The quarantine still holds: B cannot have A's mail.
+		if _, err := store.Assign(ctx, yk1, addr, b, t0.Add(3*time.Hour)); !errors.Is(err, addresses.ErrQuarantined) {
+			t.Fatalf("B during A's quarantine: %v", err)
+		}
+		if plan, _ := store.Plan(ctx, t0); !planRemoves(plan, addr) || planAdds(plan, addr) {
+			t.Fatalf("the removal request is not back in the plan: %+v", plan)
+		}
+		// Removed, then A again and cancelled: removed again.
+		if _, err := store.ConfirmRemoved(ctx, yk1, addr, t0.Add(4*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Assign(ctx, yk1, addr, a, t0.Add(5*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Cancel(ctx, yk1, addr); err != nil {
+			t.Fatal(err)
+		}
+		found, _ = store.Lookup(ctx, []string{addr})
+		if row := found[addr]; row.State != addresses.StateRemoved || row.QuarantineUntil == nil || row.RemovedAt == nil {
+			t.Fatalf("restored removed: %+v", row)
+		}
+		if _, err := store.Assign(ctx, yk1, addr, b, t0.Add(6*time.Hour)); !errors.Is(err, addresses.ErrQuarantined) {
+			t.Fatalf("B after the second cancel: %v", err)
+		}
+		// Confirmed in Exchange, the history is dropped.
+		if _, err := store.Assign(ctx, yk1, addr, a, t0.Add(7*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ConfirmExchange(ctx, yk1, addr, t0.Add(8*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		var previous *string
+		if err := db.Pool.QueryRow(ctx, `SELECT previous::text FROM addresses WHERE address = $1`, addr).Scan(&previous); err != nil || previous != nil {
+			t.Fatalf("previous after confirm: %v %v", previous, err)
+		}
+	})
+
 	t.Run("refused addresses", func(t *testing.T) {
 		for addr, want := range map[string]error{
 			"info@yildizskylab.com":         addresses.ErrReserved,

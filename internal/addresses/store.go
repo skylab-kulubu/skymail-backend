@@ -156,12 +156,14 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 				RETURNING `+columns, address, owner, state, actor, now))
 		} else {
 			// Back to active keeps when Exchange was confirmed; back to
-			// pending waits for a new confirmation.
+			// pending waits for a new confirmation and keeps the row as it
+			// was in previous, for Cancel to restore.
 			out, err = scan(tx.QueryRow(ctx, `
-				UPDATE addresses SET owner_sub = $2, state = $3, assigned_by = $4, assigned_at = $5,
-					exchange_confirmed_at = CASE WHEN $3 = 'active' THEN coalesce(exchange_confirmed_at, $5) END,
+				UPDATE addresses a SET owner_sub = $2, state = $3, assigned_by = $4, assigned_at = $5,
+					exchange_confirmed_at = CASE WHEN $3 = 'active' THEN coalesce(a.exchange_confirmed_at, $5) END,
 					released_at = NULL, quarantine_until = NULL,
-					removal_requested_at = NULL, removal_requested_by = NULL, removed_at = NULL
+					removal_requested_at = NULL, removal_requested_by = NULL, removed_at = NULL,
+					previous = CASE WHEN $3 = 'pending' THEN to_jsonb(a) - 'previous' END
 				WHERE address = $1
 				RETURNING `+columns, address, owner, state, actor, now))
 		}
@@ -187,18 +189,35 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 func (s *Store) ConfirmExchange(ctx context.Context, actor, address string, now time.Time) (Address, error) {
 	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, _ Address) (Address, map[string]any, error) {
 		a, err := scan(tx.QueryRow(ctx, `
-			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2
+			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL
 			WHERE address = $1 RETURNING `+columns, address, now))
 		return a, nil, err
 	})
 }
 
-// Cancel takes back a pending assignment: the alias was never confirmed in
-// Exchange, so the address is not kept (a typo is not quarantined).
+// Cancel takes back a pending assignment. An address SkyMail never had
+// before goes (its alias was never confirmed in Exchange, so a typo is not
+// quarantined); one given again from released, available or removed goes
+// back to that row as it was, quarantine and removal request included.
 func (s *Store) Cancel(ctx context.Context, actor, address string) error {
 	_, err := s.step(ctx, actor, address, []string{StatePending}, ActionCancelled, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
-		_, err := tx.Exec(ctx, `DELETE FROM addresses WHERE address = $1`, address)
-		return current, map[string]any{"owner_sub": current.OwnerSub}, err
+		details := map[string]any{"owner_sub": current.OwnerSub}
+		var restored *string
+		err := tx.QueryRow(ctx, `
+			UPDATE addresses a SET (owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at,
+					quarantine_until, removal_requested_at, removal_requested_by, removed_at, previous) =
+				(SELECT p.owner_sub, p.state, p.assigned_by, p.assigned_at, p.exchange_confirmed_at, p.released_at,
+					p.quarantine_until, p.removal_requested_at, p.removal_requested_by, p.removed_at, NULL::jsonb
+				 FROM jsonb_populate_record(NULL::addresses, a.previous) p)
+			WHERE address = $1 AND previous IS NOT NULL
+			RETURNING state`, address).Scan(&restored)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			_, err = tx.Exec(ctx, `DELETE FROM addresses WHERE address = $1`, address)
+		case err == nil:
+			details["restored"] = *restored
+		}
+		return current, details, err
 	})
 	return err
 }

@@ -312,7 +312,7 @@ func (h *Addresses) ConfirmRemoved(c fiber.Ctx) error {
 // Cancel godoc
 //
 //	@Summary		Cancel a pending assignment
-//	@Description	A pending address only: its alias was never confirmed in Exchange, so the row goes and the address is free at once (a typo is not quarantined). If the wizard did add the alias, mail to it is unowned until the address is given again. Written to the audit log. Needs skymail:manage.
+//	@Description	A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Security		BearerAuth
 //	@Param			address	path	string	true	"The club address"	example(kagan.kivanc@yildizskylab.com)
@@ -341,7 +341,7 @@ func (h *Addresses) Cancel(c fiber.Ctx) error {
 // ExchangePlan godoc
 //
 //	@Summary		The Exchange plan
-//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. Needs skymail:manage.
+//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. Needs skymail:manage or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

@@ -72,9 +72,10 @@ func newApp(deps appDeps) *fiber.App {
 	v1.Get("/me", me)
 	if h := deps.Addresses; h != nil {
 		manage := middlewares.RequireAnyRole(middlewares.RoleManage)
-		// DK reads the list (ADR-0077); every change is YK's.
-		v1.Get("/addresses", middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead), h.List)
-		v1.Get("/addresses/exchange-plan", manage, h.ExchangePlan)
+		// DK reads the list and the plan (ADR-0077); every change is YK's.
+		read := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead)
+		v1.Get("/addresses", read, h.List)
+		v1.Get("/addresses/exchange-plan", read, h.ExchangePlan)
 		v1.Post("/addresses/suggestions", manage, h.Suggest)
 		v1.Post("/addresses", manage, h.Assign)
 		v1.Delete("/addresses/:address", manage, h.Cancel)
