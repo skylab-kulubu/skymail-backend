@@ -30,6 +30,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
+	"github.com/skylab-kulubu/skymail-backend/internal/signature"
 	"github.com/skylab-kulubu/skymail-backend/pkg/validator"
 )
 
@@ -150,6 +151,7 @@ func main() {
 		ReaderMetrics:  readerMetrics,
 		Mail:           mailHandler,
 		Send:           handlers.NewSend(sendService, mailStore),
+		Signatures:     handlers.NewSignatures(signature.NewStore(db), time.Now),
 		SendMetrics:    sendMetrics,
 	})
 

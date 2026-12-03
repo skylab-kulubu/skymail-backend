@@ -226,3 +226,17 @@ func TestAnOutgoingBodyKeepsItsRemoteImages(t *testing.T) {
 		t.Errorf("an outgoing body has no proxied images: %v", got.RemoteImages)
 	}
 }
+
+func TestASignatureIsLimitedHTML(t *testing.T) {
+	got := mailhtml.Sanitize(`<p style="color:red" class="x"><b>Kağan</b> <i>Kıvanç</i> <u>YK</u><br>`+
+		`<a href="https://yildizskylab.com" onclick="x()">site</a> <a href="javascript:alert(1)">kötü</a>`+
+		`<img src="https://example.com/logo.png"><table><tr><td>tablo</td></tr></table><h1>başlık</h1>`+
+		`<script>alert(1)</script><span title="t">s</span></p>`, mailhtml.Options{Outgoing: true, Signature: true}).HTML
+	want := `<p><b>Kağan</b> <i>Kıvanç</i> <u>YK</u><br/>` +
+		`<a href="https://yildizskylab.com" target="_blank" rel="noopener noreferrer nofollow">site</a> <a target="_blank" rel="noopener noreferrer nofollow">kötü</a>` +
+		// The parser closes the paragraph before the table, as a browser.
+		`</p>tablobaşlık<span>s</span><p></p>`
+	if got != want {
+		t.Fatalf("\n got %s\nwant %s", got, want)
+	}
+}

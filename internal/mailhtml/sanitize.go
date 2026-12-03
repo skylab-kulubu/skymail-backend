@@ -47,6 +47,17 @@ type Options struct {
 	// http or https address (the recipient's client fetches it, SkyMail
 	// does not), off SkyMail's own site. RemoteImage is not used.
 	Outgoing bool
+	// Signature: a signature (SPEC §7.2, ticket 17), limited HTML: bold,
+	// italic, underline, links and lines only (signatureElements), no
+	// attribute but a link's address, no image. Anything else keeps its
+	// text.
+	Signature bool
+}
+
+// signatureElements are the elements a signature keeps.
+var signatureElements = map[atom.Atom]bool{
+	atom.A: true, atom.B: true, atom.Strong: true, atom.I: true, atom.Em: true, atom.U: true,
+	atom.Br: true, atom.P: true, atom.Div: true, atom.Span: true,
 }
 
 // Result is a safe body.
@@ -147,7 +158,7 @@ func (s *sanitizer) node(n *html.Node) []*html.Node {
 		return nil
 	}
 	extra, ok := allowed[n.DataAtom]
-	if !ok || n.DataAtom == 0 {
+	if !ok || n.DataAtom == 0 || (s.opts.Signature && !signatureElements[n.DataAtom]) {
 		return s.children(n)
 	}
 	el := &html.Node{Type: html.ElementNode, DataAtom: n.DataAtom, Data: n.DataAtom.String()}
@@ -156,7 +167,7 @@ func (s *sanitizer) node(n *html.Node) []*html.Node {
 			continue
 		}
 		name := strings.ToLower(a.Key)
-		if !contains(globalAttributes, name) && !contains(extra, name) {
+		if (!contains(globalAttributes, name) && !contains(extra, name)) || (s.opts.Signature && name != "href") {
 			continue
 		}
 		switch name {

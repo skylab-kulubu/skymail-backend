@@ -55,6 +55,9 @@ const (
 	MaxMessageSize = 25 << 20
 	// MaxBody bounds the body, HTML or text.
 	MaxBody = 1 << 20
+	// MaxDraftBody bounds a saved draft's body: the text and a reply's
+	// quote (maxQuote and its header lines).
+	MaxDraftBody = MaxBody + maxQuote + 64<<10
 	// MaxSubject bounds the subject, in characters.
 	MaxSubject = 1000
 	// MaxName bounds a recipient's display name, in characters.
@@ -142,8 +145,11 @@ type Prepared struct {
 	// origin is the message a reply or a forward answers (For).
 	origin string
 	// carried is how many of the original's attachments a forward carries
-	// (Carry).
+	// (Carry), or a saved draft has.
 	carried int
+	// uploaded is what of Size was uploaded before the send (a saved
+	// draft's): counted against the bytes then.
+	uploaded int64
 }
 
 // Errors of sending. The messages are the composer's, in Turkish.
@@ -178,6 +184,16 @@ var (
 // control characters, the HTML body through the allow-list, the
 // attachments' names, types and sizes checked.
 func Prepare(m Message, files []File, own string, limits Limits) (Prepared, error) {
+	return prepare(m, files, own, limits, false)
+}
+
+// PrepareDraft checks m as Prepare does for a draft being saved (ticket 17):
+// it may have no recipient yet.
+func PrepareDraft(m Message, own string, limits Limits) (Prepared, error) {
+	return prepare(m, nil, own, limits, true)
+}
+
+func prepare(m Message, files []File, own string, limits Limits, draft bool) (Prepared, error) {
 	var p Prepared
 	from := strings.ToLower(strings.TrimSpace(m.From))
 	if from == "" {
@@ -213,7 +229,7 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 			p.External++
 		}
 	}
-	if p.Recipients == 0 {
+	if p.Recipients == 0 && !draft {
 		return p, ErrNoRecipients
 	}
 	if p.Recipients > limits.RecipientsPerMessage {
@@ -235,8 +251,13 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 	}
 
 	content := strings.ReplaceAll(m.Body.Content, "\x00", "")
-	if len(content) > MaxBody {
-		return p, ErrBodyTooLarge.WithParams(map[string]any{"limit_bytes": MaxBody})
+	limit := MaxBody
+	if draft {
+		// A saved reply's body has the original quoted in it.
+		limit = MaxDraftBody
+	}
+	if len(content) > limit {
+		return p, ErrBodyTooLarge.WithParams(map[string]any{"limit_bytes": limit})
 	}
 	switch m.Body.ContentType {
 	case "", ContentHTML:

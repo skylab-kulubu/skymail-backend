@@ -159,7 +159,7 @@ func (s *Service) Mailbox() string { return s.mailbox }
 // original quoted below the text when r.Quote), p's attachments and a
 // forward's carried ones added, then send.
 func (s *Service) Respond(ctx context.Context, sub, name, key string, p Prepared, r Response) (Send, bool, error) {
-	return s.send(ctx, sub, name, key, p, &r)
+	return s.send(ctx, sub, name, key, p, &r, "")
 }
 
 // Send sends p as sub (display name name) under the client's key: recorded
@@ -171,11 +171,18 @@ func (s *Service) Respond(ctx context.Context, sub, name, key string, p Prepared
 // clear answer to is unknown, not failed: it may have gone out, and the
 // reader will find it. How it ended is recorded in time of its own.
 func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (Send, bool, error) {
-	return s.send(ctx, sub, name, key, p, nil)
+	return s.send(ctx, sub, name, key, p, nil, "")
 }
 
-// send is Send, and Respond when r is a reply or a forward.
-func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r *Response) (Send, bool, error) {
+// sendDraft is SendDraft: the saved draft's send.
+func (s *Service) sendDraft(ctx context.Context, sub, name, key string, p Prepared, saved string) (Send, bool, error) {
+	return s.send(ctx, sub, name, key, p, nil, saved)
+}
+
+// send is Send, Respond when r is a reply or a forward, and SendDraft when
+// saved is a saved draft's id (sent as it is, the send UUID written on it;
+// it is never deleted: a draft whose send failed stays a draft).
+func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r *Response, saved string) (Send, bool, error) {
 	if s.graph == nil {
 		return Send{}, false, apperrors.ErrServiceUnavailable
 	}
@@ -210,7 +217,17 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	defer cancel()
 	from := graph.Recipient{EmailAddress: graph.EmailAddress{Name: displayName(name), Address: p.From}}
 	var draftID string
-	if r == nil {
+	switch {
+	case saved != "":
+		draftID = saved
+		s.recordDraft(ctx, rec, draftID)
+		// The draft is the send's before Graph is asked: while it is being
+		// sent, and after unless it failed, it is not a draft (never
+		// changed, never deleted).
+		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID) }); err == nil {
+			err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
+		}
+	case r == nil:
 		draftID, err = s.graph.CreateDraft(gctx, s.mailbox, graph.Message{
 			From:          &from,
 			ToRecipients:  p.To,
@@ -226,17 +243,22 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		if err == nil {
 			s.recordDraft(ctx, rec, draftID)
 		}
-	} else {
+	default:
 		draftID, err = s.respond(gctx, rec, from, p, *r)
 	}
+	// What a failed send deletes: its own draft, never a saved one.
+	drop := draftID
+	if saved != "" {
+		drop = ""
+	}
 	if err != nil {
-		return s.fail(ctx, rec, draftID, err)
+		return s.fail(ctx, rec, drop, err)
 	}
 	size := p.Size - p.AttachmentSum
 	for _, f := range p.Files {
 		size += int64(len(f.Data))
 		if err := s.attach(gctx, draftID, f); err != nil {
-			return s.fail(ctx, rec, draftID, err)
+			return s.fail(ctx, rec, drop, err)
 		}
 	}
 	if r != nil {
@@ -245,11 +267,11 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		for _, a := range r.Carried {
 			f, err := s.carried(gctx, r.Original, a, MaxMessageSize-size)
 			if err != nil {
-				return s.fail(ctx, rec, draftID, err)
+				return s.fail(ctx, rec, drop, err)
 			}
 			size += int64(len(f.Data))
 			if err := s.attach(gctx, draftID, f); err != nil {
-				return s.fail(ctx, rec, draftID, err)
+				return s.fail(ctx, rec, drop, err)
 			}
 		}
 		// Only the sender's attachments go: one Graph put on the draft
@@ -267,10 +289,10 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		active, err = s.store.StillActive(ctx, rec.ID, p.From)
 		return err
 	}); err != nil {
-		return s.fail(ctx, rec, draftID, err)
+		return s.fail(ctx, rec, drop, err)
 	}
 	if !active {
-		return s.fail(ctx, rec, draftID, errAddressGone)
+		return s.fail(ctx, rec, drop, errAddressGone)
 	}
 
 	err = s.graph.SendDraft(gctx, s.mailbox, draftID)
@@ -282,7 +304,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		s.metrics.count("sent")
 		return rec, false, nil
 	case graph.Refused(err):
-		return s.fail(ctx, rec, draftID, err)
+		return s.fail(ctx, rec, drop, err)
 	}
 	// It may have gone: never sent again, never reported failed.
 	class := reader.FailureClass(err)
@@ -367,7 +389,7 @@ func (s *Service) respond(ctx context.Context, rec Send, from graph.Recipient, p
 		CcRecipients:  p.Cc,
 		BccRecipients: p.Bcc,
 		Subject:       p.Subject,
-		Body:          body,
+		Body:          &body,
 		Importance:    p.Importance,
 		SingleValueExtendedProperties: []graph.ExtendedProperty{
 			{ID: graph.SendIDProperty, Value: rec.ID.String()},

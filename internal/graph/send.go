@@ -347,17 +347,49 @@ func skipValue(dec *json.Decoder) error {
 	}
 }
 
-// DraftChange is what a reply's or a forward's draft is set to. Every
-// field is written, an empty list too: none of the recipients Graph put
-// on the draft stays unless it is here.
+// DraftChange is what a draft is set to. Every field is written, an empty
+// list too (none of the recipients Graph put on the draft stays unless it
+// is here), but the body when there is none (a save that does not change
+// it).
 type DraftChange struct {
 	ToRecipients                  []Recipient        `json:"toRecipients"`
 	CcRecipients                  []Recipient        `json:"ccRecipients"`
 	BccRecipients                 []Recipient        `json:"bccRecipients"`
 	Subject                       string             `json:"subject"`
-	Body                          ItemBody           `json:"body"`
+	Body                          *ItemBody          `json:"body,omitempty"`
 	Importance                    string             `json:"importance"`
 	SingleValueExtendedProperties []ExtendedProperty `json:"singleValueExtendedProperties"`
+}
+
+// draftSelect is what a saved draft is sent with, and whether it is still
+// a draft.
+const draftSelect = "isDraft,from,toRecipients,ccRecipients,bccRecipients,subject,importance"
+
+// DraftState is the item id as info@ has it now: whether it is a draft,
+// its from, recipients, subject and importance (ticket 17: a saved draft
+// is sent as Graph has it, and deleted only while it is a draft). ErrGone
+// when it is not there.
+func (c *Client) DraftState(ctx context.Context, mailbox, id string) (Message, error) {
+	raw, err := c.get(ctx, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"?$select="+draftSelect, maxMeta, "")
+	if err != nil {
+		return Message{}, err
+	}
+	var m Message
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return Message{}, errors.New("graph: a message that is not JSON")
+	}
+	return m, nil
+}
+
+// SetSendID writes the send UUID on the draft id (a draft saved earlier,
+// sent now), nothing else.
+func (c *Client) SetSendID(ctx context.Context, mailbox, id, sendID string) error {
+	payload, err := json.Marshal(map[string]any{"singleValueExtendedProperties": []ExtendedProperty{{ID: SendIDProperty, Value: sendID}}})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPatch, c.user(mailbox)+"/messages/"+url.PathEscape(id), payload, discard, "", retryIdempotent)
+	return err
 }
 
 // UpdateDraft sets the draft id to d (a PATCH: the same again changes

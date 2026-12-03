@@ -373,6 +373,15 @@ components:
           type: array
           uniqueItems: false
       type: object
+    handlers.SignatureRequest:
+      properties:
+        html:
+          description: |-
+            HTML: limited HTML (bold, italic, underline, links, lines), made safe
+            on the server; "" removes the signature.
+          example: <p><b>Kağan Kıvanç</b><br>SKY LAB Yönetim Kurulu</p>
+          type: string
+      type: object
     handlers.SuggestRequest:
       properties:
         family_name:
@@ -679,6 +688,228 @@ components:
           type: array
           uniqueItems: false
       type: object
+    send.Draft:
+      properties:
+        attachment_count:
+          description: AttachmentCount and SizeBytes (the body and the attachments).
+          type: integer
+        bcc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        cc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        created_at:
+          type: string
+        from:
+          example: kagan.kivanc@yildizskylab.com
+          type: string
+        id:
+          example: 12
+          type: integer
+        importance:
+          enum:
+          - low
+          - normal
+          - high
+          type: string
+        kind:
+          description: 'Kind: new, or a reply, a reply to all or a forward of OriginalID.'
+          enum:
+          - new
+          - reply
+          - reply_all
+          - forward
+          type: string
+        last_send_id:
+          description: |-
+            LastSendID is its latest send, one that failed (the draft stays):
+            GET /v1/me/sends/{id} says why.
+          type: string
+        original_id:
+          example: 42
+          type: integer
+        revision:
+          description: 'Revision counts its saves: a save may name the one it changes.'
+          example: 3
+          type: integer
+        size_bytes:
+          type: integer
+        subject:
+          type: string
+        to:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        updated_at:
+          type: string
+      type: object
+    send.DraftAnswers:
+      description: |-
+        Answers (a new draft only): the draft is a reply, a reply to all or a
+        forward of a message the caller sees.
+      properties:
+        message_id:
+          example: 42
+          type: integer
+        mode:
+          enum:
+          - reply
+          - reply-all
+          - forward
+          type: string
+        original_attachments:
+          description: 'OriginalAttachments (a forward): as the forward route''s.'
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        quote:
+          description: Quote (default true).
+          type: boolean
+      type: object
+    send.DraftAttachment:
+      properties:
+        content_type:
+          example: application/pdf
+          type: string
+        id:
+          type: string
+        name:
+          example: rapor.pdf
+          type: string
+        size:
+          example: 48213
+          type: integer
+      type: object
+    send.DraftDetail:
+      properties:
+        attachment_count:
+          description: AttachmentCount and SizeBytes (the body and the attachments).
+          type: integer
+        attachments:
+          items:
+            $ref: '#/components/schemas/send.DraftAttachment'
+          type: array
+          uniqueItems: false
+        bcc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        body:
+          $ref: '#/components/schemas/send.Body'
+        cc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        created_at:
+          type: string
+        from:
+          example: kagan.kivanc@yildizskylab.com
+          type: string
+        id:
+          example: 12
+          type: integer
+        importance:
+          enum:
+          - low
+          - normal
+          - high
+          type: string
+        kind:
+          description: 'Kind: new, or a reply, a reply to all or a forward of OriginalID.'
+          enum:
+          - new
+          - reply
+          - reply_all
+          - forward
+          type: string
+        last_send_id:
+          description: |-
+            LastSendID is its latest send, one that failed (the draft stays):
+            GET /v1/me/sends/{id} says why.
+          type: string
+        original_id:
+          example: 42
+          type: integer
+        revision:
+          description: 'Revision counts its saves: a save may name the one it changes.'
+          example: 3
+          type: integer
+        size_bytes:
+          type: integer
+        subject:
+          type: string
+        to:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        updated_at:
+          type: string
+      type: object
+    send.DraftPage:
+      properties:
+        has_more:
+          type: boolean
+        items:
+          items:
+            $ref: '#/components/schemas/send.Draft'
+          type: array
+          uniqueItems: false
+        page:
+          type: integer
+        page_size:
+          type: integer
+      type: object
+    send.DraftRequest:
+      properties:
+        answers:
+          $ref: '#/components/schemas/send.DraftAnswers'
+        bcc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        body:
+          $ref: '#/components/schemas/send.Body'
+        cc:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+        from:
+          description: From is the caller's own active club address (the default).
+          example: kagan.kivanc@yildizskylab.com
+          type: string
+        importance:
+          enum:
+          - low
+          - normal
+          - high
+          type: string
+        revision:
+          description: |-
+            Revision (a save only): the revision the window changes; another one
+            (it was saved meanwhile from another window) is 409
+            mail.draft_changed, params.revision the draft's. Left out, the save
+            is taken whatever the draft's revision.
+          type: integer
+        subject:
+          type: string
+        to:
+          items:
+            $ref: '#/components/schemas/send.Recipient'
+          type: array
+          uniqueItems: false
+      type: object
     send.Recipient:
       properties:
         address:
@@ -762,6 +993,14 @@ components:
           type: integer
         page_size:
           type: integer
+      type: object
+    signature.Signature:
+      properties:
+        html:
+          example: <p><b>Kağan Kıvanç</b><br/>SKY LAB Yönetim Kurulu</p>
+          type: string
+        updated_at:
+          type: string
       type: object
   securitySchemes:
     BearerAuth:
@@ -1357,6 +1596,628 @@ paths:
       summary: My unread counts
       tags:
       - Mail
+  /v1/me/drafts:
+    get:
+      description: 'The caller''s drafts, the latest saved first: what each says but
+        its body (GET /v1/me/drafts/{id} opens one). A draft whose send may have gone
+        out is no longer one. Nobody else''s (DK''s reading of a person does not show
+        drafts).'
+      parameters:
+      - description: Page, from 1
+        in: query
+        name: page
+        schema:
+          default: 1
+          type: integer
+      - description: Drafts per page
+        in: query
+        name: page_size
+        schema:
+          default: 50
+          maximum: 100
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.DraftPage'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_query
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+      security:
+      - BearerAuth: []
+      summary: My drafts
+      tags:
+      - Drafts
+    post:
+      description: 'Writes a new draft in info@''s Drafts, from the caller''s own
+        active club address written out (SPEC §7.3, ticket 17), and answers it with
+        its body and attachments (201). A draft may have no recipient yet; what it
+        says is checked as a message''s is (addresses, subject, from: 403 mail.from_not_allowed;
+        an HTML body through the allow-list of a sent one; a draft''s body at most
+        1 MB and a reply''s quote, about 3 MB). answers makes it a reply, a reply
+        to all or a forward of a message the caller sees (anyone else''s: 404 mail.not_found):
+        Graph''s createReply/createReplyAll/createForward from the address, what Graph
+        put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for
+        what the request leaves out, the original quoted below the body (made safe;
+        quote false: none), a forward''s attachments read again from info@ and checked
+        as new ones (original_attachments as the forward route''s). Attachments are
+        added with POST /v1/me/drafts/{id}/attachments. The draft is the caller''s
+        alone. What it uploads counts against the bytes of 5 minutes (429 as a send''s);
+        200 drafts at most (409 mail.too_many_drafts).'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+              - $ref: '#/components/schemas/send.DraftRequest'
+                description: What the draft says (revision is a save's)
+                summary: body
+        description: What the draft says (revision is a save's)
+        required: true
+      responses:
+        "201":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.DraftDetail'
+          description: Created
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_message, mail.bad_recipient, mail.too_many_recipients,
+            mail.bad_subject, mail.attachment_blocked, mail.bad_attachment
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address, mail.from_not_allowed
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.too_many_drafts, mail.original_gone, mail.draft_busy
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.too_large, mail.body_too_large
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.unsupported_media_type
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.rate_limited, mail.mailbox_rate_limited
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: New draft
+      tags:
+      - Drafts
+  /v1/me/drafts/{id}:
+    delete:
+      description: Deletes the caller's draft from info@ for good and forgets it (204);
+        only while info@ says it is a draft (one that is not any more is only forgotten,
+        never deleted). Anyone else's, or one whose send may have gone out (it is
+        the sent copy in info@ then, never deleted), is 404 mail.draft_not_found.
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      responses:
+        "204":
+          description: No Content
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_busy
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: Delete a draft
+      tags:
+      - Drafts
+    get:
+      description: 'A draft of the caller''s, opened: what it says, its body as saved
+        (through the allow-list of a sent body) and its attachments, from info@. Anyone
+        else''s, or one that was sent, is 404 mail.draft_not_found.'
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.DraftDetail'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: One of my drafts
+      tags:
+      - Drafts
+    patch:
+      description: 'Saves the caller''s draft as the request says (the composer saves
+        every few seconds as the person writes): a field left out keeps what the draft
+        says; body left out, or the same as the one last written (its SHA-256), is
+        not written or counted again; a save that changes nothing does not go to Graph
+        (the draft answered as it is, its revision the same). revision, when given,
+        must be the draft''s (else 409 mail.draft_changed, params.revision the draft''s:
+        another window saved meanwhile); left out, the last save wins. Checked as
+        a new draft is; what it uploads counts against the bytes of 5 minutes. Saves
+        of one person''s drafts run one at a time (a save waits for the one before
+        it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.'
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+              - $ref: '#/components/schemas/send.DraftRequest'
+                description: What changes (answers is a new draft's)
+                summary: body
+        description: What changes (answers is a new draft's)
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.Draft'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_message, mail.bad_recipient, mail.too_many_recipients,
+            mail.bad_subject
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address, mail.from_not_allowed
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_changed, mail.draft_busy
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.too_large, mail.body_too_large
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.unsupported_media_type
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.rate_limited, mail.mailbox_rate_limited
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: Save a draft
+      tags:
+      - Drafts
+  /v1/me/drafts/{id}/attachments:
+    post:
+      description: 'Puts files on the caller''s draft (multipart/form-data, parts
+        attachments), each checked as a new message''s (programs and scripts by name
+        and content: 400 mail.attachment_blocked, params.index), within 25 MB and
+        25 attachments with what the draft has; under 3 MB in one request, larger
+        through an upload session. What they upload counts against the bytes of 5
+        minutes. Answers the draft (one revision on) with its attachments, without
+        its body.'
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              title: attachments
+              type: file
+          multipart/form-data:
+            schema:
+              type: object
+        description: The files (one part each)
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.DraftDetail'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_message, mail.too_many_attachments, mail.attachment_blocked,
+            mail.bad_attachment
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_changed, mail.draft_busy
+        "413":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.too_large
+        "415":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.unsupported_media_type
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.rate_limited, mail.mailbox_rate_limited
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: Add attachments to a draft
+      tags:
+      - Drafts
+  /v1/me/drafts/{id}/attachments/{aid}:
+    delete:
+      description: 'Takes the attachment off the caller''s draft (one it does not
+        have: 400 mail.bad_attachment). Answers the draft (one revision on) with its
+        attachments, without its body.'
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      - description: The attachment's id (attachments[].id)
+        in: path
+        name: aid
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.DraftDetail'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_attachment
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_changed, mail.draft_busy
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: Take an attachment off a draft
+      tags:
+      - Drafts
+  /v1/me/drafts/{id}/send:
+    post:
+      description: 'Sends the caller''s draft as info@ has it (its from, recipients,
+        subject and importance read from there, not from the list, and checked as
+        a new message''s), as a new message is sent (POST /v1/me/messages): Idempotency-Key
+        required (the request hash names the draft and its revision: the same key
+        after the draft changed is 422), the person''s and the mailbox''s limits (its
+        uploads were counted as it was saved), one send at a time, its from the caller''s
+        active club address (else 403), at least one recipient (400 mail.no_recipients),
+        the draft marked the send''s before Graph is asked (from then on, unless the
+        send fails, it is not a draft), the send UUID written on it, the address checked
+        again just before the send, the reader''s from check after it. Answers 202
+        with the send''s record. A draft whose send failed stays a draft (listed,
+        last_send_id); one whose send may have gone out is no longer one (the same
+        key again answers the send).'
+      parameters:
+      - description: The draft's id
+        in: path
+        name: id
+        required: true
+        schema:
+          type: integer
+      - description: A new key per send (a UUID)
+        in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/send.Send'
+          description: Accepted
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address, mail.from_not_allowed
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.draft_not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.send_as_denied, mail.send_in_progress, mail.draft_busy
+        "422":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.idempotency_key_reused
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.rate_limited, mail.mailbox_rate_limited
+        "502":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.send_failed
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.graph_busy, server.service_unavailable
+      security:
+      - BearerAuth: []
+      summary: Send a draft
+      tags:
+      - Drafts
   /v1/me/messages:
     post:
       description: 'Sends a new message from info@ as the caller''s own active club
@@ -2444,6 +3305,81 @@ paths:
       summary: One of my sends
       tags:
       - Mail
+  /v1/me/signature:
+    get:
+      description: The caller's signature as kept (safe HTML; "" when there is none).
+        The composer puts it in the body when it writes from the caller's address.
+        Needs an active club address.
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/signature.Signature'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+      security:
+      - BearerAuth: []
+      summary: My signature
+      tags:
+      - Signatures
+    put:
+      description: 'Keeps the caller''s signature: limited HTML made safe on the server
+        (bold, italic, underline, links http/https/mailto, lines; no other element,
+        attribute or image: their text stays), at most 10 000 characters (400 signature.too_long).
+        "" removes it. Answers it as kept. Needs an active club address.'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+              - $ref: '#/components/schemas/handlers.SignatureRequest'
+                description: The signature
+                summary: body
+        description: The signature
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/signature.Signature'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: signature.bad_request, signature.too_long
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.no_active_address
+      security:
+      - BearerAuth: []
+      summary: Set my signature
+      tags:
+      - Signatures
   /v1/me/threads:
     get:
       description: 'A page of the caller''s conversations in a view, newest first.
@@ -3114,5 +4050,78 @@ paths:
       summary: A person's conversation (DK)
       tags:
       - People
+  /v1/team/signature:
+    get:
+      description: 'info@''s signature, as kept: the composer puts it in the body
+        when it writes from info@ (ticket 18). skymail:manage (bütün YK) or skymail:read
+        (DK, read only).'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/signature.Signature'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+      security:
+      - BearerAuth: []
+      summary: The team's signature
+      tags:
+      - Signatures
+    put:
+      description: Keeps info@'s signature, as PUT /v1/me/signature keeps a person's.
+        skymail:manage (every YK member edits it).
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+              - $ref: '#/components/schemas/handlers.SignatureRequest'
+                description: The signature
+                summary: body
+        description: The signature
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/signature.Signature'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: signature.bad_request, signature.too_long
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+      security:
+      - BearerAuth: []
+      summary: Set the team's signature
+      tags:
+      - Signatures
 servers:
 - url: /

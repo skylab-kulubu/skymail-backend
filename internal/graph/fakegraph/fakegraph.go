@@ -348,6 +348,18 @@ func (s *Server) Move(id, folder string) bool {
 	return ok
 }
 
+// Change changes the item id as someone else would (Outlook on info@, or
+// Exchange): fn gets its message.
+func (s *Server) Change(id string, fn func(*graph.Message)) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	it, ok := s.items[id]
+	if ok {
+		fn(&it.msg)
+	}
+	return ok
+}
+
 // Message is an item as stored, attachments included.
 func (s *Server) Message(id string) (graph.Message, bool) {
 	s.mu.Lock()

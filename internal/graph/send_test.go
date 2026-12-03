@@ -281,7 +281,7 @@ func TestAResponseDraft(t *testing.T) {
 	if err := c.UpdateDraft(ctx, mailbox, draft.ID, graph.DraftChange{
 		ToRecipients: []graph.Recipient{{EmailAddress: graph.EmailAddress{Address: "yanit@example.com"}}},
 		Subject:      "RE: Teklif",
-		Body:         graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p>"},
+		Body:         &graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p>"},
 		Importance:   "normal",
 		SingleValueExtendedProperties: []graph.ExtendedProperty{
 			{ID: graph.SendIDProperty, Value: uuid},
