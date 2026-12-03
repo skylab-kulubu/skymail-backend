@@ -9,10 +9,21 @@ import (
 	"strings"
 	"testing"
 
+	"time"
+
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
+	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
+	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
+	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
+	"github.com/valyala/fasthttp"
 )
 
 type fakeDB struct{ err error }
@@ -156,5 +167,57 @@ func TestReaderMode(t *testing.T) {
 	}
 	if _, err := reader.ModeFromEnv(func(string) string { return "yes" }); err == nil {
 		t.Fatal("an unknown mode was accepted")
+	}
+}
+
+// A 5xx line names the route, never the person, message or attachment in
+// the path (SPEC §10: no personal data in the logs).
+func TestServerErrorLogNamesTheRouteNotThePath(t *testing.T) {
+	var logs bytes.Buffer
+	saved := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = saved })
+
+	// A database nobody answers: every query fails, the handler's 500.
+	pool, err := pgxpool.New(context.Background(), "postgres://skymail:x@127.0.0.1:1/skymail?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	app := newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		Mail: handlers.NewMail(mail.NewStore(pool), fakegraph.New(addresses.Mailbox).Graph(), addresses.Mailbox,
+			imageproxy.New(), time.Now),
+	})
+	c := client{t: t, app: app}
+	for path, route := range map[string]string{
+		"/v1/people/" + subUse + "/messages/4242":                    "/v1/people/:sub/messages/:id",
+		"/v1/people/" + subUse + "/messages/4242/attachments/AAMkEk": "/v1/people/:sub/messages/:id/attachments/:aid",
+	} {
+		logs.Reset()
+		if status, body := c.do(fiber.MethodGet, path, subDK, ""); status != fiber.StatusInternalServerError {
+			t.Fatalf("%s: %d %s", path, status, body)
+		}
+		line := logs.String()
+		if !strings.Contains(line, `"route":"`+route+`"`) || !strings.Contains(line, `"method":"GET"`) {
+			t.Fatalf("%s: the line lacks the route or the method: %s", path, line)
+		}
+		for _, personal := range []string{subUse, "4242", "AAMkEk"} {
+			if strings.Contains(line, personal) {
+				t.Fatalf("%s: the line names %s: %s", path, personal, line)
+			}
+		}
+	}
+
+	// No route (Fiber's own errors, before routing): "unmatched".
+	logs.Reset()
+	ctx := app.AcquireCtx(&fasthttp.RequestCtx{})
+	ctx.Request().SetRequestURI("/v1/people/" + subUse + "/messages/4242")
+	_ = errorHandler(ctx, errors.New("boom"))
+	app.ReleaseCtx(ctx)
+	if line := logs.String(); !strings.Contains(line, `"route":"unmatched"`) || strings.Contains(line, subUse) {
+		t.Fatalf("no route: %s", line)
 	}
 }
