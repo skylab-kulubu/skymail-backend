@@ -44,6 +44,7 @@ type mailFixture struct {
 	db    testpostgres.Database
 	fake  *fakegraph.Server
 	clock time.Time
+	r     *reader.Reader
 	// Message and conversation ids.
 	m1, m1dup, sentReply, deliveredReply, m3, m4, m5, m7, m8 int64
 	t1, t4, t5, t7, t8                                       int64
@@ -153,6 +154,7 @@ func newMailFixture(t *testing.T) *mailFixture {
 	noWait := graph.WithSleep(func(context.Context, time.Duration) error { return nil })
 	r := reader.New(reader.NewStore(db.Pool), f.fake.Graph(noWait), addresses.Mailbox, reader.ModeOn,
 		reader.WithClock(func() time.Time { return f.clock }))
+	f.r = r
 	// The opening: on's first poll, the mailbox empty.
 	f.clock = time.Date(2026, 12, 3, 7, 0, 0, 0, time.UTC)
 	if err := r.Poll(ctx); err != nil {
@@ -274,7 +276,8 @@ func TestMailRoutes(t *testing.T) {
 			f.status("GET", path, subDK, "", 403, "mail.no_active_address")
 			f.json(path, subUse, &json.RawMessage{})
 		}
-		// DK writes nothing, whatever the route.
+		// "Benim postalarım" is the caller's own: without an address DK has
+		// none to change.
 		writes := []struct{ path, body string }{
 			{me("/messages/%d/read", f.m1), ""},
 			{me("/messages/%d/trash", f.m1), ""},
@@ -282,7 +285,15 @@ func TestMailRoutes(t *testing.T) {
 			{me("/trash/empty"), ""},
 		}
 		for _, w := range writes {
-			f.status("POST", w.path, subDK, w.body, 403, "server.forbidden")
+			f.status("POST", w.path, subDK, w.body, 403, "mail.no_active_address")
+		}
+		// Someone else's view is never changed, by DK or anyone.
+		for _, sub := range []string{subDK, subYK, subUse} {
+			for _, m := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+				f.status(m, person(subUse, "/messages/%d/read", f.m1), sub, "", 403, "server.forbidden")
+			}
+			f.status("POST", person(subUse, "/messages/batch"), sub, `{"action": "read", "message_ids": [1]}`, 403, "server.forbidden")
+			f.status("POST", person(subUse, "/trash/empty"), sub, "", 403, "server.forbidden")
 		}
 		// Only DK reads someone else's view; YK does not.
 		for _, path := range []string{"/v1/people", person(subUse, "/threads"), person(subUse, "/messages/%d", f.m1), person(subUse, "/search?q=sponsor")} {
@@ -710,6 +721,52 @@ func TestMailRoutes(t *testing.T) {
 			if p.Sub == subMember {
 				t.Fatalf("a released address is listed: %+v", people)
 			}
+		}
+	})
+
+	t.Run("a DK member with an address keeps their own mailbox", func(t *testing.T) {
+		f.t = t
+		const deniz = "deniz.kurul@yildizskylab.com"
+		ctx := context.Background()
+		store := addresses.NewStore(f.db.Pool)
+		if _, err := store.Assign(ctx, subYK, deniz, subDK, f.clock); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ConfirmExchange(ctx, subYK, deniz, f.clock); err != nil {
+			t.Fatal(err)
+		}
+		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "dis@example.com"}, To: []graph.EmailAddress{{Address: deniz}},
+			Subject: "Denetim toplantısı", ReceivedAt: f.clock.Add(10 * time.Minute), HTML: "<p>d</p>"})
+		f.clock = f.clock.Add(15 * time.Minute)
+		if err := f.r.Poll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		own, thread := f.ids(`subject = 'Denetim toplantısı'`)
+		var inbox mail.ThreadPage
+		f.json(me("/threads"), subDK, &inbox)
+		if !same(threadIDs(inbox), []int64{thread}) || inbox.Items[0].UnreadCount != 1 {
+			t.Fatalf("DK's own inbox %+v", inbox)
+		}
+		for _, action := range []string{"read", "star", "archive", "trash"} {
+			if resp, got := f.fetch("POST", me("/messages/%d/%s", own, action), subDK, ""); resp.StatusCode != 200 {
+				t.Fatalf("%s: %d %s", action, resp.StatusCode, got)
+			}
+		}
+		if resp, got := f.fetch("POST", me("/messages/batch"), subDK, fmt.Sprintf(`{"action": "unstar", "thread_ids": [%d]}`, thread)); resp.StatusCode != 200 || got != `{"changed":1}` {
+			t.Fatalf("batch: %d %s", resp.StatusCode, got)
+		}
+		if resp, got := f.fetch("POST", me("/trash/empty"), subDK, ""); resp.StatusCode != 200 || got != `{"hidden":1}` {
+			t.Fatalf("empty: %d %s", resp.StatusCode, got)
+		}
+		f.status("GET", me("/messages/%d", own), subDK, "", 404, "mail.not_found")
+		// Their own only: Ayşe's message is not theirs to change, through
+		// either door.
+		f.status("POST", me("/messages/%d/read", f.m4), subDK, "", 404, "mail.not_found")
+		f.status("POST", person(subUse, "/messages/%d/read", f.m4), subDK, "", 403, "server.forbidden")
+		var hers handlers.MessageDetail
+		f.json(me("/messages/%d", f.m4), subUse, &hers)
+		if hers.State.Read {
+			t.Fatal("DK changed Ayşe's state")
 		}
 	})
 

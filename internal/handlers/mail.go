@@ -813,7 +813,7 @@ func (h *Mail) PersonRemoteImage(c fiber.Ctx) error { return h.remoteImage(c) }
 // SetState godoc
 //
 //	@Summary		Change my state of a message
-//	@Description	read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. skymail:read (DK) is refused (403) whatever else it holds. Needs an active club address.
+//	@Description	read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -821,7 +821,7 @@ func (h *Mail) PersonRemoteImage(c fiber.Ctx) error { return h.remoteImage(c) }
 //	@Param			action	path		string	true	"The change"	Enums(read, unread, star, unstar, archive, unarchive, trash, restore)
 //	@Success		200		{object}	mail.Message
 //	@Failure		401		{object}	apperrors.Problem
-//	@Failure		403		{object}	apperrors.Problem	"server.forbidden (DK), mail.no_active_address"
+//	@Failure		403		{object}	apperrors.Problem	"mail.no_active_address"
 //	@Failure		404		{object}	apperrors.Problem	"mail.not_found"
 //	@Router			/v1/me/messages/{id}/{action} [post]
 func (h *Mail) SetState(c fiber.Ctx) error {
@@ -865,7 +865,7 @@ type BatchResponse struct {
 // Batch godoc
 //
 //	@Summary		Change my state of many messages
-//	@Description	One change (as POST /v1/me/messages/{id}/{action}) for the messages listed and every message the caller sees in the conversations listed, at most 500 ids in all. All or nothing: one the caller does not see (someone else's, hidden, none) is 404 and nothing changes. skymail:read (DK) is refused. Needs an active club address.
+//	@Description	One change (as POST /v1/me/messages/{id}/{action}) for the messages listed and every message the caller sees in the conversations listed, at most 500 ids in all. All or nothing: one the caller does not see (someone else's, hidden, none) is 404 and nothing changes. Needs an active club address.
 //	@Tags			Mail
 //	@Accept			json
 //	@Produce		json
@@ -874,7 +874,7 @@ type BatchResponse struct {
 //	@Success		200		{object}	handlers.BatchResponse
 //	@Failure		400		{object}	apperrors.Problem	"mail.bad_batch"
 //	@Failure		401		{object}	apperrors.Problem
-//	@Failure		403		{object}	apperrors.Problem	"server.forbidden (DK), mail.no_active_address"
+//	@Failure		403		{object}	apperrors.Problem	"mail.no_active_address"
 //	@Failure		404		{object}	apperrors.Problem	"mail.not_found"
 //	@Router			/v1/me/messages/batch [post]
 func (h *Mail) Batch(c fiber.Ctx) error {
@@ -911,13 +911,13 @@ type EmptyTrashResponse struct {
 // EmptyTrash godoc
 //
 //	@Summary		Empty my trash
-//	@Description	Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. skymail:read (DK) is refused. Needs an active club address.
+//	@Description	Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Success		200	{object}	handlers.EmptyTrashResponse
 //	@Failure		401	{object}	apperrors.Problem
-//	@Failure		403	{object}	apperrors.Problem	"server.forbidden (DK), mail.no_active_address"
+//	@Failure		403	{object}	apperrors.Problem	"mail.no_active_address"
 //	@Router			/v1/me/trash/empty [post]
 func (h *Mail) EmptyTrash(c fiber.Ctx) error {
 	scope, err := scopeOf(c)

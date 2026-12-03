@@ -94,9 +94,8 @@ func newApp(deps appDeps) *fiber.App {
 	}
 	if h := deps.Mail; h != nil {
 		// "Benim postalarım": the caller's active club address opens it
-		// (h.Own, every request), not a role. DK writes nothing: every
-		// change refuses skymail:read before anything else.
-		write := middlewares.DenyRole(middlewares.RoleRead)
+		// (h.Own, every request), not a role. It is the caller's own: a DK
+		// member with an address changes their own state like anyone.
 		v1.Get("/me/threads", h.Own, h.Threads)
 		v1.Get("/me/threads/:id", h.Own, h.Thread)
 		v1.Get("/me/messages/:id", h.Own, h.Message)
@@ -104,9 +103,9 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Get("/me/messages/:id/remote-images/:n", h.Own, h.RemoteImage)
 		v1.Get("/me/search", h.Own, h.Search)
 		v1.Get("/me/counts", h.Own, h.Counts)
-		v1.Post("/me/messages/batch", write, h.Own, h.Batch)
-		v1.Post("/me/messages/:id/:action", write, h.Own, h.SetState)
-		v1.Post("/me/trash/empty", write, h.Own, h.EmptyTrash)
+		v1.Post("/me/messages/batch", h.Own, h.Batch)
+		v1.Post("/me/messages/:id/:action", h.Own, h.SetState)
+		v1.Post("/me/trash/empty", h.Own, h.EmptyTrash)
 		// DK reads everyone's, read-only (ADR-0077); nobody else reads
 		// another person's view.
 		dk := middlewares.RequireAnyRole(middlewares.RoleRead)
@@ -117,9 +116,15 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Get("/people/:sub/messages/:id/attachments/:aid", dk, h.Person, h.PersonAttachment)
 		v1.Get("/people/:sub/messages/:id/remote-images/:n", dk, h.Person, h.PersonRemoteImage)
 		v1.Get("/people/:sub/search", dk, h.Person, h.PersonSearch)
+		// Someone else's view is read, never changed: any write under
+		// /v1/people is 403, whoever asks (ADR-0077).
+		v1.Add([]string{fiber.MethodPost, fiber.MethodPut, fiber.MethodPatch, fiber.MethodDelete}, "/people/*", readOnly)
 	}
 	return app
 }
+
+// readOnly refuses a change: someone else's view is read only.
+func readOnly(fiber.Ctx) error { return apperrors.ErrForbidden }
 
 // healthz godoc
 //

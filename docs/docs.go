@@ -1612,7 +1612,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/batch": {
             "post": {
-                "description": "One change (as POST /v1/me/messages/{id}/{action}) for the messages listed and every message the caller sees in the conversations listed, at most 500 ids in all. All or nothing: one the caller does not see (someone else's, hidden, none) is 404 and nothing changes. skymail:read (DK) is refused. Needs an active club address.",
+                "description": "One change (as POST /v1/me/messages/{id}/{action}) for the messages listed and every message the caller sees in the conversations listed, at most 500 ids in all. All or nothing: one the caller does not see (someone else's, hidden, none) is 404 and nothing changes. Needs an active club address.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1672,7 +1672,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "server.forbidden (DK), mail.no_active_address"
+                        "description": "mail.no_active_address"
                     },
                     "404": {
                         "content": {
@@ -1948,7 +1948,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}/{action}": {
             "post": {
-                "description": "read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. skymail:read (DK) is refused (403) whatever else it holds. Needs an active club address.",
+                "description": "read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -2008,7 +2008,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "server.forbidden (DK), mail.no_active_address"
+                        "description": "mail.no_active_address"
                     },
                     "404": {
                         "content": {
@@ -2414,7 +2414,7 @@ const docTemplate = `{
         },
         "/v1/me/trash/empty": {
             "post": {
-                "description": "Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. skymail:read (DK) is refused. Needs an active club address.",
+                "description": "Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.",
                 "responses": {
                     "200": {
                         "content": {
@@ -2444,7 +2444,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "server.forbidden (DK), mail.no_active_address"
+                        "description": "mail.no_active_address"
                     }
                 },
                 "security": [

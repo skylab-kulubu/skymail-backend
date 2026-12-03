@@ -159,18 +159,6 @@ func RequireAnyRole(roles ...string) fiber.Handler {
 	}
 }
 
-// DenyRole refuses a caller who has role: 403. DK's skymail:read writes
-// nothing (SPEC §4, ADR-0077), whatever else it may hold.
-func DenyRole(role string) fiber.Handler {
-	return func(c fiber.Ctx) error {
-		caller, ok := CallerOf(c)
-		if !ok || slices.Contains(caller.Roles, role) {
-			return apperrors.ErrForbidden
-		}
-		return c.Next()
-	}
-}
-
 // userinfo asks Keycloak whether the bearer is live and whose it is.
 func (a *Auth) userinfo(token string) (userInfo, error) {
 	req := a.client.R()

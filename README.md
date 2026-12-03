@@ -111,7 +111,7 @@ Kulüp alan adındaki adresler karşılaştırılırken yerel kısım ilk `+`'da
 
 SPEC §6.4–6.6, bilet 14; `internal/mail`, `internal/mailhtml`, `internal/imageproxy`, `internal/handlers/mail.go`.
 
-**Kim:** `/v1/me/...` posta uçlarını çağıranın **etkin** (`active`) kulüp adresi açar; her istekte bakılır, rol değil (kulüp e-postası kararı). Adres bırakılınca hemen 403 `mail.no_active_address` (token beklenmez). Rolsüz token'ın kimlik denetiminden geçmesi bilet 35'te. DK (`skymail:read`) `/v1/people/{sub}/...` ile etkin adresi olan ya da olmuş herkesin görünümünü okur; YK dahil başka kimse başkasının görünümünü okuyamaz. Bütün durum uçları `skymail:read`'i 403 ile reddeder (başka rolü olsa da). Hiçbir GET durum değiştirmez; açmak okundu yapmaz.
+**Kim:** `/v1/me/...` posta uçlarını çağıranın **etkin** (`active`) kulüp adresi açar; her istekte bakılır, rol değil (kulüp e-postası kararı). Adres bırakılınca hemen 403 `mail.no_active_address` (token beklenmez). Rolsüz token'ın kimlik denetiminden geçmesi bilet 35'te. DK (`skymail:read`) `/v1/people/{sub}/...` ile etkin adresi olan ya da olmuş herkesin görünümünü okur; YK dahil başka kimse başkasının görünümünü okuyamaz. DK başkasının görünümünü yalnız okur: `/v1/people` altında her yazma isteği 403. "Benim postalarım" çağıranın kendisinindir: adresi olan DK üyesi kendi postasında durumları herkes gibi değiştirir. Hiçbir GET durum değiştirmez; açmak okundu yapmaz.
 
 **Gizlilik:**
 - Her ileti kendi `access` satırıyla süzülür; `thread_id` görünürlük vermez. Sahte `References` ya da ikinci kopya (`duplicate_of`) başkasının iletisini konuşmaya katsa da o ileti listede, konuşmada, sayıda ve aramada yoktur.
@@ -122,7 +122,7 @@ SPEC §6.4–6.6, bilet 14; `internal/mail`, `internal/mailhtml`, `internal/imag
 
 **Görünümler** (bir konuşma, gördüğü iletilerden biri o görünümdeyse görünür): Gelen = alınan, arşivlenmemiş, gereksiz ve çöp değil; Yıldızlı; Gönderilmiş; Arşiv; Gereksiz (SCL ≥ 5 ya da Gereksiz klasörü); Çöp; Taslaklar bilet 17'de. Çöpteki konuşma satırı yalnız çöpteki iletileri sayar, öbürleri çöptekileri saymaz.
 
-**Durum:** `message_states (message_id, view, read_at, starred_at, archived_at, trashed_at, hidden_at)`, görünüm başına (ekip görünümü bilet 18'de aynı tabloyu kullanır); `access` satırına bağlı, o gidince gider. `info@`'daki Exchange durumu değişmez. "Çöpü boşalt" `hidden_at` yazar: ileti o görünümde bir daha görünmez, geri alınamaz; `info@`'dan ve öbür görünümlerden silinmez. DK gizlenmiş iletiyi kişinin çöpünde `hidden: true` ile görür.
+**Durum:** `message_states (message_id, view, read_at, starred_at, archived_at, trashed_at, hidden_at)`, görünüm başına (ekip görünümü bilet 18'de aynı tabloyu kullanır); `access` satırına bağlı, o gidince gider. `info@`'daki Exchange durumu değişmez. "Çöpü boşalt" `hidden_at` yazar: ileti o görünümde bir daha görünmez, geri alınamaz; `info@`'dan ve öbür görünümlerden silinmez. DK, kişinin çöpü boşaltarak gizlediği iletiyi o kişinin çöpünde `hidden: true` işaretiyle görmeye devam eder (denetim; açışı denetim kaydına yazılır).
 
 **Arama:** `messages.search` (üretilmiş `tsvector`, GIN): konu (A), gönderen ve Kime/Bilgi adları ve adresleri (B; adres parçalarıyla), düz metin gövde (C); `simple` sözlük, Türkçe harfler katlanır (`skymail_fold`: ç→c, ğ→g, ı/İ→i, ö→o, ş→s, ü→u). Sorgu `websearch_to_tsquery` (sözcükler, "öbek", OR, -sözcük). Varsayılan: gereksiz ve çöp dışındaki her görünüm; `view` ile tek görünüm.
 
