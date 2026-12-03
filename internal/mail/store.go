@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 )
 
 // MaxPageSize bounds a page of a list; DefaultPageSize is the page without
@@ -100,7 +102,7 @@ func visible(includeHidden bool) string {
 			m.to_recipients, m.cc_recipients, m.has_attachments, m.junk,
 			(m.direction = 'sent' AND (a.via IN ('sent', 'from') OR a.view = 'team')) AS mine,
 			a.via,
-			EXISTS (SELECT 1 FROM assignments g WHERE g.message_id = m.id) AS assigned,
+			EXISTS (SELECT 1 FROM assignments g WHERE g.message_id = m.id AND ` + liveAssignment + `) AS assigned,
 			s.read_at IS NOT NULL AS read,
 			s.starred_at IS NOT NULL AS starred,
 			s.archived_at IS NOT NULL AS archived,
@@ -303,7 +305,7 @@ func (s *Store) threadAssignees(ctx context.Context, items []ThreadSummary) erro
 		FROM assignments g
 		JOIN messages m ON m.id = g.message_id
 		JOIN access a ON a.message_id = m.id AND a.view = 'team'
-		WHERE m.thread_id = ANY($1) AND m.duplicate_of IS NULL
+		WHERE m.thread_id = ANY($1) AND m.duplicate_of IS NULL AND `+liveAssignment+`
 		ORDER BY m.thread_id, g.address`, ids)
 	if err != nil {
 		return err
@@ -409,7 +411,7 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 		// person sees it; the Bcc list only the YK member who sent it
 		// through SkyMail sees, and only while they act in the view.
 		m.Hint = hint
-		if hint == "" && via == "info" && direction == "received" {
+		if hint == "" && direction == "received" && toMailbox(m.To, m.Cc) {
 			m.Hint = "info"
 		}
 		if m.Sent && scope.Manager && scope.Caller != "" && senderSub == scope.Caller {
@@ -419,6 +421,19 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 		}
 	}
 	return m, nil
+}
+
+// toMailbox says info@ is among the recipients (a plus tag too: it is
+// delivered there).
+func toMailbox(lists ...[]Address) bool {
+	for _, list := range lists {
+		for _, a := range list {
+			if reader.ClubAddress(addresses.Mailbox, strings.ToLower(a.Address)) == addresses.Mailbox {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // assignees fills in whom the team's messages were given to (the team's
@@ -431,8 +446,8 @@ func (s *Store) assignees(ctx context.Context, scope Scope, messages []Message) 
 	for i, m := range messages {
 		ids[i] = m.ID
 	}
-	rows, err := s.db.Query(ctx, `SELECT message_id, address, assigned_at FROM assignments
-		WHERE message_id = ANY($1) ORDER BY assigned_at, address`, ids)
+	rows, err := s.db.Query(ctx, `SELECT g.message_id, g.address, g.assigned_at FROM assignments g
+		WHERE g.message_id = ANY($1) AND `+liveAssignment+` ORDER BY g.assigned_at, g.address`, ids)
 	if err != nil {
 		return err
 	}

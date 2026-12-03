@@ -3,17 +3,37 @@ package mail
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 )
 
 // MaxAssignees bounds the addresses one assignment names.
 const MaxAssignees = 20
+
+// liveAssignment is an assignment (g) that counts: its address is still its
+// assignee's active one. One whose address was released (or given to
+// someone else) counts as none: the message is open again (ticket 18).
+const liveAssignment = `EXISTS (SELECT 1 FROM addresses ad
+	WHERE ad.address = g.address AND ad.owner_sub = g.assignee_sub AND ad.state = 'active')`
+
+// ErrReassignmentNotFound is a reassignment that does not exist or was
+// revoked already.
+var ErrReassignmentNotFound = apperrors.New("mail.reassignment_not_found", "Halef ataması bulunamadı.", 404)
+
+// Reassignment is a leaver's mail given to a successor.
+type Reassignment struct {
+	ID int64 `json:"id" example:"3"`
+	// Assigned is how many messages it gave (one the successor had already
+	// is not counted).
+	Assigned int `json:"assigned" example:"42"`
+}
 
 // teamMessage locks the message id the team sees (not a second copy, not
 // hidden by emptying the team's trash); ErrNotFound otherwise.
@@ -44,16 +64,27 @@ func activeOwner(ctx context.Context, tx pgx.Tx, address string) (string, error)
 	return owner, err
 }
 
-// give gives message id to owner (as address): the assignment, and an
-// access row unless they see it already. It says whether it was new.
+// give gives message id to owner (as address): the assignment (a dropped
+// one, of an address since released, given anew), and an access row unless
+// they see it already; out of their trash, shown again if they had hidden
+// it, so they see it. It says whether it was new.
 func give(ctx context.Context, tx pgx.Tx, id int64, owner, address, actor string, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (message_id, assignee_sub) DO NOTHING`, id, owner, address, actor, now)
+	tag, err := tx.Exec(ctx, `INSERT INTO assignments AS g (message_id, assignee_sub, address, assigned_by, assigned_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (message_id, assignee_sub) DO UPDATE
+			SET address = excluded.address, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at,
+				reassignment_id = NULL
+			WHERE NOT `+liveAssignment, id, owner, address, actor, now)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO access (message_id, view, via, created_at) VALUES ($1, $2, 'assigned', $3)
-		ON CONFLICT (message_id, view) DO NOTHING`, id, reader.PersonView(owner), now)
+	view := reader.PersonView(owner)
+	if _, err := tx.Exec(ctx, `INSERT INTO access (message_id, view, via, created_at) VALUES ($1, $2, 'assigned', $3)
+		ON CONFLICT (message_id, view) DO NOTHING`, id, view, now); err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `UPDATE message_states SET trashed_at = NULL, hidden_at = NULL, updated_at = $3
+		WHERE message_id = $1 AND view = $2 AND (trashed_at IS NOT NULL OR hidden_at IS NOT NULL)`, id, view, now)
 	return true, err
 }
 
@@ -130,9 +161,10 @@ func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses 
 	return s.assigned(ctx, id)
 }
 
-// assigned is whom message id is given to.
+// assigned is whom message id is given to (the assignments that count).
 func (s *Store) assigned(ctx context.Context, id int64) ([]Assignee, error) {
-	rows, err := s.db.Query(ctx, `SELECT address, assigned_at FROM assignments WHERE message_id = $1 ORDER BY assigned_at, address`, id)
+	rows, err := s.db.Query(ctx, `SELECT g.address, g.assigned_at FROM assignments g
+		WHERE g.message_id = $1 AND `+liveAssignment+` ORDER BY g.assigned_at, g.address`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -151,39 +183,52 @@ func (s *Store) assigned(ctx context.Context, id int64) ([]Assignee, error) {
 // Reassign gives a leaver's mail to a successor (SPEC §8, §10: when a
 // person leaves, YK may give their mail to whoever takes over): every
 // message the view of from sees (not a second copy, not one they hid by
-// emptying their trash) is given to to's active address, as an
-// assignment. from must have had a club address (ErrPersonNotFound) and
-// have none active now (ErrPersonStillActive: their mail is still theirs);
-// to must have an active one (ErrAssigneeNotActive). from keeps their view
-// (DK still reads it). Written to the audit log, one line. It answers how
-// many messages were given (one the successor had already is not counted).
-func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.Time) (int, error) {
-	var given int
+// emptying their trash) is given to to's active address, as assignments of
+// one reassignment (Revoke takes them back). from must have had a club
+// address (ErrPersonNotFound) and have none pending or active now
+// (ErrPersonStillActive: their mail is still theirs; their address rows
+// are locked meanwhile); to must have an active one
+// (ErrAssigneeNotActive). from keeps their view (DK still reads it).
+// Written to the audit log, one line with the messages.
+func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.Time) (Reassignment, error) {
+	var out Reassignment
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var known, active bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM addresses WHERE owner_sub = $1) OR EXISTS (SELECT 1 FROM address_periods WHERE owner_sub = $1),
-				EXISTS (SELECT 1 FROM addresses WHERE owner_sub = $1 AND state = 'active')`, from).Scan(&known, &active); err != nil {
+		rows, err := tx.Query(ctx, `SELECT state FROM addresses WHERE owner_sub = $1 FOR SHARE`, from)
+		if err != nil {
 			return err
 		}
-		switch {
-		case !known:
+		states, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		known := len(states) > 0
+		if !known {
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM address_periods WHERE owner_sub = $1)`, from).Scan(&known); err != nil {
+				return err
+			}
+		}
+		if !known {
 			return ErrPersonNotFound
-		case active:
+		}
+		if slices.Contains(states, "pending") || slices.Contains(states, "active") {
 			return ErrPersonStillActive
 		}
 		var address string
-		err := tx.QueryRow(ctx, `SELECT address FROM addresses WHERE owner_sub = $1 AND state = 'active' FOR SHARE`, to).Scan(&address)
+		err = tx.QueryRow(ctx, `SELECT address FROM addresses WHERE owner_sub = $1 AND state = 'active' FOR SHARE`, to).Scan(&address)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAssigneeNotActive
 		}
 		if err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `
+		if err := tx.QueryRow(ctx, `INSERT INTO reassignments (from_sub, to_sub, address, assigned_by, assigned_at)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id`, from, to, address, actor, now).Scan(&out.ID); err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `
 			WITH given AS (
-				INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at)
-				SELECT a.message_id, $2, $3, $4, $5
+				INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, reassignment_id)
+				SELECT a.message_id, $2, $3, $4, $5, $7
 				FROM access a
 				JOIN messages m ON m.id = a.message_id
 				LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
@@ -193,15 +238,67 @@ func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.T
 			seen AS (
 				INSERT INTO access (message_id, view, via, created_at)
 				SELECT message_id, $6, 'assigned', $5 FROM given
-				ON CONFLICT (message_id, view) DO NOTHING)
-			SELECT count(*) FROM given`,
-			reader.PersonView(from), to, address, actor, now, reader.PersonView(to)).Scan(&given); err != nil {
+				ON CONFLICT (message_id, view) DO NOTHING),
+			shown AS (
+				UPDATE message_states SET trashed_at = NULL, hidden_at = NULL, updated_at = $5
+				WHERE view = $6 AND message_id IN (SELECT message_id FROM given)
+					AND (trashed_at IS NOT NULL OR hidden_at IS NOT NULL))
+			SELECT message_id FROM given ORDER BY message_id`,
+			reader.PersonView(from), to, address, actor, now, reader.PersonView(to), out.ID)
+		if err != nil {
 			return err
 		}
+		given, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if given == nil {
+			given = []int64{}
+		}
+		out.Assigned = len(given)
 		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: AuditReassigned,
-			Target: reader.PersonView(from), Details: map[string]any{"successor_sub": to, "messages": given}})
+			Target:  "reassignment:" + strconv.FormatInt(out.ID, 10),
+			Details: map[string]any{"from_sub": from, "successor_sub": to, "messages": given}})
 	})
-	return given, err
+	return out, err
+}
+
+// Revoke takes a reassignment back: exactly the assignments it made, and
+// the successor's access that came with them (their state of those
+// messages too); what the successor sees for another reason stays.
+// ErrReassignmentNotFound when there is none, or it was revoked already.
+// Written to the audit log with the messages.
+func (s *Store) Revoke(ctx context.Context, actor string, id int64, now time.Time) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var to string
+		err := tx.QueryRow(ctx, `UPDATE reassignments SET revoked_by = $2, revoked_at = $3
+			WHERE id = $1 AND revoked_at IS NULL RETURNING to_sub`, id, actor, now).Scan(&to)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrReassignmentNotFound
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			WITH taken AS (
+				DELETE FROM assignments WHERE reassignment_id = $1 RETURNING message_id),
+			gone AS (
+				DELETE FROM access WHERE view = $2 AND via = 'assigned' AND message_id IN (SELECT message_id FROM taken))
+			SELECT message_id FROM taken ORDER BY message_id`, id, reader.PersonView(to))
+		if err != nil {
+			return err
+		}
+		taken, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		if taken == nil {
+			taken = []int64{}
+		}
+		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: AuditReassignmentRevoked,
+			Target:  "reassignment:" + strconv.FormatInt(id, 10),
+			Details: map[string]any{"successor_sub": to, "messages": taken}})
+	})
 }
 
 // NormalizeAddress is an address as an assignment names it: trimmed, lower

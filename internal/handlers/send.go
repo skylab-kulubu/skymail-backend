@@ -17,6 +17,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 )
 
@@ -167,13 +168,23 @@ func (h *Send) own(c fiber.Ctx, scope mail.Scope, sub string) (string, error) {
 	return address, err
 }
 
-// defaultFrom is what a send in scope's view is from unless it says: the
-// caller's own address, or info@ in the team's.
-func (h *Send) defaultFrom(scope mail.Scope, own string) string {
-	if scope.Team {
-		return h.service.Mailbox()
+// responseFrom is what a reply or a forward of orig in scope's view is
+// from unless it says (SPEC §7.1: the address the message came to): the
+// caller's own address; in the team's, the caller's own active address when
+// the message came to it (To or Cc, a plus tag too), info@ otherwise.
+func (h *Send) responseFrom(scope mail.Scope, own string, orig graph.Message) string {
+	if !scope.Team {
+		return own
 	}
-	return own
+	if own != "" {
+		mailbox := h.service.Mailbox()
+		for _, r := range slices.Concat(orig.ToRecipients, orig.CcRecipients) {
+			if reader.ClubAddress(mailbox, strings.ToLower(strings.TrimSpace(r.EmailAddress.Address))) == strings.ToLower(own) {
+				return own
+			}
+		}
+	}
+	return h.service.Mailbox()
 }
 
 // prepare checks m and files for a send from scope's view: from the
@@ -495,7 +506,7 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 	if err != nil {
 		return err
 	}
-	from := h.defaultFrom(scope, own)
+	from := h.responseFrom(scope, own, orig)
 	to, cc, subject := send.Defaults(kind, orig, from, h.service.Mailbox())
 	p, err := h.prepare(scope, rm.Merge(send.Compose{From: from, To: to, Cc: cc, Subject: subject}), files, own)
 	if err != nil {
@@ -552,7 +563,6 @@ func (h *Send) Compose(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	own = h.defaultFrom(scope, own)
 	id, err := pathID(c, "id")
 	if err != nil {
 		return err
@@ -569,8 +579,9 @@ func (h *Send) Compose(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	out := send.Compose{From: own, Attachments: []send.CarriedAttachment{}}
-	out.To, out.Cc, out.Subject = send.Defaults(kind, orig, own, h.service.Mailbox())
+	from := h.responseFrom(scope, own, orig)
+	out := send.Compose{From: from, Attachments: []send.CarriedAttachment{}}
+	out.To, out.Cc, out.Subject = send.Defaults(kind, orig, from, h.service.Mailbox())
 	if kind == graph.Forward {
 		out.Attachments = send.Carryable(attachments)
 	}

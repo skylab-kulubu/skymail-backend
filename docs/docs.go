@@ -424,15 +424,6 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
-            "handlers.ReassignResponse": {
-                "properties": {
-                    "assigned": {
-                        "example": 42,
-                        "type": "integer"
-                    }
-                },
-                "type": "object"
-            },
             "handlers.ReplyRequest": {
                 "properties": {
                     "bcc": {
@@ -771,6 +762,20 @@ const docTemplate = `{
                     "sub": {
                         "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
                         "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.Reassignment": {
+                "properties": {
+                    "assigned": {
+                        "description": "Assigned is how many messages it gave (one the successor had already\nis not counted).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "id": {
+                        "example": 3,
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -7292,7 +7297,7 @@ const docTemplate = `{
         },
         "/v1/team/reassign": {
             "post": {
-                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as assignments (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Written to the audit log, one line (mail.reassigned: the leaver, the successor, how many). Needs skymail:manage.",
+                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -7318,7 +7323,7 @@ const docTemplate = `{
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/handlers.ReassignResponse"
+                                    "$ref": "#/components/schemas/mail.Reassignment"
                                 }
                             }
                         },
@@ -7381,6 +7386,66 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "Give a leaver's mail to a successor",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/reassign/{id}/revoke": {
+            "post": {
+                "description": "Takes back exactly the assignments of the reassignment (POST /v1/team/reassign): the successor no longer sees those messages, unless they see them for another reason (a recipient, another assignment). 404 mail.reassignment_not_found when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked, with the messages). Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Reassignment id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.reassignment_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Take a leaver's mail back from the successor",
                 "tags": [
                     "Team"
                 ]

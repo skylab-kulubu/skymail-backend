@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 )
 
@@ -311,6 +313,17 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			return out, err
 		}
 	}
+	// A new message of an assigned conversation of the team's takes its
+	// assignments over (ticket 18, as Front's and Help Scout's): it stays
+	// in Assigned, and the assignees see it.
+	for _, a := range out.Result.Access {
+		if a.View == TeamView {
+			if err := inheritAssignments(ctx, tx, out.MessageID, thread); err != nil {
+				return out, err
+			}
+			break
+		}
+	}
 	// SkyMail's own send: its sent copy went from the address asked for,
 	// or it is the alarm. The first sent copy decides; the send's state
 	// says it from now on (a send Graph gave no clear answer to, or one cut
@@ -331,6 +344,49 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 		}
 	}
 	return out, nil
+}
+
+// AuditAssigned is the audit log's line of an assignment (mail's too): one
+// SkyMail makes itself has no actor and says inherited.
+const AuditAssigned = "mail.assigned"
+
+// inheritAssignments gives the new message id of the team's conversation
+// thread to whoever the team's other messages in it are given to (an
+// assignment that counts: its address still its assignee's active one; not
+// a leaver's mail given to a successor), each written to the audit log.
+func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64) error {
+	rows, err := tx.Query(ctx, `
+		WITH taken AS (
+			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at)
+			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, now()
+			FROM assignments g
+			JOIN messages m ON m.id = g.message_id
+			JOIN access a ON a.message_id = m.id AND a.view = 'team'
+			WHERE m.thread_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND g.reassignment_id IS NULL
+				AND EXISTS (SELECT 1 FROM addresses ad
+					WHERE ad.address = g.address AND ad.owner_sub = g.assignee_sub AND ad.state = 'active')
+			ORDER BY g.assignee_sub, g.assigned_at DESC
+			ON CONFLICT (message_id, assignee_sub) DO NOTHING
+			RETURNING assignee_sub),
+		seen AS (
+			INSERT INTO access (message_id, view, via)
+			SELECT $1, 'person:' || assignee_sub, 'assigned' FROM taken
+			ON CONFLICT (message_id, view) DO NOTHING)
+		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, thread)
+	if err != nil {
+		return err
+	}
+	subs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if err := audit.Write(ctx, tx, audit.Entry{Actor: audit.System, Action: AuditAssigned,
+			Target: "message:" + strconv.FormatInt(id, 10), Details: map[string]any{"assignee_sub": sub, "inherited": true}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sentBcc are the Bcc addresses of the indexed sent copies of a message.

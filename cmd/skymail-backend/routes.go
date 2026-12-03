@@ -199,6 +199,7 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/team/messages/:id/:action", teamWrite, h.Team, h.TeamSetState)
 		v1.Post("/team/trash/empty", teamWrite, h.Team, h.TeamEmptyTrash)
 		v1.Post("/team/reassign", teamWrite, h.Reassign)
+		v1.Post("/team/reassign/:id/revoke", teamWrite, h.Revoke)
 	}
 	return app
 }

@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"slices"
+	"strconv"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
@@ -323,21 +324,16 @@ type ReassignRequest struct {
 	ToSub   string `json:"to_sub" example:"0b7d3c1a-2e4f-4a6b-8c9d-0e1f2a3b4c5d"`
 }
 
-// ReassignResponse is how many messages were given to the successor.
-type ReassignResponse struct {
-	Assigned int `json:"assigned" example:"42"`
-}
-
 // Reassign godoc
 //
 //	@Summary		Give a leaver's mail to a successor
-//	@Description	Gives every message of the leaver's "Benim postalarım" (but what they hid by emptying their trash) to the successor's active address, as assignments (SPEC §8, §10): the successor reads them in their own "Benim postalarım" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Written to the audit log, one line (mail.reassigned: the leaver, the successor, how many). Needs skymail:manage.
+//	@Description	Gives every message of the leaver's "Benim postalarım" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own "Benim postalarım" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:<id>: the leaver, the successor, the messages). Needs skymail:manage.
 //	@Tags			Team
 //	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			body	body		handlers.ReassignRequest	true	"The leaver and the successor"
-//	@Success		200		{object}	handlers.ReassignResponse
+//	@Success		200		{object}	mail.Reassignment
 //	@Failure		400		{object}	apperrors.Problem	"mail.bad_reassignment"
 //	@Failure		401		{object}	apperrors.Problem
 //	@Failure		403		{object}	apperrors.Problem
@@ -358,10 +354,38 @@ func (h *Mail) Reassign(c fiber.Ctx) error {
 	if err1 != nil || err2 != nil || from == to {
 		return errBadReassign
 	}
-	n, err := h.store.Reassign(c.Context(), who, from.String(), to.String(), h.now())
+	out, err := h.store.Reassign(c.Context(), who, from.String(), to.String(), h.now())
 	if err != nil {
 		return err
 	}
 	noStore(c)
-	return c.JSON(ReassignResponse{Assigned: n})
+	return c.JSON(out)
+}
+
+// Revoke godoc
+//
+//	@Summary		Take a leaver's mail back from the successor
+//	@Description	Takes back exactly the assignments of the reassignment (POST /v1/team/reassign): the successor no longer sees those messages, unless they see them for another reason (a recipient, another assignment). 404 mail.reassignment_not_found when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked, with the messages). Needs skymail:manage.
+//	@Tags			Team
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path	int	true	"Reassignment id"
+//	@Success		204
+//	@Failure		401	{object}	apperrors.Problem
+//	@Failure		403	{object}	apperrors.Problem
+//	@Failure		404	{object}	apperrors.Problem	"mail.reassignment_not_found"
+//	@Router			/v1/team/reassign/{id}/revoke [post]
+func (h *Mail) Revoke(c fiber.Ctx) error {
+	who, err := actor(c)
+	if err != nil {
+		return err
+	}
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil || id < 1 {
+		return mail.ErrReassignmentNotFound
+	}
+	if err := h.store.Revoke(c.Context(), who, id, h.now()); err != nil {
+		return err
+	}
+	return c.SendStatus(fiber.StatusNoContent)
 }

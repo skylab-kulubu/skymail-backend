@@ -98,15 +98,16 @@ const (
 // The audit log's actions of the team's mailbox (SPEC §8: who, when,
 // which message): giving a message to someone and taking it back (target
 // message:<id>, details the assignee's subject), giving a leaver's
-// messages to a successor (target person:<sub>, details the successor and
-// how many), trashing a message (target message:<id>) and emptying the
+// messages to a successor and taking them back (target
+// reassignment:<id>, details the leaver, the successor and the messages), trashing a message (target message:<id>) and emptying the
 // team's trash (target the view, details the messages).
 const (
-	AuditAssigned         = "mail.assigned"
-	AuditUnassigned       = "mail.unassigned"
-	AuditReassigned       = "mail.reassigned"
-	AuditTeamTrashed      = "mail.team_trashed"
-	AuditTeamTrashEmptied = "mail.team_trash_emptied"
+	AuditAssigned            = reader.AuditAssigned
+	AuditUnassigned          = "mail.unassigned"
+	AuditReassigned          = "mail.reassigned"
+	AuditReassignmentRevoked = "mail.reassignment_revoked"
+	AuditTeamTrashed         = "mail.team_trashed"
+	AuditTeamTrashEmptied    = "mail.team_trash_emptied"
 )
 
 // Errors of the mail routes.
