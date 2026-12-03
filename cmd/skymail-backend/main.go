@@ -1,13 +1,14 @@
 // Command skymail-backend is SkyMail's API: the club addresses of YK members
 // and the shared info@ mailbox (e-skylab ADR-0100). So far:
-// liveness, readiness, metrics, the API docs, /v1/me and the club address
-// mapping behind Keycloak.
+// liveness, readiness, metrics, the API docs, /v1/me, the club address
+// mapping behind Keycloak, and the reader that indexes info@.
 package main
 
 import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"time"
 
@@ -15,10 +16,14 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
+	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/pkg/validator"
 )
 
@@ -58,7 +63,15 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid trusted proxy configuration")
 	}
-	log.Info().Str("graph", cfg.Graph).Str("migrations", string(migrationMode)).Msg("starting SkyMail")
+	readerMode, err := reader.ModeFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid reader configuration")
+	}
+	graphClient, err := newGraphClient(cfg.Graph, readerMode, config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid Graph configuration")
+	}
+	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -94,11 +107,20 @@ func main() {
 		}
 	})
 
+	// The reader indexes info@ every minute (SKYMAIL_READER; off by default).
+	readerMetrics := reader.NewMetrics(readerMode)
+	if readerMode != reader.ModeOff {
+		mailReader := reader.New(reader.NewStore(db), graphClient, addresses.Mailbox, readerMode,
+			reader.WithMetrics(readerMetrics), reader.WithLogger(log.Logger))
+		go mailReader.Run(stop)
+	}
+
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:      readiness,
 		TrustedProxies: trustedProxies,
 		Addresses:      handlers.NewAddresses(addressStore, time.Now),
+		ReaderMetrics:  readerMetrics,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -125,3 +147,23 @@ const (
 	httpDrainTimeout = 20 * time.Second
 	shutdownTimeout  = 25 * time.Second
 )
+
+// newGraphClient is the info@ mailbox: the in-memory fake (SKYMAIL_GRAPH=fake;
+// sandbox, e2e, local) or Microsoft Graph with the skylab-skymail
+// application's certificate (graph; production). The certificate
+// (GRAPH_TENANT_ID, GRAPH_CLIENT_ID, GRAPH_CLIENT_KEY, GRAPH_CLIENT_CERT) is
+// required once something uses Graph: so far the reader, unless it is off.
+func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) string) (*graph.Client, error) {
+	if mode == config.GraphFake {
+		return fakegraph.New(addresses.Mailbox).Graph(), nil
+	}
+	if readerMode == reader.ModeOff {
+		return nil, nil
+	}
+	creds, err := msauth.CredentialsFromEnv(getenv)
+	if err != nil {
+		return nil, fmt.Errorf("SKYMAIL_GRAPH=graph with %s=%s: %w", reader.EnvMode, readerMode, err)
+	}
+	log.Info().Str("thumbprint", creds.Thumbprint()).Time("not_after", creds.NotAfter()).Msg("Graph certificate")
+	return graph.NewClient(graph.DefaultURL, msauth.NewTokenSource(creds, msauth.ScopeGraph), &http.Client{}), nil
+}
