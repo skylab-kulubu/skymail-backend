@@ -469,7 +469,8 @@ func TestMailRoutes(t *testing.T) {
 		}
 		check(logo.URL+"?inline=1", "image/png", "inline", true, pngBytes)
 		check(logo.URL, "image/png", "attachment", true, pngBytes)
-		check(pdf.URL+"?inline=1", "application/pdf", "inline", false, []byte("%PDF-1.7 rapor"))
+		// A PDF downloads, inline=1 or not (SPEC §6.6; its preview is ticket 23's).
+		check(pdf.URL+"?inline=1", "application/pdf", "attachment", false, []byte("%PDF-1.7 rapor"))
 		check(pdf.URL, "application/pdf", "attachment", false, []byte("%PDF-1.7 rapor"))
 		check(svg.URL+"?inline=1", "application/octet-stream", "attachment", true, []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`))
 		check(exe.URL, "application/octet-stream", "attachment", true, []byte("MZ"))
@@ -535,6 +536,11 @@ func TestMailRoutes(t *testing.T) {
 		if p.Total != 0 {
 			t.Errorf("filtered out: %+v", p)
 		}
+		// The folding never leaves I to the locale's lower() (ı in Turkish).
+		var folded string
+		if err := f.db.Pool.QueryRow(context.Background(), `SELECT skymail_fold('IŞIK İzmir ılık ÇĞÖÜ Âşık')`).Scan(&folded); err != nil || folded != "isik izmir ilik cgou asik" {
+			t.Errorf("skymail_fold: %q %v", folded, err)
+		}
 		f.status("GET", me("/search?q=%%20"), subUse, "", 400, "mail.bad_search")
 		f.status("GET", me("/search"), subUse, "", 400, "mail.bad_search")
 		f.status("GET", me("/search?q=a&view=spam"), subUse, "", 400, "mail.bad_query")
@@ -579,24 +585,47 @@ func TestMailRoutes(t *testing.T) {
 		if hers.State.Read {
 			t.Fatal("DK's reading marked it read")
 		}
-		var lines int
-		if err := f.db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE actor_sub = $1 AND (
-			(action = 'mail.message_opened' AND target = $2) OR (action = 'mail.thread_opened' AND target = $3)
-			OR (action = 'mail.attachment_opened' AND target = $4 AND details->>'attachment' = $5))
-			AND details->>'view' = $6`,
-			subDK, fmt.Sprintf("message:%d", f.m4), fmt.Sprintf("thread:%d", f.t1), fmt.Sprintf("message:%d", f.m1),
-			att.Attachments[1].ID, "person:"+subUse).Scan(&lines); err != nil || lines != 3 {
-			t.Fatalf("audit lines %d %v", lines, err)
-		}
-		var own int
-		_ = f.db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE actor_sub = $1 AND action LIKE 'mail.%'`, subUse).Scan(&own)
-		if own != 0 {
-			t.Fatalf("a person's own reading was logged: %d", own)
+		// A remote image of hers, through the proxy, for DK.
+		if resp, _ := f.fetch("GET", person(subUse, "/messages/%d/remote-images/0", f.m1), subDK, ""); resp.StatusCode != 200 {
+			t.Fatalf("DK's remote image: %d", resp.StatusCode)
 		}
 		var found mail.ThreadPage
-		f.json(person(subUse, "/search?q=sponsor"), subDK, &found)
+		f.json(person(subUse, "/search?q=sponsor&from=dis"), subDK, &found)
 		if !same(threadIDs(found), []int64{f.t1}) {
 			t.Fatalf("DK's search %+v", found)
+		}
+		f.json(person(subUse, "/threads?view=sent&page=1&page_size=20"), subDK, &found)
+		// Every opening, list and search of DK is in the audit log, with
+		// what was searched for.
+		view := "person:" + subUse
+		for _, line := range []struct {
+			what  string
+			where string
+			args  []any
+		}{
+			{"message opened", `action = 'mail.message_opened' AND target = $3`, []any{fmt.Sprintf("message:%d", f.m4)}},
+			{"thread opened", `action = 'mail.thread_opened' AND target = $3`, []any{fmt.Sprintf("thread:%d", f.t1)}},
+			{"attachment opened", `action = 'mail.attachment_opened' AND target = $3 AND details->>'attachment' = $4`,
+				[]any{fmt.Sprintf("message:%d", f.m1), att.Attachments[1].ID}},
+			{"remote image opened", `action = 'mail.remote_image_opened' AND target = $3 AND details->>'image' = '0'`,
+				[]any{fmt.Sprintf("message:%d", f.m1)}},
+			{"list", `action = 'mail.threads_listed' AND target = $3 AND details->>'folder' = 'sent' AND details->>'page' = '1' AND details->>'page_size' = '20'`,
+				[]any{view}},
+			{"search", `action = 'mail.searched' AND target = $3 AND details->>'q' = 'sponsor' AND details->>'from' = 'dis' AND details->>'folder' = 'all'`,
+				[]any{view}},
+		} {
+			var n int
+			args := append([]any{subDK, view}, line.args...)
+			if err := f.db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE actor_sub = $1 AND details->>'view' = $2 AND `+line.where,
+				args...).Scan(&n); err != nil || n != 1 {
+				t.Errorf("audit: %s: %d lines %v", line.what, n, err)
+			}
+		}
+		// A person's own reading and searching is not logged.
+		var own int
+		_ = f.db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE actor_sub IN ($1, $2) AND action LIKE 'mail.%'`, subUse, subYK).Scan(&own)
+		if own != 0 {
+			t.Fatalf("a person's own reading was logged: %d", own)
 		}
 		// Kağan's message is not in Ayşe's view for DK either.
 		f.status("GET", person(subUse, "/messages/%d", f.m7), subDK, "", 404, "mail.not_found")

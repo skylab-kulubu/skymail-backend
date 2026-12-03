@@ -190,6 +190,33 @@ func filter(c fiber.Ctx, folder string) (mail.Filter, int, int, error) {
 	return f, page, size, nil
 }
 
+// filterDetails are a list's or a search's query for the audit log: the
+// folder, the page, the filters set and the text searched for.
+func filterDetails(f mail.Filter, page, size int) map[string]any {
+	d := map[string]any{"folder": f.Folder, "page": page, "page_size": size}
+	if f.Query != "" {
+		d["q"] = f.Query
+	}
+	for name, on := range map[string]bool{"unread": f.Unread, "starred": f.Starred, "has_attachments": f.HasAttachments} {
+		if on {
+			d[name] = true
+		}
+	}
+	if f.From != "" {
+		d["from"] = f.From
+	}
+	if f.To != "" {
+		d["to"] = f.To
+	}
+	if f.After != nil {
+		d["after"] = f.After.UTC().Format(time.RFC3339)
+	}
+	if f.Before != nil {
+		d["before"] = f.Before.UTC().Format(time.RFC3339)
+	}
+	return d
+}
+
 // graphUnavailable is a Graph failure as the caller sees it: 503, try again
 // shortly. The log line names its class, never an address.
 func graphUnavailable(err error) error {
@@ -204,6 +231,9 @@ func (h *Mail) threads(c fiber.Ctx) error {
 	}
 	f, page, size, err := filter(c, mail.FolderInbox)
 	if err != nil {
+		return err
+	}
+	if err := h.opened(c, scope, mail.AuditThreadsListed, scope.View, filterDetails(f, page, size)); err != nil {
 		return err
 	}
 	out, err := h.store.Threads(c.Context(), scope, f, page, size)
@@ -241,7 +271,7 @@ func (h *Mail) Threads(c fiber.Ctx) error { return h.threads(c) }
 // PersonThreads godoc
 //
 //	@Summary		A person's conversations (DK)
-//	@Description	DK reads a person's "Benim postalarım" as GET /v1/me/threads does, with the same views and filters; messages the person hid by emptying the trash are listed in their trash. Reading changes nothing of the person's. Needs skymail:read.
+//	@Description	DK reads a person's "Benim postalarım" as GET /v1/me/threads does, with the same views and filters; messages the person hid by emptying the trash are listed in their trash, marked hidden. Each list is written to the audit log first (mail.threads_listed: the view, folder, page and filters). Reading changes nothing of the person's. Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
@@ -278,6 +308,9 @@ func (h *Mail) search(c fiber.Ctx) error {
 		return err
 	}
 	f.Query = q
+	if err := h.opened(c, scope, mail.AuditSearched, scope.View, filterDetails(f, page, size)); err != nil {
+		return err
+	}
 	out, err := h.store.Threads(c.Context(), scope, f, page, size)
 	if err != nil {
 		return err
@@ -314,7 +347,7 @@ func (h *Mail) Search(c fiber.Ctx) error { return h.search(c) }
 // PersonSearch godoc
 //
 //	@Summary		Search a person's mail (DK)
-//	@Description	GET /v1/me/search over a person's "Benim postalarım", for DK. Needs skymail:read.
+//	@Description	GET /v1/me/search over a person's "Benim postalarım", for DK. Each search is written to the audit log first (mail.searched: the view, the text searched for, the folder and filters), as Microsoft Purview's SearchQueryInitiated. Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
@@ -411,7 +444,7 @@ type AttachmentInfo struct {
 	// application/octet-stream.
 	ContentType string `json:"content_type" example:"application/pdf"`
 	Size        int64  `json:"size" example:"48213"`
-	// Inline: an image the body shows (cid:).
+	// Inline: Graph's isInline (an image the body shows through cid:).
 	Inline bool `json:"inline"`
 	// URL is where it downloads from (a path of this API).
 	URL string `json:"url" example:"/v1/me/messages/42/attachments/AAMkAD…"`
@@ -586,8 +619,10 @@ func (h *Mail) PersonMessage(c fiber.Ctx) error { return h.message(c) }
 
 // Types served as themselves; anything else is application/octet-stream.
 var (
-	servedTypes  = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
-	inlineTypes  = servedTypes
+	servedTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
+	// inlineTypes are shown in the page; a PDF downloads (SPEC §6.6: its
+	// preview is ticket 23's).
+	inlineTypes  = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 	typeAliases  = map[string]string{"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg"}
 	attachmentID = regexp.MustCompile(`^[A-Za-z0-9_=+/.-]+$`)
 )
@@ -610,15 +645,13 @@ func ServedType(contentType string) string {
 	return "application/octet-stream"
 }
 
-// CleanFileName is an attachment's name without the bidirectional controls
-// that can make "fatura‮fdp.exe" read as "fatura.pdf" (U+200E, U+200F,
-// U+202A–U+202E, U+2066–U+2069) and without control characters.
+// CleanFileName is an attachment's name without format characters (Unicode
+// Cf: the bidirectional controls that can make "fatura‮fdp.exe" read as
+// "fatura.pdf", U+200E, U+200F, U+202A–U+202E, U+2066–U+2069, and the
+// zero-width and soft-hyphen ones) and without control characters.
 func CleanFileName(name string) string {
 	clean := strings.Map(func(r rune) rune {
-		switch {
-		case r == 0x200E, r == 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
-			return -1
-		case unicode.IsControl(r):
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
 			return -1
 		}
 		return r
@@ -695,13 +728,13 @@ func (h *Mail) attachment(c fiber.Ctx) error {
 // Attachment godoc
 //
 //	@Summary		An attachment of my message
-//	@Description	The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image or a PDF in the page (cid: images, preview); anything else, and without inline=1, downloads (Content-Disposition: attachment). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.
+//	@Description	The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF preview is ticket 23's). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		application/octet-stream
 //	@Security		BearerAuth
 //	@Param			id		path		int		true	"Message id"
 //	@Param			aid		path		string	true	"Attachment id (from the message)"
-//	@Param			inline	query		int		false	"1: show an image or a PDF in the page"	Enums(1)
+//	@Param			inline	query		int		false	"1: show an image in the page"	Enums(1)
 //	@Success		200		{file}		file
 //	@Failure		401		{object}	apperrors.Problem
 //	@Failure		403		{object}	apperrors.Problem	"mail.no_active_address"
@@ -720,7 +753,7 @@ func (h *Mail) Attachment(c fiber.Ctx) error { return h.attachment(c) }
 //	@Param			sub		path		string	true	"The person's Keycloak subject"
 //	@Param			id		path		int		true	"Message id"
 //	@Param			aid		path		string	true	"Attachment id"
-//	@Param			inline	query		int		false	"1: show an image or a PDF in the page"	Enums(1)
+//	@Param			inline	query		int		false	"1: show an image in the page"	Enums(1)
 //	@Success		200		{file}		file
 //	@Failure		401		{object}	apperrors.Problem
 //	@Failure		403		{object}	apperrors.Problem
@@ -766,6 +799,9 @@ func (h *Mail) remoteImage(c fiber.Ctx) error {
 	if n >= len(urls) {
 		return errImageUnavailable
 	}
+	if err := h.opened(c, scope, mail.AuditRemoteImageOpened, "message:"+strconv.FormatInt(id, 10), map[string]any{"image": n}); err != nil {
+		return err
+	}
 	img, err := h.images.Fetch(c.Context(), urls[n])
 	if err != nil {
 		return errImageUnavailable
@@ -796,7 +832,7 @@ func (h *Mail) RemoteImage(c fiber.Ctx) error { return h.remoteImage(c) }
 // PersonRemoteImage godoc
 //
 //	@Summary		A remote image of a person's message (DK)
-//	@Description	GET /v1/me/messages/{id}/remote-images/{n} of a person, for DK. Needs skymail:read.
+//	@Description	GET /v1/me/messages/{id}/remote-images/{n} of a person, for DK. Written to the audit log before it is fetched (mail.remote_image_opened). Needs skymail:read.
 //	@Tags			People
 //	@Produce		image/png
 //	@Security		BearerAuth

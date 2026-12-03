@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/skylab-kulubu/skymail-backend/internal/hosts"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -23,7 +24,7 @@ var OwnHosts = []string{"mail.yildizskylab.com", "sandbox-mail.yildizskylab.com"
 
 // ClubDomain is the club's domain: an image from it or any of its hosts is
 // dropped, never fetched.
-const ClubDomain = "yildizskylab.com"
+const ClubDomain = hosts.ClubDomain
 
 // MaxRemoteImages bounds the remote images of one message SkyMail fetches.
 const MaxRemoteImages = 100
@@ -217,7 +218,8 @@ func (s *sanitizer) image(el *html.Node, raw string) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
 		return
 	}
-	if host := strings.ToLower(u.Hostname()); host == ClubDomain || strings.HasSuffix(host, "."+ClubDomain) {
+	host, ok := canonicalHost(u)
+	if !ok || hosts.Club(host) {
 		return
 	}
 	if s.opts.RemoteImage == nil || len(s.result.RemoteImages) >= MaxRemoteImages {
@@ -251,15 +253,28 @@ func safeLink(raw string) (string, bool) {
 		if u.Host == "" || u.User != nil {
 			return "", false
 		}
-		host := strings.ToLower(u.Hostname())
-		for _, own := range OwnHosts {
-			if host == own {
-				return "", false
-			}
+		host, ok := canonicalHost(u)
+		if !ok || contains(OwnHosts, host) {
+			return "", false
 		}
 		return u.String(), true
 	}
 	return "", false
+}
+
+// canonicalHost is u's host as DNS reads it (hosts.Canonical), written back
+// into u in that form, port kept: what is compared is what is followed.
+func canonicalHost(u *url.URL) (string, bool) {
+	host, ok := hosts.Canonical(u.Hostname())
+	if !ok {
+		return "", false
+	}
+	if port := u.Port(); port != "" {
+		u.Host = host + ":" + port
+	} else {
+		u.Host = host
+	}
+	return host, true
 }
 
 // cleanURL is an attribute's address as a browser reads it: the parser has

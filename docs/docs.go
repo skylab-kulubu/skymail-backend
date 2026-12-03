@@ -179,7 +179,7 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "inline": {
-                        "description": "Inline: an image the body shows (cid:).",
+                        "description": "Inline: Graph's isInline (an image the body shows through cid:).",
                         "type": "boolean"
                     },
                     "name": {
@@ -1775,7 +1775,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}/attachments/{aid}": {
             "get": {
-                "description": "The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image or a PDF in the page (cid: images, preview); anything else, and without inline=1, downloads (Content-Disposition: attachment). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.",
+                "description": "The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF preview is ticket 23's). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -1796,7 +1796,7 @@ const docTemplate = `{
                         }
                     },
                     {
-                        "description": "1: show an image or a PDF in the page",
+                        "description": "1: show an image in the page",
                         "in": "query",
                         "name": "inline",
                         "schema": {
@@ -2625,7 +2625,7 @@ const docTemplate = `{
                         }
                     },
                     {
-                        "description": "1: show an image or a PDF in the page",
+                        "description": "1: show an image in the page",
                         "in": "query",
                         "name": "inline",
                         "schema": {
@@ -2701,7 +2701,7 @@ const docTemplate = `{
         },
         "/v1/people/{sub}/messages/{id}/remote-images/{n}": {
             "get": {
-                "description": "GET /v1/me/messages/{id}/remote-images/{n} of a person, for DK. Needs skymail:read.",
+                "description": "GET /v1/me/messages/{id}/remote-images/{n} of a person, for DK. Written to the audit log before it is fetched (mail.remote_image_opened). Needs skymail:read.",
                 "parameters": [
                     {
                         "description": "The person's Keycloak subject",
@@ -2786,7 +2786,7 @@ const docTemplate = `{
         },
         "/v1/people/{sub}/search": {
             "get": {
-                "description": "GET /v1/me/search over a person's \"Benim postalarım\", for DK. Needs skymail:read.",
+                "description": "GET /v1/me/search over a person's \"Benim postalarım\", for DK. Each search is written to the audit log first (mail.searched: the view, the text searched for, the folder and filters), as Microsoft Purview's SearchQueryInitiated. Needs skymail:read.",
                 "parameters": [
                     {
                         "description": "The person's Keycloak subject",
@@ -2964,7 +2964,7 @@ const docTemplate = `{
         },
         "/v1/people/{sub}/threads": {
             "get": {
-                "description": "DK reads a person's \"Benim postalarım\" as GET /v1/me/threads does, with the same views and filters; messages the person hid by emptying the trash are listed in their trash. Reading changes nothing of the person's. Needs skymail:read.",
+                "description": "DK reads a person's \"Benim postalarım\" as GET /v1/me/threads does, with the same views and filters; messages the person hid by emptying the trash are listed in their trash, marked hidden. Each list is written to the audit log first (mail.threads_listed: the view, folder, page and filters). Reading changes nothing of the person's. Needs skymail:read.",
                 "parameters": [
                     {
                         "description": "The person's Keycloak subject",

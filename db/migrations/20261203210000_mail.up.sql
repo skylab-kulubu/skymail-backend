@@ -27,11 +27,12 @@ CREATE TABLE message_states (
 CREATE INDEX message_states_trash ON message_states (view) WHERE trashed_at IS NOT NULL AND hidden_at IS NULL;
 
 -- Text as search compares it: Turkish letters folded to ASCII (ç→c, ğ→g,
--- ı and İ→i, ö→o, ş→s, ü→u; â, î, û too), then lower-case. The folding goes
--- first, so İ never meets the locale's lower().
+-- ı, I and İ→i, ö→o, ş→s, ü→u; â, î, û too), then lower-case. The folding
+-- goes first, straight to lower case, so neither I nor İ meets the
+-- locale's lower() (in a Turkish locale I lowers to ı).
 CREATE FUNCTION skymail_fold(text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$ SELECT lower(translate(coalesce($1, ''), 'ÇĞİÖŞÜÂÎÛçğıöşüâîû', 'CGIOSUAIUcgiosuaiu')) $$;
+    AS $$ SELECT lower(translate(coalesce($1, ''), 'ÇĞİIÖŞÜÂÎÛçğıöşüâîû', 'cgiiosuaiucgiosuaiu')) $$;
 
 -- An address as search finds it: whole, and in its parts (kagan.kivanc@
 -- yildizskylab.com is found by kagan, kivanc and yildizskylab too).

@@ -51,6 +51,13 @@ func TestPublic(t *testing.T) {
 		"2001:4860:4860::8888":   true,
 		"8.8.8.8":                true,
 		"::ffff:169.254.169.254": false,
+		"::8.8.8.8":              false,
+		"::ffff:0:808:808":       false,
+		"fec0::1":                false,
+		"2001:2::1":              false,
+		"2001:1ff::1":            false,
+		"192.88.99.1":            false,
+		"2001:200::1":            true,
 	} {
 		if got := imageproxy.Public(netip.MustParseAddr(addr)); got != want {
 			t.Errorf("Public(%s) = %v, want %v", addr, got, want)
@@ -117,6 +124,8 @@ func TestFetchServesImagesOnly(t *testing.T) {
 			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data/", http.StatusFound)
 		case "/loop":
 			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/club":
+			http.Redirect(w, r, "http://img\uff0eyildizskylab.com./p.png", http.StatusFound)
 		}
 	})
 	// A proxy that may reach this test's own server, nothing else inside.
@@ -133,6 +142,14 @@ func TestFetchServesImagesOnly(t *testing.T) {
 	}
 	if img, err := p.Fetch(context.Background(), srv.URL+"/hop"); err != nil || img.ContentType != "image/png" {
 		t.Fatalf("a redirect: %+v %v", img, err)
+	}
+	// The club's own hosts, however spelled, first or after a redirect:
+	// refused before any lookup.
+	for _, raw := range []string{"https://e.yildizskylab.com/p.png", "https://E.YILDIZSKYLAB.COM./p.png", "https://e\uff0eyildizskylab.com/p.png",
+		"https://\uff45.yildizskylab.com/p.png", "https://e.yildiz\u00adskylab.com/p.png", srv.URL + "/club"} {
+		if _, err := p.Fetch(context.Background(), raw); !errors.Is(err, imageproxy.ErrClubHost) {
+			t.Errorf("%s: %v", raw, err)
+		}
 	}
 	for _, path := range []string{"/page", "/a.svg", "/big", "/gone", "/inside", "/loop"} {
 		if _, err := p.Fetch(context.Background(), srv.URL+path); !errors.Is(err, imageproxy.ErrRefused) {

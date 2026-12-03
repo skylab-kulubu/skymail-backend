@@ -23,6 +23,8 @@ import (
 	"net/url"
 	"syscall"
 	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/hosts"
 )
 
 // MaxBytes bounds one image.
@@ -47,6 +49,11 @@ var Types = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 // too many redirects, an answer that is not an image of Types, too large,
 // or the server's refusal. Which one is not told to the client.
 var ErrRefused = errors.New("imageproxy: the image cannot be served")
+
+// ErrClubHost is a refusal for an address on the club's own domain, however
+// spelled, first or after a redirect: the proxy never fetches from its
+// neighbours.
+var ErrClubHost = fmt.Errorf("%w: the club's own host", ErrRefused)
 
 // Image is a fetched image.
 type Image struct {
@@ -112,6 +119,9 @@ func New(opts ...Option) *Proxy {
 			if len(via) > maxRedirects || !webAddress(req.URL) {
 				return ErrRefused
 			}
+			if err := offClub(req.URL); err != nil {
+				return err
+			}
 			// Nothing of the page that linked it.
 			req.Header.Del("Referer")
 			return nil
@@ -125,11 +135,27 @@ func webAddress(u *url.URL) bool {
 	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
 }
 
+// offClub refuses an address whose host, as DNS reads it, is the club's
+// domain or one of its hosts, or is no host name at all.
+func offClub(u *url.URL) error {
+	host, ok := hosts.Canonical(u.Hostname())
+	if !ok {
+		return ErrRefused
+	}
+	if hosts.Club(host) {
+		return ErrClubHost
+	}
+	return nil
+}
+
 // Fetch gets the image at raw.
 func (p *Proxy) Fetch(ctx context.Context, raw string) (Image, error) {
 	u, err := url.Parse(raw)
 	if err != nil || !webAddress(u) {
 		return Image{}, ErrRefused
+	}
+	if err := offClub(u); err != nil {
+		return Image{}, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, Timeout)
 	defer cancel()
@@ -172,8 +198,9 @@ func unwrapURL(err error) error {
 
 // blocked are the ranges that are not the public internet beyond what
 // netip's own checks name: this host, carrier-grade NAT, IETF protocol
-// assignments, benchmarking, documentation, reserved, NAT64 and 6to4 (both
-// can carry a private IPv4 address), Teredo, discard.
+// assignments, benchmarking, documentation, reserved, NAT64, 6to4 and its
+// relay, IPv4-compatible and IPv4-translated IPv6 (each can carry a private
+// IPv4 address), Teredo, site-local, discard.
 var blocked = []netip.Prefix{
 	netip.MustParsePrefix("0.0.0.0/8"),
 	netip.MustParsePrefix("100.64.0.0/10"),
@@ -189,6 +216,11 @@ var blocked = []netip.Prefix{
 	netip.MustParsePrefix("2001:db8::/32"),
 	netip.MustParsePrefix("2002::/16"),
 	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("192.88.99.0/24"),
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("2001::/23"),
 }
 
 // Public says whether a is an address of the public internet: not

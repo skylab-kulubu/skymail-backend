@@ -58,9 +58,18 @@ func ValidAction(a string) bool { return slices.Contains(Actions, a) }
 // which message). The target is message:<id> or thread:<id>; the details
 // name the view.
 const (
-	AuditThreadOpened     = "mail.thread_opened"
-	AuditMessageOpened    = "mail.message_opened"
-	AuditAttachmentOpened = "mail.attachment_opened"
+	AuditThreadOpened      = "mail.thread_opened"
+	AuditMessageOpened     = "mail.message_opened"
+	AuditAttachmentOpened  = "mail.attachment_opened"
+	AuditRemoteImageOpened = "mail.remote_image_opened"
+)
+
+// The audit log's actions for DK looking through someone's mail (as
+// Microsoft Purview's SearchQueryInitiated): a list and a search, with the
+// folder, the filters and the text searched for. The target is the view.
+const (
+	AuditThreadsListed = "mail.threads_listed"
+	AuditSearched      = "mail.searched"
 )
 
 // Errors of the mail routes.

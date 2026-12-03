@@ -108,6 +108,37 @@ func TestRelativeAndSameSiteAddressesGo(t *testing.T) {
 	}
 }
 
+// SkyMail's own site and the club's hosts, spelled as a browser or a lookup
+// still reads them.
+func TestOwnHostsSpelledOtherwiseGo(t *testing.T) {
+	for _, host := range []string{
+		"mail.yildizskylab.com.",                    // a trailing dot
+		"mail\uff0eyildizskylab\uff0ecom",           // full-width dots
+		"\uff4d\uff41\uff49\uff4c.yildizskylab.com", // full-width letters
+		"ma\u00adil.yildizskylab.com",               // a soft hyphen
+		"MAIL.YILDIZSKYLAB.COM",
+	} {
+		got := sanitize(`<a href="https://` + host + `/v1/me">a</a><img src="https://` + host + `/p.png">`)
+		if strings.Contains(got.HTML, "href=") || strings.Contains(got.HTML, mailhtml.RemoteImageAttribute) || len(got.RemoteImages) != 0 {
+			t.Errorf("%q kept: %s %q", host, got.HTML, got.RemoteImages)
+		}
+	}
+	for _, host := range []string{"e.yildizskylab.com.", "e\uff0eyildizskylab.com", "\uff45.yildizskylab.com", "e.yildiz\u00adskylab.com"} {
+		if got := sanitize(`<img src="https://` + host + `/p.png">`); len(got.RemoteImages) != 0 || got.HTML != "<img/>" {
+			t.Errorf("club image %q kept: %s", host, got.HTML)
+		}
+	}
+	// A name DNS cannot read is no link; an international one is followed
+	// in its ASCII form.
+	if got := sanitize(`<a href="https://a%20b.example/">a</a>`).HTML; strings.Contains(got, "href=") {
+		t.Errorf("an unreadable host kept: %s", got)
+	}
+	if got := sanitize("<a href=\"https://B\u00fccher.example/x\">a</a><img src=\"https://B\u00fccher.example/p.png\">"); !strings.Contains(got.HTML, `href="https://xn--bcher-kva.example/x"`) ||
+		len(got.RemoteImages) != 1 || got.RemoteImages[0] != "https://xn--bcher-kva.example/p.png" {
+		t.Errorf("international host: %s %q", got.HTML, got.RemoteImages)
+	}
+}
+
 func TestSrcsetBackgroundAndURLsInStylesGo(t *testing.T) {
 	for _, source := range []string{
 		// Every candidate of a srcset: the attribute never stays.
