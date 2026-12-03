@@ -371,9 +371,12 @@ func TestStore(t *testing.T) {
 	// end when it is released; pending, quarantine and cancel make none.
 	t.Run("ownership periods", func(t *testing.T) {
 		const addr = "donem.sahip@yildizskylab.com"
-		const carol = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+		const (
+			dave  = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+			carol = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+		)
 		day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
-		if _, err := store.Assign(ctx, yk1, addr, alice, day(0)); err != nil {
+		if _, err := store.Assign(ctx, yk1, addr, dave, day(0)); err != nil {
 			t.Fatal(err)
 		}
 		periods, err := store.Periods(ctx, []string{addr})
@@ -387,7 +390,7 @@ func TestStore(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Alice takes it back during her quarantine: straight to active.
-		if _, err := store.Assign(ctx, yk1, addr, alice, day(20)); err != nil {
+		if _, err := store.Assign(ctx, yk1, addr, dave, day(20)); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := store.Release(ctx, yk1, addr, day(30)); err != nil {
@@ -426,7 +429,7 @@ func TestStore(t *testing.T) {
 			owner       string
 			from, until time.Time
 		}
-		for i, w := range []want{{alice, day(1), day(10)}, {alice, day(20), day(30)}, {carol, late.Add(2 * time.Hour), time.Time{}}} {
+		for i, w := range []want{{dave, day(1), day(10)}, {dave, day(20), day(30)}, {carol, late.Add(2 * time.Hour), time.Time{}}} {
 			p := got[i]
 			if *p.OwnerSub != w.owner || !p.From.Equal(w.from) || (w.until.IsZero() != (p.Until == nil)) || (p.Until != nil && !p.Until.Equal(w.until)) {
 				t.Fatalf("period %d: %+v, want %+v", i, p, w)
@@ -436,8 +439,8 @@ func TestStore(t *testing.T) {
 			at    time.Time
 			owner string
 		}{
-			{day(0), ""}, {day(1), alice}, {day(9), alice}, {day(10), ""}, {day(15), ""},
-			{day(25), alice}, {day(31), ""}, {late.Add(time.Hour), ""}, {late.Add(3 * time.Hour), carol},
+			{day(0), ""}, {day(1), dave}, {day(9), dave}, {day(10), ""}, {day(15), ""},
+			{day(25), dave}, {day(31), ""}, {late.Add(time.Hour), ""}, {late.Add(3 * time.Hour), carol},
 		} {
 			owner := ""
 			for _, p := range got {
