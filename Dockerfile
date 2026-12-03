@@ -1,0 +1,24 @@
+# Build stage
+FROM golang:1.25-alpine AS builder
+WORKDIR /app
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+# The migrations and the API document are embedded in the binary.
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o skymail-backend ./cmd/skymail-backend
+
+# Final stage
+FROM alpine:latest
+RUN apk add --no-cache ca-certificates tzdata && adduser -S -D -H skymail
+WORKDIR /app
+COPY --from=builder /app/skymail-backend .
+USER skymail
+EXPOSE 3000
+ENV APP_PORT=3000
+# The container's health check: this task is not shutting down and its
+# database answers (GET /readyz). No curl or wget needed.
+HEALTHCHECK --interval=10s --timeout=5s --start-period=60s --start-interval=2s --retries=6 \
+  CMD ["/app/skymail-backend", "healthcheck"]
+# On SIGTERM it drains and stops within 25 s: give the service a stop grace
+# period of 30 s.
+CMD ["./skymail-backend"]
