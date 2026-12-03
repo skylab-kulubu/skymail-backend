@@ -128,8 +128,11 @@ type Prepared struct {
 	// origin is the message a reply or a forward answers (For).
 	origin string
 	// carried is how many of the original's attachments a forward carries
-	// (Carry).
+	// (Carry), or a saved draft has.
 	carried int
+	// uploaded is what of Size was uploaded before the send (a saved
+	// draft's): counted against the bytes then.
+	uploaded int64
 }
 
 // Errors of sending. The messages are the composer's, in Turkish.
@@ -164,6 +167,16 @@ var (
 // control characters, the HTML body through the allow-list, the
 // attachments' names, types and sizes checked.
 func Prepare(m Message, files []File, own string, limits Limits) (Prepared, error) {
+	return prepare(m, files, own, limits, false)
+}
+
+// PrepareDraft checks m as Prepare does for a draft being saved (ticket 17):
+// it may have no recipient yet.
+func PrepareDraft(m Message, own string, limits Limits) (Prepared, error) {
+	return prepare(m, nil, own, limits, true)
+}
+
+func prepare(m Message, files []File, own string, limits Limits, draft bool) (Prepared, error) {
 	var p Prepared
 	from := strings.ToLower(strings.TrimSpace(m.From))
 	if from == "" {
@@ -199,7 +212,7 @@ func Prepare(m Message, files []File, own string, limits Limits) (Prepared, erro
 			p.External++
 		}
 	}
-	if p.Recipients == 0 {
+	if p.Recipients == 0 && !draft {
 		return p, ErrNoRecipients
 	}
 	if p.Recipients > limits.RecipientsPerMessage {

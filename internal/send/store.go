@@ -280,7 +280,7 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return err
 		}
 		// Graph is asked: the mailbox's minute and the uploads count it.
-		_, err = tx.Exec(ctx, `INSERT INTO send_attempts (sender_sub, at, bytes) VALUES ($1, $2, $3)`, sub, now, p.Size)
+		_, err = tx.Exec(ctx, `INSERT INTO send_attempts (sender_sub, at, bytes) VALUES ($1, $2, $3)`, sub, now, p.Size-p.uploaded)
 		return err
 	})
 	if err == nil && reused {
@@ -340,48 +340,22 @@ func checkDay(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Lim
 // take in the last minute, the bytes of 5 minutes, the external recipients
 // of 24 hours (a failed send reached nobody: not counted). Each says when it
 // would fit. It answers the mailbox's use with the send; the tries older
-// than 5 minutes are deleted (under the mailbox's lock).
+// than 5 minutes are deleted (under the mailbox's lock). What a send
+// uploads is its size but what its draft uploaded when it was saved
+// (p.uploaded, counted then).
 func checkUploadsAndMailbox(ctx context.Context, tx pgx.Tx, sub string, p Prepared, limits Limits, now time.Time) (Usage, error) {
-	if _, err := tx.Exec(ctx, `DELETE FROM send_attempts WHERE at <= $1`, now.Add(-uploadWindow)); err != nil {
-		return Usage{}, err
-	}
-	rows, err := tx.Query(ctx, `SELECT sender_sub, at, bytes FROM send_attempts WHERE at > $1 ORDER BY at`, now.Add(-uploadWindow))
+	mine, all, minute, err := uploadWindowOf(ctx, tx, sub, now)
 	if err != nil {
 		return Usage{}, err
 	}
-	var mine, all, minute []use
-	for rows.Next() {
-		var sender string
-		var u use
-		if err := rows.Scan(&sender, &u.at, &u.n); err != nil {
-			rows.Close()
-			return Usage{}, err
-		}
-		all = append(all, u)
-		if sender == sub {
-			mine = append(mine, u)
-		}
-		if u.at.After(now.Add(-minuteWindow)) {
-			minute = append(minute, use{at: u.at, n: 1})
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	upload := p.Size - p.uploaded
+	if err := checkBytes(mine, all, upload, limits, now); err != nil {
 		return Usage{}, err
-	}
-	if wait, ok := fit(mine, p.Size, limits.BytesPerFiveMinutes, uploadWindow, now); !ok {
-		mb := int(limits.BytesPerFiveMinutes >> 20)
-		return Usage{}, rateLimited("bytes_per_5_minutes", mb, fmt.Sprintf("5 dakikada en çok %d MB gönderebilirsin.", mb), wait)
 	}
 	box := limits.Mailbox
 	if wait, ok := fit(minute, 1, int64(box.MessagesPerMinute), minuteWindow, now); !ok {
 		return Usage{}, mailboxLimited(LimitMessagesPerMinute, box.MessagesPerMinute,
 			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutudan dakikada en çok %d ileti gidebilir.", box.MessagesPerMinute), wait)
-	}
-	if wait, ok := fit(all, p.Size, box.BytesPerFiveMinutes, uploadWindow, now); !ok {
-		mb := int(box.BytesPerFiveMinutes >> 20)
-		return Usage{}, mailboxLimited(LimitBytesPerFiveMinutes, mb,
-			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutuya 5 dakikada en çok %d MB yüklenebilir.", mb), wait)
 	}
 	day, err := uses(ctx, tx, `
 		SELECT coalesce(last_attempt_at, created_at) AS at, external_recipients FROM sends
@@ -397,8 +371,77 @@ func checkUploadsAndMailbox(ctx context.Context, tx pgx.Tx, sub string, p Prepar
 	return Usage{
 		MessagesPerMinute:        len(minute) + 1,
 		ExternalRecipientsPerDay: int(total(day)) + p.External,
-		BytesPerFiveMinutes:      total(all) + p.Size,
+		BytesPerFiveMinutes:      total(all) + upload,
 	}, nil
+}
+
+// uploadWindowOf reads the tries of the last 5 minutes, oldest first, the
+// older ones deleted (under the mailbox's lock): sub's (mine), everyone's
+// (all), and the sends of the last minute (minute; a draft's upload is not
+// a message).
+func uploadWindowOf(ctx context.Context, tx pgx.Tx, sub string, now time.Time) (mine, all, minute []use, err error) {
+	if _, err := tx.Exec(ctx, `DELETE FROM send_attempts WHERE at <= $1`, now.Add(-uploadWindow)); err != nil {
+		return nil, nil, nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT sender_sub, at, bytes, message FROM send_attempts WHERE at > $1 ORDER BY at`, now.Add(-uploadWindow))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var sender string
+		var message bool
+		var u use
+		if err := rows.Scan(&sender, &u.at, &u.n, &message); err != nil {
+			return nil, nil, nil, err
+		}
+		all = append(all, u)
+		if sender == sub {
+			mine = append(mine, u)
+		}
+		if message && u.at.After(now.Add(-minuteWindow)) {
+			minute = append(minute, use{at: u.at, n: 1})
+		}
+	}
+	return mine, all, minute, rows.Err()
+}
+
+// checkBytes refuses n more bytes over the person's 5 minutes (mine) or the
+// mailbox's (all).
+func checkBytes(mine, all []use, n int64, limits Limits, now time.Time) error {
+	if wait, ok := fit(mine, n, limits.BytesPerFiveMinutes, uploadWindow, now); !ok {
+		mb := int(limits.BytesPerFiveMinutes >> 20)
+		return rateLimited("bytes_per_5_minutes", mb, fmt.Sprintf("5 dakikada en çok %d MB gönderebilirsin.", mb), wait)
+	}
+	if wait, ok := fit(all, n, limits.Mailbox.BytesPerFiveMinutes, uploadWindow, now); !ok {
+		mb := int(limits.Mailbox.BytesPerFiveMinutes >> 20)
+		return mailboxLimited(LimitBytesPerFiveMinutes, mb,
+			fmt.Sprintf("Kulüp kutusunun gönderim sınırı doldu: kutuya 5 dakikada en çok %d MB yüklenebilir.", mb), wait)
+	}
+	return nil
+}
+
+// ReserveUpload counts n bytes sub uploads to the mailbox besides a send (a
+// draft's body as it is saved, its attachments as they are added) against
+// the bytes of 5 minutes, theirs and the mailbox's (ticket 17), under the
+// mailbox's lock: over either, ErrRateLimited or ErrMailboxRateLimited with
+// when it fits. It is not a message: the mailbox's minute does not count
+// it.
+func (s *Store) ReserveUpload(ctx context.Context, sub string, n int64, limits Limits, now time.Time) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('skymail send mailbox', 0))`); err != nil {
+			return err
+		}
+		mine, all, _, err := uploadWindowOf(ctx, tx, sub, now)
+		if err != nil {
+			return err
+		}
+		if err := checkBytes(mine, all, n, limits, now); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO send_attempts (sender_sub, at, bytes, message) VALUES ($1, $2, $3, false)`, sub, now, n)
+		return err
+	})
 }
 
 // MailboxUsage is how much of the mailbox's limits is used now, for the
@@ -406,7 +449,7 @@ func checkUploadsAndMailbox(ctx context.Context, tx pgx.Tx, sub string, p Prepar
 func (s *Store) MailboxUsage(ctx context.Context, now time.Time) (Usage, error) {
 	var u Usage
 	err := s.db.QueryRow(ctx, `
-		SELECT (SELECT count(*) FROM send_attempts WHERE at > $1),
+		SELECT (SELECT count(*) FROM send_attempts WHERE message AND at > $1),
 			(SELECT coalesce(sum(bytes), 0) FROM send_attempts WHERE at > $2),
 			(SELECT coalesce(sum(external_recipients), 0) FROM sends
 				WHERE state <> 'failed' AND external_recipients > 0 AND coalesce(last_attempt_at, created_at) > $3)`,
@@ -532,6 +575,15 @@ func (s *Store) Sending(ctx context.Context, sub, key string) (Send, bool, error
 		return Send{}, false, err
 	}
 	return out, out.State == StateSending, nil
+}
+
+// ByKey is sub's send under key; ErrNotFound when there is none.
+func (s *Store) ByKey(ctx context.Context, sub, key string) (Send, error) {
+	out, err := scanSend(s.db.QueryRow(ctx, `SELECT `+sendColumns+` FROM sends WHERE sender_sub = $1 AND idempotency_key = $2`, sub, key))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Send{}, ErrNotFound
+	}
+	return out, err
 }
 
 // Get is sub's send id; ErrNotFound when it is not theirs.

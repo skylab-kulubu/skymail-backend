@@ -30,6 +30,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
+	"github.com/skylab-kulubu/skymail-backend/internal/signature"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -97,6 +98,7 @@ func newSendFixture(t *testing.T) *sendFixture {
 		Send:           handlers.NewSend(service, mail.NewStore(f.db.Pool)),
 		SendMetrics:    f.metrics,
 		ReaderMetrics:  f.rMetrics,
+		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
 	})
 	return f
 }

@@ -1,0 +1,585 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
+	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/graph"
+	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/send"
+)
+
+// MaxDraftRequest bounds a draft's JSON (POST and PATCH /v1/me/drafts): a
+// 1 MB body escaped.
+const MaxDraftRequest = maxMessagePart
+
+// draftWait is how long a change of a person's drafts waits for the one
+// before it (a save every few seconds may come while the last one is still
+// with Graph).
+const draftWait = 10 * time.Second
+
+var errDraftBusy = apperrors.New("mail.draft_busy", "Taslak hâlâ kaydediliyor; biraz sonra yeniden dene.", fiber.StatusConflict).WithRetryAfter(2)
+
+// personLocks lets one change of a person's drafts run at a time in this
+// task; the next waits (draftWait).
+type personLocks struct {
+	mu    sync.Mutex
+	locks map[string]chan struct{}
+}
+
+func (l *personLocks) lock(ctx context.Context, sub string) (func(), error) {
+	l.mu.Lock()
+	if l.locks == nil {
+		l.locks = map[string]chan struct{}{}
+	}
+	ch, ok := l.locks[sub]
+	if !ok {
+		ch = make(chan struct{}, 1)
+		l.locks[sub] = ch
+	}
+	l.mu.Unlock()
+	timer := time.NewTimer(draftWait)
+	defer timer.Stop()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-timer.C:
+		return nil, errDraftBusy
+	case <-ctx.Done():
+		return nil, errDraftBusy
+	}
+}
+
+var errBadDraftsQuery = apperrors.New("mail.bad_query", "page from 1, page_size 1 to 100.", fiber.StatusBadRequest)
+
+func draftID(c fiber.Ctx) (int64, error) {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, send.ErrDraftNotFound
+	}
+	return id, nil
+}
+
+// readDraftRequest reads a draft's JSON: an unknown field or anything after
+// it is refused.
+func readDraftRequest(c fiber.Ctx) (send.DraftRequest, error) {
+	var r send.DraftRequest
+	mediaType, _, err := mime.ParseMediaType(c.Get(fiber.HeaderContentType))
+	if err != nil || !strings.EqualFold(mediaType, fiber.MIMEApplicationJSON) {
+		return r, errUnsupportedType
+	}
+	if err := decodeMessage(c.Body(), &r); err != nil {
+		return r, send.ErrBadMessage
+	}
+	return r, nil
+}
+
+// CreateDraft godoc
+//
+//	@Summary		New draft
+//	@Description	Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one, 1 MB). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, the original quoted below the body (made safe; quote false: none), a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).
+//	@Tags			Drafts
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision is a save's)"
+//	@Success		201		{object}	send.DraftDetail
+//	@Failure		400		{object}	apperrors.Problem	"mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.attachment_blocked, mail.bad_attachment"
+//	@Failure		401		{object}	apperrors.Problem
+//	@Failure		403		{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
+//	@Failure		404		{object}	apperrors.Problem	"mail.not_found"
+//	@Failure		409		{object}	apperrors.Problem	"mail.too_many_drafts, mail.original_gone, mail.draft_busy"
+//	@Failure		413		{object}	apperrors.Problem	"mail.too_large, mail.body_too_large"
+//	@Failure		415		{object}	apperrors.Problem	"mail.unsupported_media_type"
+//	@Failure		429		{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
+//	@Failure		502		{object}	apperrors.Problem	"mail.draft_failed"
+//	@Failure		503		{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts [post]
+func (h *Send) CreateDraft(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	own, err := ownAddress(c)
+	if err != nil {
+		return err
+	}
+	scope, err := scopeOf(c)
+	if err != nil {
+		return err
+	}
+	r, err := readDraftRequest(c)
+	if err != nil {
+		return err
+	}
+	if r.Revision != nil {
+		return send.ErrBadMessage
+	}
+	if !h.service.Available() {
+		return apperrors.ErrServiceUnavailable.WithRetryAfter(30)
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	base := send.Draft{From: own, To: []send.Recipient{}, Cc: []send.Recipient{}, Bcc: []send.Recipient{}}
+	var answer *send.Response
+	var originalID *int64
+	if a := r.Answers; a != nil {
+		kind, ok := responseKinds[a.Mode]
+		if !ok || (a.OriginalAttachments != nil && kind != graph.Forward) {
+			return send.ErrBadMessage
+		}
+		m, err := h.messages.Message(c.Context(), scope, a.MessageID)
+		if err != nil {
+			return err
+		}
+		orig, attachments, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward)
+		if err != nil {
+			return err
+		}
+		base.To, base.Cc, base.Subject = send.Defaults(kind, orig, own, h.service.Mailbox())
+		answer = &send.Response{Kind: kind, Original: m.GraphID(), Quote: a.Quote == nil || *a.Quote}
+		originalID = &a.MessageID
+		message, _ := r.Merge(base)
+		p, err := send.PrepareDraft(message, own, h.service.Limits())
+		if err != nil {
+			return err
+		}
+		if kind == graph.Forward {
+			if p, answer.Carried, err = send.Carry(p, attachments, a.OriginalAttachments); err != nil {
+				return err
+			}
+		}
+		return h.newDraft(c, sub, p, answer, originalID)
+	}
+	message, _ := r.Merge(base)
+	p, err := send.PrepareDraft(message, own, h.service.Limits())
+	if err != nil {
+		return err
+	}
+	return h.newDraft(c, sub, p, nil, nil)
+}
+
+func (h *Send) newDraft(c fiber.Ctx, sub string, p send.Prepared, answer *send.Response, originalID *int64) error {
+	caller, _ := middlewares.CallerOf(c)
+	d, err := h.service.NewDraft(c.Context(), sub, caller.FullName, p, answer, originalID)
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.Status(fiber.StatusCreated).JSON(d)
+}
+
+// Drafts godoc
+//
+//	@Summary		My drafts
+//	@Description	The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).
+//	@Tags			Drafts
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			page		query		int	false	"Page, from 1"		default(1)
+//	@Param			page_size	query		int	false	"Drafts per page"	default(50)	maximum(100)
+//	@Success		200			{object}	send.DraftPage
+//	@Failure		400			{object}	apperrors.Problem	"mail.bad_query"
+//	@Failure		401			{object}	apperrors.Problem
+//	@Failure		403			{object}	apperrors.Problem	"mail.no_active_address"
+//	@Router			/v1/me/drafts [get]
+func (h *Send) Drafts(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	page, err := queryInt(c, "page", 1, 1<<20)
+	if err != nil {
+		return errBadDraftsQuery
+	}
+	size, err := queryInt(c, "page_size", mail.DefaultPageSize, mail.MaxPageSize)
+	if err != nil {
+		return errBadDraftsQuery
+	}
+	out, err := h.service.Drafts(c.Context(), sub, page, size)
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.JSON(out)
+}
+
+// Draft godoc
+//
+//	@Summary		One of my drafts
+//	@Description	A draft of the caller's, opened: what it says, its body as saved and its attachments, from info@. Anyone else's, or one that was sent, is 404 mail.draft_not_found.
+//	@Tags			Drafts
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"The draft's id"
+//	@Success		200	{object}	send.DraftDetail
+//	@Failure		401	{object}	apperrors.Problem
+//	@Failure		403	{object}	apperrors.Problem	"mail.no_active_address"
+//	@Failure		404	{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		503	{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id} [get]
+func (h *Send) Draft(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	d, err := h.service.Draft(c.Context(), sub, id, false)
+	if err != nil {
+		return err
+	}
+	out, err := h.service.DraftBody(c.Context(), d)
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.JSON(out)
+}
+
+// SaveDraft godoc
+//
+//	@Summary		Save a draft
+//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says; body left out is not saved again. revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
+//	@Tags			Drafts
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		int					true	"The draft's id"
+//	@Param			body	body		send.DraftRequest	true	"What changes (answers is a new draft's)"
+//	@Success		200		{object}	send.Draft
+//	@Failure		400		{object}	apperrors.Problem	"mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject"
+//	@Failure		401		{object}	apperrors.Problem
+//	@Failure		403		{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
+//	@Failure		404		{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		409		{object}	apperrors.Problem	"mail.draft_changed, mail.draft_busy"
+//	@Failure		413		{object}	apperrors.Problem	"mail.too_large, mail.body_too_large"
+//	@Failure		415		{object}	apperrors.Problem	"mail.unsupported_media_type"
+//	@Failure		429		{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
+//	@Failure		502		{object}	apperrors.Problem	"mail.draft_failed"
+//	@Failure		503		{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id} [patch]
+func (h *Send) SaveDraft(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	own, err := ownAddress(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	r, err := readDraftRequest(c)
+	if err != nil {
+		return err
+	}
+	if r.Answers != nil {
+		return send.ErrBadMessage
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := h.service.Draft(c.Context(), sub, id, false)
+	if err != nil {
+		return err
+	}
+	if r.Revision != nil && *r.Revision != d.Revision {
+		return send.ErrDraftChanged.WithParams(map[string]any{"revision": d.Revision})
+	}
+	message, body := r.Merge(d)
+	p, err := send.PrepareDraft(message, own, h.service.Limits())
+	if err != nil {
+		return err
+	}
+	saved, err := h.service.SaveDraft(c.Context(), d, p, body)
+	if errors.Is(err, send.ErrDraftChanged) {
+		if now, err := h.service.Draft(c.Context(), sub, id, false); err == nil {
+			return send.ErrDraftChanged.WithParams(map[string]any{"revision": now.Revision})
+		}
+	}
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.JSON(saved)
+}
+
+// readAttachments reads a multipart form of attachments parts only.
+func readAttachments(c fiber.Ctx) ([]send.File, error) {
+	mediaType, params, err := mime.ParseMediaType(c.Get(fiber.HeaderContentType))
+	if err != nil || !strings.EqualFold(mediaType, fiber.MIMEMultipartForm) {
+		return nil, errUnsupportedType
+	}
+	if params["boundary"] == "" {
+		return nil, send.ErrBadMessage
+	}
+	reader := multipart.NewReader(bytes.NewReader(c.Body()), params["boundary"])
+	var files []send.File
+	for {
+		part, err := reader.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || part.FormName() != "attachments" {
+			return nil, send.ErrBadMessage
+		}
+		if len(files) == send.MaxAttachments {
+			return nil, send.ErrTooManyAttachments.WithParams(map[string]any{"limit": send.MaxAttachments})
+		}
+		data, err := io.ReadAll(io.LimitReader(part, send.MaxMessageSize+1))
+		if err != nil {
+			return nil, send.ErrBadMessage
+		}
+		if len(data) > send.MaxMessageSize {
+			return nil, send.ErrTooLarge.WithParams(map[string]any{"limit_bytes": send.MaxMessageSize})
+		}
+		files = append(files, send.File{Name: part.FileName(), ContentType: part.Header.Get(fiber.HeaderContentType), Data: data})
+	}
+	return files, nil
+}
+
+// AddDraftAttachments godoc
+//
+//	@Summary		Add attachments to a draft
+//	@Description	Puts files on the caller's draft (multipart/form-data, parts attachments), each checked as a new message's (programs and scripts by name and content: 400 mail.attachment_blocked, params.index), within 25 MB and 25 attachments with what the draft has; under 3 MB in one request, larger through an upload session. What they upload counts against the bytes of 5 minutes. Answers the draft (one revision on) with its attachments, without its body.
+//	@Tags			Drafts
+//	@Accept			mpfd
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id			path		int		true	"The draft's id"
+//	@Param			attachments	formData	file	true	"The files (one part each)"
+//	@Success		200			{object}	send.DraftDetail
+//	@Failure		400			{object}	apperrors.Problem	"mail.bad_message, mail.too_many_attachments, mail.attachment_blocked, mail.bad_attachment"
+//	@Failure		401			{object}	apperrors.Problem
+//	@Failure		403			{object}	apperrors.Problem	"mail.no_active_address"
+//	@Failure		404			{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		409			{object}	apperrors.Problem	"mail.draft_changed, mail.draft_busy"
+//	@Failure		413			{object}	apperrors.Problem	"mail.too_large"
+//	@Failure		415			{object}	apperrors.Problem	"mail.unsupported_media_type"
+//	@Failure		429			{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
+//	@Failure		502			{object}	apperrors.Problem	"mail.draft_failed"
+//	@Failure		503			{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id}/attachments [post]
+func (h *Send) AddDraftAttachments(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := h.service.Draft(c.Context(), sub, id, false)
+	if err != nil {
+		return err
+	}
+	files, err := readAttachments(c)
+	if err != nil {
+		return err
+	}
+	out, err := h.service.AddDraftAttachments(c.Context(), d, files)
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.JSON(out)
+}
+
+// RemoveDraftAttachment godoc
+//
+//	@Summary		Take an attachment off a draft
+//	@Description	Takes the attachment off the caller's draft (one it does not have: 400 mail.bad_attachment). Answers the draft (one revision on) with its attachments, without its body.
+//	@Tags			Drafts
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int		true	"The draft's id"
+//	@Param			aid	path		string	true	"The attachment's id (attachments[].id)"
+//	@Success		200	{object}	send.DraftDetail
+//	@Failure		400	{object}	apperrors.Problem	"mail.bad_attachment"
+//	@Failure		401	{object}	apperrors.Problem
+//	@Failure		403	{object}	apperrors.Problem	"mail.no_active_address"
+//	@Failure		404	{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		409	{object}	apperrors.Problem	"mail.draft_changed, mail.draft_busy"
+//	@Failure		502	{object}	apperrors.Problem	"mail.draft_failed"
+//	@Failure		503	{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id}/attachments/{aid} [delete]
+func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := h.service.Draft(c.Context(), sub, id, false)
+	if err != nil {
+		return err
+	}
+	out, err := h.service.RemoveDraftAttachment(c.Context(), d, c.Params("aid"))
+	if err != nil {
+		return err
+	}
+	noStore(c)
+	return c.JSON(out)
+}
+
+// SendDraft godoc
+//
+//	@Summary		Send a draft
+//	@Description	Sends the caller's draft as it was last saved, as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the send UUID written on it, the address checked again just before the send, the reader's from check after it. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
+//	@Tags			Drafts
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id				path		int		true	"The draft's id"
+//	@Param			Idempotency-Key	header		string	true	"A new key per send (a UUID)"
+//	@Success		202				{object}	send.Send
+//	@Failure		400				{object}	apperrors.Problem	"mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+//	@Failure		401				{object}	apperrors.Problem
+//	@Failure		403				{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
+//	@Failure		404				{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+//	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
+//	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
+//	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"
+//	@Failure		503				{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id}/send [post]
+func (h *Send) SendDraft(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	own, err := ownAddress(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	key := strings.TrimSpace(c.Get("Idempotency-Key"))
+	if !send.ValidKey(key) {
+		return errKeyRequired
+	}
+	if !h.service.Available() {
+		return apperrors.ErrServiceUnavailable.WithRetryAfter(30)
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !h.take(sub) {
+		return h.service.Busy(c.Context(), sub, key)
+	}
+	defer h.give(sub)
+	d, err := h.service.Draft(c.Context(), sub, id, true)
+	if err != nil {
+		return err
+	}
+	if d.Sent() {
+		// Sent: the same key answers its send again; another is a draft
+		// that is no longer one.
+		rec, err := h.service.Store().ByKey(c.Context(), sub, key)
+		if err != nil {
+			return send.ErrDraftNotFound
+		}
+		c.Set("Idempotent-Replayed", "true")
+		if err := send.Outcome(rec, time.Now()); err != nil {
+			return err
+		}
+		noStore(c)
+		return c.Status(fiber.StatusAccepted).JSON(rec)
+	}
+	p, err := send.Prepare(send.Message{From: d.From, To: d.To, Cc: d.Cc, Bcc: d.Bcc, Subject: d.Subject, Importance: d.Importance},
+		nil, own, h.service.Limits())
+	if err != nil {
+		return err
+	}
+	caller, _ := middlewares.CallerOf(c)
+	rec, replayed, err := h.service.SendDraft(c.Context(), sub, caller.FullName, key, d, p.Saved(d))
+	if rec.ID != uuid.Nil {
+		if serr := h.service.Store().SetDraftSend(c.Context(), d.ID, rec.ID); serr != nil && err == nil {
+			err = serr
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if replayed {
+		c.Set("Idempotent-Replayed", "true")
+	}
+	noStore(c)
+	return c.Status(fiber.StatusAccepted).JSON(rec)
+}
+
+// DeleteDraft godoc
+//
+//	@Summary		Delete a draft
+//	@Description	Deletes the caller's draft from info@ for good and forgets it (204). Anyone else's, or one whose send may have gone out (it is the sent copy in info@ then, never deleted), is 404 mail.draft_not_found.
+//	@Tags			Drafts
+//	@Security		BearerAuth
+//	@Param			id	path	int	true	"The draft's id"
+//	@Success		204
+//	@Failure		401	{object}	apperrors.Problem
+//	@Failure		403	{object}	apperrors.Problem	"mail.no_active_address"
+//	@Failure		404	{object}	apperrors.Problem	"mail.draft_not_found"
+//	@Failure		409	{object}	apperrors.Problem	"mail.draft_busy"
+//	@Failure		502	{object}	apperrors.Problem	"mail.draft_failed"
+//	@Failure		503	{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
+//	@Router			/v1/me/drafts/{id} [delete]
+func (h *Send) DeleteDraft(c fiber.Ctx) error {
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	id, err := draftID(c)
+	if err != nil {
+		return err
+	}
+	unlock, err := h.drafts.lock(c.Context(), sub)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := h.service.Draft(c.Context(), sub, id, false)
+	if err != nil {
+		return err
+	}
+	if err := h.service.DiscardDraft(c.Context(), d); err != nil {
+		return err
+	}
+	return c.SendStatus(fiber.StatusNoContent)
+}

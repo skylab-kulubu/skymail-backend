@@ -48,6 +48,9 @@ type appDeps struct {
 	// SendMetrics are the sends' counts on /v1/metrics; nil leaves them
 	// out.
 	SendMetrics *send.Metrics
+	// Signatures serves the signatures (with Mail); nil leaves their
+	// routes out.
+	Signatures *handlers.Signatures
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -135,6 +138,23 @@ func newApp(deps appDeps) *fiber.App {
 			v1.Post("/me/messages", h.Own, sh.Create)
 			v1.Get("/me/sends", h.Own, sh.List)
 			v1.Get("/me/sends/:id", h.Own, sh.Get)
+			// Drafts (ticket 17): the caller's alone.
+			v1.Post("/me/drafts", h.Own, sh.CreateDraft)
+			v1.Get("/me/drafts", h.Own, sh.Drafts)
+			v1.Get("/me/drafts/:id", h.Own, sh.Draft)
+			v1.Patch("/me/drafts/:id", h.Own, sh.SaveDraft)
+			v1.Delete("/me/drafts/:id", h.Own, sh.DeleteDraft)
+			v1.Post("/me/drafts/:id/attachments", h.Own, sh.AddDraftAttachments)
+			v1.Delete("/me/drafts/:id/attachments/:aid", h.Own, sh.RemoveDraftAttachment)
+			v1.Post("/me/drafts/:id/send", h.Own, sh.SendDraft)
+		}
+		if sg := deps.Signatures; sg != nil {
+			// Signatures (ticket 17): one's own with an active address;
+			// the team's every YK member edits, DK reads.
+			v1.Get("/me/signature", h.Own, sg.Mine)
+			v1.Put("/me/signature", h.Own, sg.PutMine)
+			v1.Get("/team/signature", middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead), sg.Team)
+			v1.Put("/team/signature", middlewares.RequireAnyRole(middlewares.RoleManage), sg.PutTeam)
 		}
 		// DK reads everyone's, read-only (ADR-0077); nobody else reads
 		// another person's view.
@@ -161,6 +181,9 @@ var largeBodies = []bodyRoute{
 	{fiber.MethodPost, "/v1/me/messages/:id/reply", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/messages/:id/reply-all", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/messages/:id/forward", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/me/drafts/:id/attachments", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/me/drafts", handlers.MaxDraftRequest},
+	{fiber.MethodPatch, "/v1/me/drafts/:id", handlers.MaxDraftRequest},
 }
 
 type bodyRoute struct {

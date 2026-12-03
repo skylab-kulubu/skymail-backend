@@ -288,17 +288,29 @@ func (c *Client) CreateResponse(ctx context.Context, mailbox, id, kind string, f
 	return draft, nil
 }
 
-// DraftChange is what a reply's or a forward's draft is set to. Every
-// field is written, an empty list too: none of the recipients Graph put
-// on the draft stays unless it is here.
+// DraftChange is what a draft is set to. Every field is written, an empty
+// list too (none of the recipients Graph put on the draft stays unless it
+// is here), but the body when there is none (a save that does not change
+// it).
 type DraftChange struct {
 	ToRecipients                  []Recipient        `json:"toRecipients"`
 	CcRecipients                  []Recipient        `json:"ccRecipients"`
 	BccRecipients                 []Recipient        `json:"bccRecipients"`
 	Subject                       string             `json:"subject"`
-	Body                          ItemBody           `json:"body"`
+	Body                          *ItemBody          `json:"body,omitempty"`
 	Importance                    string             `json:"importance"`
 	SingleValueExtendedProperties []ExtendedProperty `json:"singleValueExtendedProperties"`
+}
+
+// SetSendID writes the send UUID on the draft id (a draft saved earlier,
+// sent now), nothing else.
+func (c *Client) SetSendID(ctx context.Context, mailbox, id, sendID string) error {
+	payload, err := json.Marshal(map[string]any{"singleValueExtendedProperties": []ExtendedProperty{{ID: SendIDProperty, Value: sendID}}})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPatch, c.user(mailbox)+"/messages/"+url.PathEscape(id), payload, discard, "", retryIdempotent)
+	return err
 }
 
 // UpdateDraft sets the draft id to d (a PATCH: the same again changes

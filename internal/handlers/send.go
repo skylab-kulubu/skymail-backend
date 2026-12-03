@@ -55,6 +55,8 @@ type Send struct {
 	// time each (ticket 40), checked before the message is read.
 	mu      sync.Mutex
 	sending map[string]bool
+	// drafts: one change of a person's drafts at a time (ticket 17).
+	drafts personLocks
 }
 
 // NewSend serves service, answering the messages of the index.
