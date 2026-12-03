@@ -120,8 +120,8 @@ func messageIDs(t mail.Thread) []int64 {
 
 func same(a, b []int64) bool { return fmt.Sprint(a) == fmt.Sprint(b) }
 
-// newMailFixture indexes, through the real reader and the fake Graph (polls
-// at 08:25 and 10:00), the mail of a morning in info@ (times UTC,
+// newMailFixture indexes, through the real reader and the fake Graph (one
+// poll at 10:00), the mail of a morning in info@ (times UTC,
 // 2026-12-03):
 //
 //	08:00 m1        dis@example.com → Ayşe, with attachments: T1
@@ -191,12 +191,8 @@ func newMailFixture(t *testing.T) *mailFixture {
 	seven := 7
 	f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "spam@example.com"}, To: []graph.EmailAddress{{Address: ayse}},
 		Subject: "Kazandınız", SCL: &seven, ReceivedAt: at(8, 20), HTML: "<p>ödül</p>"})
-	// m1 is indexed before the reply is sent: a reply's sent copy and its
-	// parent in one page do not meet (the reader takes Sent Items first).
-	f.clock = at(8, 25)
-	if err := r.Poll(ctx); err != nil {
-		t.Fatal(err)
-	}
+	// m1 and the reply are read in one poll, on one page: the reply's sent
+	// copy still joins m1's conversation.
 	f.clock = at(8, 30)
 	reply := map[string]any{"message": map[string]any{
 		"subject":       "Re: Sponsor görüşmesi",

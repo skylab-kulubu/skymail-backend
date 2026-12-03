@@ -303,7 +303,7 @@ func (r *Reader) pass(ctx context.Context, since time.Time, previous, opened *ti
 }
 
 func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, opened *time.Time, counts *Counts, newest *time.Time) error {
-	messages = sentFirst(messages, r.sentFolder)
+	messages = r.order(messages)
 	ids := make([]string, 0, len(messages))
 	for _, m := range messages {
 		if m.ID != "" {
@@ -404,10 +404,73 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 	return nil
 }
 
+// order is the page in the order it is indexed: Sent Items first, each part
+// in Graph's order, then each message moved after the messages of the page
+// it needs before it. Graph orders the items of one second as it likes.
+//   - A delivered copy comes after the sent copy of the same message, whose
+//     Bcc says who of the mailbox got it (a message info@ sent to itself).
+//   - A reply comes after the messages it answers (In-Reply-To,
+//     References): it joins their conversation and is classified as it
+//     would be a poll later, not in a conversation of its own because its
+//     sent copy was read first.
+//
+// Messages that name each other (forged References) stay in the order
+// above, one after the other.
+func (r *Reader) order(messages []graph.Message) []graph.Message {
+	messages = sentFirst(messages, r.sentFolder)
+	type node struct {
+		id      string
+		sent    bool
+		parents []string
+	}
+	nodes := make([]node, len(messages))
+	byID := map[string][]int{}
+	for i, m := range messages {
+		inReplyTo, refs := replyHeaders(m)
+		id := messageID(m)
+		nodes[i] = node{id: id, sent: inFolder(m, r.sentFolder),
+			parents: replyIDs(Item{InternetMessageID: id, InReplyTo: inReplyTo, References: refs})}
+		if id != "" {
+			byID[id] = append(byID[id], i)
+		}
+	}
+	const (
+		unseen = iota
+		visiting
+		placed
+	)
+	state := make([]int, len(messages))
+	out := make([]graph.Message, 0, len(messages))
+	var place func(i int)
+	place = func(i int) {
+		if state[i] != unseen {
+			return
+		}
+		state[i] = visiting
+		n := nodes[i]
+		if !n.sent {
+			for _, j := range byID[n.id] {
+				if nodes[j].sent {
+					place(j)
+				}
+			}
+		}
+		for _, parent := range n.parents {
+			for _, j := range byID[parent] {
+				place(j)
+			}
+		}
+		state[i] = placed
+		out = append(out, messages[i])
+	}
+	for i := range messages {
+		place(i)
+	}
+	return out
+}
+
 // sentFirst is the page with its Sent Items first, each part in Graph's
-// order: a message info@ sent to itself is indexed after its sent copy,
-// whose Bcc says who of the mailbox got it, when both are on the page
-// (Graph orders the copies of one second as it likes).
+// order.
 func sentFirst(messages []graph.Message, sentFolder string) []graph.Message {
 	out := make([]graph.Message, 0, len(messages))
 	for _, m := range messages {
@@ -427,7 +490,7 @@ func sentFirst(messages []graph.Message, sentFolder string) []graph.Message {
 func (r *Reader) item(m graph.Message) Item {
 	it := Item{
 		GraphID:           m.ID,
-		InternetMessageID: strings.TrimSpace(graph.Truncate(m.InternetMessageID, 998)),
+		InternetMessageID: messageID(m),
 		Direction:         DirectionReceived,
 		ReceivedAt:        m.ReceivedDateTime.UTC(),
 		Preview:           graph.Truncate(m.BodyPreview, 1024),
@@ -467,16 +530,27 @@ func (r *Reader) item(m graph.Message) Item {
 	if id, err := uuid.Parse(strings.TrimSpace(m.Property(graph.SendIDProperty))); err == nil && it.Direction == DirectionSent {
 		it.SendID = &id
 	}
+	it.InReplyTo, it.References = replyHeaders(m)
+	return it
+}
+
+// messageID is m's internetMessageId as the index keeps it.
+func messageID(m graph.Message) string {
+	return strings.TrimSpace(graph.Truncate(m.InternetMessageID, 998))
+}
+
+// replyHeaders are the message m answers (In-Reply-To) and the last hundred
+// of its References.
+func replyHeaders(m graph.Message) (inReplyTo string, refs []string) {
 	if ids := graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderInReplyTo), m.Property(graph.InReplyToProperty)))); len(ids) > 0 {
-		it.InReplyTo = ids[0]
+		inReplyTo = ids[0]
 	}
-	refs := graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderReferences), m.Property(graph.ReferencesProperty))))
+	refs = graph.MessageIDs(clean(firstNonEmpty(m.Header(graph.HeaderReferences), m.Property(graph.ReferencesProperty))))
 	if len(refs) > 100 {
 		// The nearest hundred: a reply is placed by the last ones.
 		refs = refs[len(refs)-100:]
 	}
-	it.References = refs
-	return it
+	return inReplyTo, refs
 }
 
 // address is an address as the index keeps it: trimmed, lower-case, valid
