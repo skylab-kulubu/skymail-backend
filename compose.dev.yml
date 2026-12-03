@@ -1,0 +1,12 @@
+# Local PostgreSQL for `make run` (DATABASE_URL in .env.example).
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: skymail
+      POSTGRES_PASSWORD: skymail
+      POSTGRES_DB: skymail
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data

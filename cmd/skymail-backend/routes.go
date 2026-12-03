@@ -1,0 +1,212 @@
+// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb main.go dosyasından uyarlanmıştır.
+// Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
+
+package main
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/recover"
+	"github.com/gofiber/fiber/v3/middleware/requestid"
+	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/docs"
+	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/health"
+	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/yokeTH/gofiber-scalar/scalar/v3"
+)
+
+var swaggerDocument = sync.OnceValue(docs.SwaggerInfo.ReadDoc)
+
+// appDeps are what the routes need; tests build them without a database.
+type appDeps struct {
+	Auth           *middlewares.Auth
+	Readiness      *health.Readiness
+	TrustedProxies []string
+}
+
+func newApp(deps appDeps) *fiber.App {
+	app := fiber.New(fiber.Config{
+		ErrorHandler: errorHandler,
+		// A bearer with many groups plus the browser's cookies runs over
+		// Fiber's 4 KiB default (core-backend and SkyNotify use 16 KiB).
+		ReadBufferSize: 16 << 10,
+		// The proxy in front writes its own X-Forwarded-For; it is read only
+		// from those proxies.
+		TrustProxy:         true,
+		TrustProxyConfig:   fiber.TrustProxyConfig{Proxies: deps.TrustedProxies},
+		ProxyHeader:        fiber.HeaderXForwardedFor,
+		EnableIPValidation: true,
+	})
+	app.Use(serverRequestID())
+	app.Use(recover.New())
+
+	document := swaggerDocument()
+	app.Get("/healthz", healthz)
+	app.Get("/readyz", readyz(deps.Readiness))
+	app.Get("/docs/openapi.json", func(c fiber.Ctx) error {
+		c.Set(fiber.HeaderContentType, fiber.MIMEApplicationJSONCharsetUTF8)
+		return c.SendString(document)
+	})
+	app.Group("/docs").Use(scalar.New(scalar.Config{
+		FileContentString: document,
+		Path:              "",
+		Title:             "SkyMail API",
+	}))
+
+	// Metrics are for the Docker network only (as core's /v1/metrics): the
+	// guard answers 404 to anything that came through the ingress.
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness))
+
+	v1 := app.Group("/v1", deps.Auth.Authenticate)
+	v1.Get("/me", me)
+	return app
+}
+
+// healthz godoc
+//
+//	@Summary		Liveness
+//	@Description	204 while the process answers; asks nothing else.
+//	@Tags			Health
+//	@Success		204
+//	@Router			/healthz [get]
+func healthz(c fiber.Ctx) error {
+	return c.SendStatus(fiber.StatusNoContent)
+}
+
+// readyz godoc
+//
+//	@Summary		Readiness
+//	@Description	204 when this task is not shutting down and its database answers; 503 otherwise. The container's health check.
+//	@Tags			Health
+//	@Success		204
+//	@Failure		503	{object}	apperrors.Problem
+//	@Router			/readyz [get]
+func readyz(readiness *health.Readiness) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		if err := readiness.Check(c.Context()); err != nil {
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			c.Set(fiber.HeaderRetryAfter, "1")
+			return apperrors.ErrServiceUnavailable
+		}
+		return c.SendStatus(fiber.StatusNoContent)
+	}
+}
+
+// metrics serves the Prometheus text format: whether the task serves and
+// whether its database answers.
+func metrics(readiness *health.Readiness) fiber.Handler {
+	return func(c fiber.Ctx) error {
+		ready := 0
+		if readiness.Check(c.Context()) == nil {
+			ready = 1
+		}
+		c.Set(fiber.HeaderCacheControl, "no-store")
+		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
+		return c.SendString(fmt.Sprintf(
+			"# HELP skymail_up 1 while the process answers.\n# TYPE skymail_up gauge\nskymail_up 1\n"+
+				"# HELP skymail_ready 1 when the task is not shutting down and its database answers.\n# TYPE skymail_ready gauge\nskymail_ready %d\n",
+			ready))
+	}
+}
+
+// me godoc
+//
+//	@Summary		Who am I
+//	@Description	The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read).
+//	@Tags			Me
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	middlewares.Caller
+//	@Failure		401	{object}	apperrors.Problem
+//	@Failure		403	{object}	apperrors.Problem
+//	@Failure		503	{object}	apperrors.Problem
+//	@Router			/v1/me [get]
+func me(c fiber.Ctx) error {
+	caller, ok := middlewares.CallerOf(c)
+	if !ok {
+		return apperrors.ErrForbidden
+	}
+	c.Set(fiber.HeaderCacheControl, "no-store")
+	return c.JSON(caller)
+}
+
+func errorHandler(c fiber.Ctx, err error) error {
+	var appError *apperrors.AppError
+	if errors.As(err, &appError) {
+		if appError.RetryAfter > 0 {
+			c.Set(fiber.HeaderRetryAfter, strconv.Itoa(appError.RetryAfter))
+		}
+		return apperrors.WriteProblem(c, appError.Status, appError)
+	}
+	var fiberError *fiber.Error
+	if errors.As(err, &fiberError) {
+		appError = apperrors.FromFiberError(fiberError)
+	} else {
+		appError = apperrors.ErrStatusInternalServer
+	}
+	if appError.Status >= 500 {
+		// An IP address is personal data: the line names the kind of client.
+		log.Error().Str("path", c.Path()).Str("client", clientClass(c.IP())).Str("type", fmt.Sprintf("%T", err)).Err(err).Send()
+	}
+	return apperrors.WriteProblem(c, appError.Status, appError)
+}
+
+func serverRequestID() fiber.Handler {
+	assign := requestid.New()
+	return func(c fiber.Ctx) error {
+		// Generated here, so an untrusted header cannot put its own ID in the logs.
+		c.Request().Header.Del(fiber.HeaderXRequestID)
+		return assign(c)
+	}
+}
+
+// defaultTrustedProxyRanges covers the private and loopback space a container
+// network hands out; the proxy's own address changes when it is recreated.
+const defaultTrustedProxyRanges = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.0/8,::1/128,fc00::/7"
+
+// trustedProxyRanges reads TRUSTED_PROXY_RANGES (comma-separated CIDR ranges
+// or addresses). An entry that is neither stops startup.
+func trustedProxyRanges(getenv func(string) string) ([]string, error) {
+	raw := strings.TrimSpace(getenv("TRUSTED_PROXY_RANGES"))
+	if raw == "" {
+		raw = defaultTrustedProxyRanges
+	}
+	var ranges []string
+	for _, field := range strings.Split(raw, ",") {
+		field = strings.TrimSpace(field)
+		if field == "" {
+			continue
+		}
+		if _, _, err := net.ParseCIDR(field); err != nil && net.ParseIP(field) == nil {
+			return nil, fmt.Errorf("TRUSTED_PROXY_RANGES: %q is neither a CIDR range nor an IP address", field)
+		}
+		ranges = append(ranges, field)
+	}
+	if len(ranges) == 0 {
+		return nil, errors.New("TRUSTED_PROXY_RANGES must list at least one CIDR range")
+	}
+	return ranges, nil
+}
+
+func clientClass(raw string) string {
+	ip := net.ParseIP(raw)
+	switch {
+	case ip == nil || ip.IsUnspecified():
+		return "unknown"
+	case ip.IsLoopback():
+		return "loopback"
+	case ip.IsPrivate():
+		return "private"
+	case ip.IsLinkLocalUnicast():
+		return "link_local"
+	default:
+		return "public"
+	}
+}

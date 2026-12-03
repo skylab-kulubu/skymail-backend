@@ -1,0 +1,117 @@
+components:
+  schemas:
+    apperrors.Problem:
+      properties:
+        code:
+          type: string
+        detail:
+          description: Detail is the message, for a person.
+          type: string
+        instance:
+          description: Instance is the request's path, without its query.
+          type: string
+        message:
+          type: string
+        params:
+          additionalProperties: {}
+          type: object
+        status:
+          type: integer
+        title:
+          description: Title is the status's reason phrase (§4.2.1).
+          type: string
+        type:
+          description: |-
+            Type is about:blank: the problem is what the status says (§4.2.1);
+            what SkyMail means is code.
+          type: string
+      type: object
+    middlewares.Caller:
+      properties:
+        name:
+          type: string
+        roles:
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        sub:
+          type: string
+      type: object
+  securitySchemes:
+    BearerAuth:
+      description: 'Keycloak access token issued for the skymail client: "Bearer <token>".'
+      in: header
+      name: Authorization
+      type: apiKey
+externalDocs:
+  description: ""
+  url: ""
+info:
+  description: 'SkyMail: YK üyelerinin kulüp adresleri ve ortak info@ kutusu (e-skylab
+    ADR-0100).'
+  title: SkyMail
+  version: "1.0"
+openapi: 3.1.0
+paths:
+  /healthz:
+    get:
+      description: 204 while the process answers; asks nothing else.
+      responses:
+        "204":
+          description: No Content
+      summary: Liveness
+      tags:
+      - Health
+  /readyz:
+    get:
+      description: 204 when this task is not shutting down and its database answers;
+        503 otherwise. The container's health check.
+      responses:
+        "204":
+          description: No Content
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Service Unavailable
+      summary: Readiness
+      tags:
+      - Health
+  /v1/me:
+    get:
+      description: 'The caller as SkyMail sees them: Keycloak subject, name and SkyMail
+        roles (skymail:use, skymail:manage, skymail:read).'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/middlewares.Caller'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Service Unavailable
+      security:
+      - BearerAuth: []
+      summary: Who am I
+      tags:
+      - Me
+servers:
+- url: /
