@@ -170,6 +170,11 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 		if err != nil {
 			return err
 		}
+		if state == StateActive {
+			if err := openPeriod(ctx, tx, address, owner, now); err != nil {
+				return err
+			}
+		}
 		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: ActionAssigned, Target: address,
 			Details: map[string]any{"owner_sub": owner, "from": from, "state": state}})
 	})
@@ -191,7 +196,10 @@ func (s *Store) ConfirmExchange(ctx context.Context, actor, address string, now 
 		a, err := scan(tx.QueryRow(ctx, `
 			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL
 			WHERE address = $1 RETURNING `+columns, address, now))
-		return a, nil, err
+		if err != nil {
+			return a, nil, err
+		}
+		return a, nil, openPeriod(ctx, tx, address, *a.OwnerSub, now)
 	})
 }
 
@@ -231,7 +239,13 @@ func (s *Store) Release(ctx context.Context, actor, address string, now time.Tim
 		a, err := scan(tx.QueryRow(ctx, `
 			UPDATE addresses SET state = 'released', released_at = $2, quarantine_until = $3
 			WHERE address = $1 RETURNING `+columns, address, now, until))
-		return a, map[string]any{"owner_sub": current.OwnerSub, "quarantine_until": until.UTC()}, err
+		if err != nil {
+			return a, nil, err
+		}
+		if err := closePeriod(ctx, tx, address, now); err != nil {
+			return a, nil, err
+		}
+		return a, map[string]any{"owner_sub": current.OwnerSub, "quarantine_until": until.UTC()}, nil
 	})
 }
 
@@ -335,6 +349,64 @@ func (s *Store) Plan(ctx context.Context, now time.Time) (ExchangePlan, error) {
 		}
 	}
 	return plan, nil
+}
+
+// Period is a stretch an address was active for an owner: from From until
+// Until (nil while it still is). Mail is classified by the owner its address
+// had when it arrived (SPEC §6.2; ticket 13), so mail of a pending, released
+// or quarantined stretch, or of an earlier owner, never moves to whoever has
+// the address now.
+type Period struct {
+	Address string
+	// The owner's Keycloak subject; nil only after their account erasure.
+	OwnerSub *string
+	From     time.Time
+	Until    *time.Time
+}
+
+// Covers says whether the address was the period's owner's at t.
+func (p Period) Covers(t time.Time) bool {
+	return !t.Before(p.From) && (p.Until == nil || t.Before(*p.Until))
+}
+
+// Periods are the stretches of the given addresses, by address, oldest
+// first; an address never active is missing from the map.
+func (s *Store) Periods(ctx context.Context, list []string) (map[string][]Period, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT address, owner_sub, active_from, active_until FROM address_periods
+		WHERE address = ANY($1) ORDER BY address, active_from, id`, list)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]Period{}
+	for rows.Next() {
+		var p Period
+		if err := rows.Scan(&p.Address, &p.OwnerSub, &p.From, &p.Until); err != nil {
+			return nil, err
+		}
+		p.From = p.From.UTC()
+		if p.Until != nil {
+			u := p.Until.UTC()
+			p.Until = &u
+		}
+		out[p.Address] = append(out[p.Address], p)
+	}
+	return out, rows.Err()
+}
+
+// openPeriod starts the stretch an address is active for owner, at now.
+func openPeriod(ctx context.Context, tx pgx.Tx, address, owner string, now time.Time) error {
+	_, err := tx.Exec(ctx, `INSERT INTO address_periods (address, owner_sub, active_from) VALUES ($1, $2, $3)`,
+		address, owner, now)
+	return err
+}
+
+// closePeriod ends the address's open stretch at now.
+func closePeriod(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	_, err := tx.Exec(ctx, `UPDATE address_periods SET active_until = greatest($2, active_from)
+		WHERE address = $1 AND active_until IS NULL`, address, now)
+	return err
 }
 
 // errUnchanged ends a step that has nothing to do: the row is answered as it

@@ -1,0 +1,6 @@
+DROP TABLE IF EXISTS reader_state;
+DROP TABLE IF EXISTS access;
+DROP TABLE IF EXISTS messages;
+DROP TABLE IF EXISTS threads;
+DROP TABLE IF EXISTS sends;
+DROP TABLE IF EXISTS address_periods;

@@ -365,6 +365,91 @@ func TestStore(t *testing.T) {
 			t.Fatal("Sweep did not stop")
 		}
 	})
+
+	// Mail is classified by the owner an address had when it arrived
+	// (ticket 13): the stretches start when the address becomes active and
+	// end when it is released; pending, quarantine and cancel make none.
+	t.Run("ownership periods", func(t *testing.T) {
+		const addr = "donem.sahip@yildizskylab.com"
+		const carol = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+		day := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }
+		if _, err := store.Assign(ctx, yk1, addr, alice, day(0)); err != nil {
+			t.Fatal(err)
+		}
+		periods, err := store.Periods(ctx, []string{addr})
+		if err != nil || len(periods[addr]) != 0 {
+			t.Fatalf("pending made a period: %v %v", periods, err)
+		}
+		if _, err := store.ConfirmExchange(ctx, yk1, addr, day(1)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Release(ctx, yk1, addr, day(10)); err != nil {
+			t.Fatal(err)
+		}
+		// Alice takes it back during her quarantine: straight to active.
+		if _, err := store.Assign(ctx, yk1, addr, alice, day(20)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Release(ctx, yk1, addr, day(30)); err != nil {
+			t.Fatal(err)
+		}
+		// After the quarantine, someone else; YK asked for removal first, so
+		// it is pending again, and cancelling makes no period.
+		if _, err := store.EndQuarantines(ctx, day(30).AddDate(1, 0, 1)); err != nil {
+			t.Fatal(err)
+		}
+		late := day(30).AddDate(1, 0, 2)
+		if _, err := store.RequestRemoval(ctx, yk1, addr, late); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Assign(ctx, yk1, addr, carol, late); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Cancel(ctx, yk1, addr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Assign(ctx, yk1, addr, carol, late.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ConfirmExchange(ctx, yk1, addr, late.Add(2*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		periods, err = store.Periods(ctx, []string{addr, "nobody@yildizskylab.com"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := periods[addr]
+		if len(periods) != 1 || len(got) != 3 {
+			t.Fatalf("periods: %+v", periods)
+		}
+		type want struct {
+			owner       string
+			from, until time.Time
+		}
+		for i, w := range []want{{alice, day(1), day(10)}, {alice, day(20), day(30)}, {carol, late.Add(2 * time.Hour), time.Time{}}} {
+			p := got[i]
+			if *p.OwnerSub != w.owner || !p.From.Equal(w.from) || (w.until.IsZero() != (p.Until == nil)) || (p.Until != nil && !p.Until.Equal(w.until)) {
+				t.Fatalf("period %d: %+v, want %+v", i, p, w)
+			}
+		}
+		for _, c := range []struct {
+			at    time.Time
+			owner string
+		}{
+			{day(0), ""}, {day(1), alice}, {day(9), alice}, {day(10), ""}, {day(15), ""},
+			{day(25), alice}, {day(31), ""}, {late.Add(time.Hour), ""}, {late.Add(3 * time.Hour), carol},
+		} {
+			owner := ""
+			for _, p := range got {
+				if p.Covers(c.at) {
+					owner = *p.OwnerSub
+				}
+			}
+			if owner != c.owner {
+				t.Fatalf("owner at %s: %q, want %q", c.at, owner, c.owner)
+			}
+		}
+	})
 }
 
 func mustAssignActive(t *testing.T, store *addresses.Store, addr, owner string, at time.Time) {
