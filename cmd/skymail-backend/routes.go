@@ -67,6 +67,9 @@ type appDeps struct {
 	// ClubEmailMetrics are the club e-mail sync's counts and outbox on
 	// /v1/metrics; nil leaves them out.
 	ClubEmailMetrics *clubemail.Metrics
+	// EventsMetrics are core's member events' consumer and handler on
+	// /v1/metrics; nil leaves them out.
+	EventsMetrics interface{ Prometheus() string }
 	// AccountErasure serves core's Erasure command (ticket 20); nil leaves
 	// its route out.
 	AccountErasure *handlers.AccountErasure
@@ -113,7 +116,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -358,7 +361,7 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 // the hourly membership check did and how the club e-mail sync stands.
 func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics,
 	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics, mailboxSizeMetrics *mailboxsize.Metrics,
-	noticeMetrics *notices.Metrics) fiber.Handler {
+	noticeMetrics *notices.Metrics, eventsMetrics interface{ Prometheus() string }) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
@@ -376,6 +379,9 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 		clubEmailMetrics.Write(c.Context(), &body)
 		mailboxSizeMetrics.Write(c.Context(), &body)
 		noticeMetrics.Write(c.Context(), &body)
+		if eventsMetrics != nil {
+			body.WriteString(eventsMetrics.Prometheus())
+		}
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
 		return c.SendString(body.String())

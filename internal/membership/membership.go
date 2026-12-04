@@ -351,29 +351,40 @@ func (j *Job) Check(ctx context.Context, now time.Time) (Report, error) {
 			report.Releases++
 		}
 	}
-	if report.Releases > 0 {
-		if report.Recent, err = j.releasedWithin(ctx, ReleaseWindow); err != nil {
-			return report, err
+	// The count and the releases are made under the release lock
+	// (withReleaseLock), shared with core's events: an event's release
+	// cannot slip between them.
+	apply := func(ctx context.Context) error {
+		if report.Releases > 0 {
+			if report.Recent, err = j.releasedWithin(ctx, j.db, ReleaseWindow); err != nil {
+				return err
+			}
 		}
+		report.Held = report.Releases > 0 && report.Recent+report.Releases > report.Limit
+		for _, a := range asked {
+			m := Of(answers[*a.OwnerSub])
+			if report.Held && m.Releases() != "" {
+				report.Outcomes[OutcomeHeld]++
+				continue
+			}
+			if j.cfg.Mode != ModeOn {
+				report.Outcomes[addresses.Predict(a, m)]++
+				continue
+			}
+			outcome, err := j.store.ApplyMembership(ctx, addresses.Owner{Address: a.Address, Sub: *a.OwnerSub}, m, now)
+			if err != nil {
+				return err
+			}
+			report.Outcomes[outcome]++
+		}
+		return nil
 	}
-	report.Held = report.Releases > 0 && report.Recent+report.Releases > report.Limit
-	for _, a := range asked {
-		m := Of(answers[*a.OwnerSub])
-		if report.Held && m.Releases() != "" {
-			report.Outcomes[OutcomeHeld]++
-			continue
-		}
-		if j.cfg.Mode != ModeOn {
-			report.Outcomes[addresses.Predict(a, m)]++
-			continue
-		}
-		outcome, err := j.store.ApplyMembership(ctx, addresses.Owner{Address: a.Address, Sub: *a.OwnerSub}, m, now)
-		if err != nil {
-			return report, err
-		}
-		report.Outcomes[outcome]++
+	if report.Releases > 0 && j.cfg.Mode == ModeOn {
+		err = j.withReleaseLock(ctx, apply)
+	} else {
+		err = apply(ctx)
 	}
-	return report, nil
+	return report, err
 }
 
 // Metrics counts the check's runs for /v1/metrics: by result, and the last
@@ -387,11 +398,14 @@ type Metrics struct {
 	releases int
 	recent   int
 	limit    int
+	// held counts the releases the brake did not make, by who asked for
+	// them: the check or core's events (the watch alarms on any).
+	held map[string]int64
 }
 
 // NewMetrics counts for a check in mode.
 func NewMetrics(mode Mode) *Metrics {
-	return &Metrics{mode: mode, runs: map[string]int64{}}
+	return &Metrics{mode: mode, runs: map[string]int64{}, held: map[string]int64{}}
 }
 
 func (m *Metrics) observe(r Report, err error, at time.Time) {
@@ -413,6 +427,18 @@ func (m *Metrics) observe(r Report, err error, at time.Time) {
 	if err == nil {
 		m.last, m.releases, m.recent, m.limit = at, r.Releases, r.Recent, r.Limit
 	}
+	m.held["check"] += int64(r.Outcomes[OutcomeHeld])
+}
+
+// heldByEvent counts n releases core's events asked for that the brake did
+// not make.
+func (m *Metrics) heldByEvent(n int) {
+	if m == nil || n == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.held["event"] += int64(n)
 }
 
 // WriteTo writes the metrics in Prometheus' text format.
@@ -423,6 +449,10 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var b strings.Builder
+	b.WriteString("# HELP skymail_membership_releases_held_total Releases the brake of mass releases did not make, by who asked for them (check, event); the watch alarms on any.\n# TYPE skymail_membership_releases_held_total counter\n")
+	for _, by := range []string{"check", "event"} {
+		fmt.Fprintf(&b, "skymail_membership_releases_held_total{by=%q} %d\n", by, m.held[by])
+	}
 	fmt.Fprintf(&b, "# HELP skymail_membership_check_mode 1 for the hourly membership check's mode.\n# TYPE skymail_membership_check_mode gauge\nskymail_membership_check_mode{mode=%q} 1\n", string(m.mode))
 	b.WriteString("# HELP skymail_membership_check_runs_total The hourly membership check's runs on this task, by result (ok, dry_run, held: more releases than the limit, none applied; failed).\n# TYPE skymail_membership_check_runs_total counter\n")
 	for _, result := range []string{"ok", "dry_run", "held", "failed"} {
@@ -442,9 +472,11 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 // window before now, by the database's clock (audit_log's own): those whose
 // owner left the club or whose account is gone, the hourly runs' and core's
 // events' together. YK's own releases and account erasures do not count.
-func (j *Job) releasedWithin(ctx context.Context, window time.Duration) (int, error) {
+func (j *Job) releasedWithin(ctx context.Context, q interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, window time.Duration) (int, error) {
 	var n int
-	err := j.db.QueryRow(ctx, `SELECT count(*) FROM audit_log
+	err := q.QueryRow(ctx, `SELECT count(*) FROM audit_log
 		WHERE actor_sub IS NULL AND action = $1 AND at > clock_timestamp() - make_interval(secs => $2)
 		  AND details->>'reason' IN ($3, $4)`,
 		addresses.ActionReleased, window.Seconds(), addresses.ReleasedNotAMember, addresses.ReleasedAccountGone).Scan(&n)

@@ -119,11 +119,18 @@ type Filter struct {
 // List is every address f keeps, by address, with its open release
 // question.
 func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
+	return s.ListIn(ctx, s.db, f)
+}
+
+// ListIn is List read through q: a transaction that must not wait for a
+// second pooled connection (core's member events, read in the consumed
+// event's transaction).
+func (s *Store) ListIn(ctx context.Context, q Querier, f Filter) ([]Address, error) {
 	states := f.States
 	if len(states) == 0 {
 		states = States
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+columns+` FROM addresses a
+	rows, err := q.Query(ctx, `SELECT `+columns+` FROM addresses a
 		WHERE state = ANY($1)
 			AND ($2::boolean IS NULL OR in_yk = $2)
 			AND (NOT $3 OR EXISTS (SELECT 1 FROM release_questions q WHERE q.address = a.address AND q.answered_at IS NULL))
@@ -135,19 +142,23 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	return list, s.decorate(ctx, list)
+	return list, s.decorateIn(ctx, q, list)
 }
 
 // decorate puts on each of list its open release question and, when it is
 // active and the sync writes, how far it is written to its owner's account.
 func (s *Store) decorate(ctx context.Context, list []Address) error {
-	if err := withQuestions(ctx, s.db, list); err != nil {
+	return s.decorateIn(ctx, s.db, list)
+}
+
+func (s *Store) decorateIn(ctx context.Context, q Querier, list []Address) error {
+	if err := withQuestions(ctx, q, list); err != nil {
 		return err
 	}
 	if !s.accountSync {
 		return nil
 	}
-	return withSync(ctx, s.db, list)
+	return withSync(ctx, q, list)
 }
 
 // withQuestions puts on each of list its open release question.
