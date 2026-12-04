@@ -48,7 +48,7 @@ func (s *Store) EraseOwner(ctx context.Context, sub string, now time.Time) (Eras
 //     owner, names ErasedOwner instead: the person cannot take the address
 //     back in its quarantine and the row links nobody;
 //   - their release questions name ErasedOwner; their notices, sent or not,
-//     are deleted.
+//     and their choice of new mail notices (ticket 19) are deleted.
 //
 // The audit lines it writes do not name the person. What the erasure of
 // the rest of SkyMail does (address_periods' owner, access, drafts,
@@ -118,6 +118,10 @@ func EraseOwnerTx(ctx context.Context, tx pgx.Tx, sub string, now time.Time) (Er
 			return out, err
 		}
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM address_notices WHERE owner_sub = $1`, sub)
+	if _, err = tx.Exec(ctx, `DELETE FROM address_notices WHERE owner_sub = $1`, sub); err != nil {
+		return out, err
+	}
+	// Their choice of new mail notices (ticket 19).
+	_, err = tx.Exec(ctx, `DELETE FROM notification_settings WHERE owner_sub = $1`, sub)
 	return out, err
 }

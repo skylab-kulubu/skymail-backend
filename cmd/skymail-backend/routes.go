@@ -53,6 +53,9 @@ type appDeps struct {
 	// Signatures serves the signatures (with Mail); nil leaves their
 	// routes out.
 	Signatures *handlers.Signatures
+	// Preferences serves the choice of new mail notices (with Mail); nil
+	// leaves its routes out.
+	Preferences *handlers.Preferences
 	// MembershipMetrics are the nightly membership check's counts on
 	// /v1/metrics; nil leaves them out.
 	MembershipMetrics *membership.Metrics
@@ -170,6 +173,12 @@ func newApp(deps appDeps) *fiber.App {
 			v1.Put("/me/signature", h.Own, sg.PutMine)
 			v1.Get("/team/signature", middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead), sg.Team)
 			v1.Put("/team/signature", middlewares.RequireAnyRole(middlewares.RoleManage), sg.PutTeam)
+		}
+		if p := deps.Preferences; p != nil {
+			// New mail notices (ticket 19): one's own, with an active
+			// address, no role.
+			v1.Get("/me/notification-preference", h.Own, p.Mine)
+			v1.Put("/me/notification-preference", h.Own, p.PutMine)
 		}
 		// DK reads everyone's, read-only (ADR-0077); nobody else reads
 		// another person's view.
