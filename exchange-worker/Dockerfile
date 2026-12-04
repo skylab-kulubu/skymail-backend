@@ -32,7 +32,7 @@ RUN echo "f08322e13620f84b10d77d320cec287cb348be8fcf6ac429b59d821de55ede33a7aed0
      \$dest = '/opt/microsoft/powershell/7/Modules/ExchangeOnlineManagement/3.11.1'; \
      [System.IO.Compression.ZipFile]::ExtractToDirectory('/tmp/exchangeonlinemanagement.nupkg', \$dest); \
      foreach (\$name in '_rels', 'package', '[Content_Types].xml', 'ExchangeOnlineManagement.nuspec') { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -LiteralPath (Join-Path \$dest \$name) }; \
-     if ((Import-PowerShellDataFile (Join-Path \$dest 'ExchangeOnlineManagement.psd1')).ModuleVersion -ne '3.11.1') { exit 1 }" \
+     if ((Get-Content -Raw (Join-Path \$dest 'ExchangeOnlineManagement.psd1')) -notmatch \"ModuleVersion\\s*=\\s*.3\\.11\\.1.\") { exit 1 }" \
   && rm /tmp/powershell.tar.gz /tmp/exchangeonlinemanagement.nupkg
 
 # Final stage
@@ -41,7 +41,10 @@ ENV POWERSHELL_TELEMETRY_OPTOUT=1 \
     POWERSHELL_UPDATECHECK=Off \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
 COPY --from=powershell /opt/microsoft/powershell /opt/microsoft/powershell
-RUN ln -s /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh
+RUN ln -s /opt/microsoft/powershell/7/pwsh /usr/bin/pwsh \
+  && pwsh -NoLogo -NoProfile -NonInteractive -Command \
+    "Import-Module ExchangeOnlineManagement -ErrorAction Stop; if ((Get-Module ExchangeOnlineManagement).Version -ne [version] '3.11.1') { exit 1 }" \
+  && rm -rf /root/.cache /root/.local
 WORKDIR /app
 COPY --from=builder /app/skymail-exchange-worker /app/skymail-exchange-worker
 COPY exchange-worker/exchange.ps1 /app/exchange.ps1
