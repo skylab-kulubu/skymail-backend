@@ -42,7 +42,7 @@ type Options struct {
 // Worker reads the commands and applies them.
 type Worker struct {
 	broker   events.Config
-	keys     exchangecmd.Keyring
+	claims   Claims
 	domain   string
 	exchange Exchange
 	results  Publisher
@@ -52,9 +52,9 @@ type Worker struct {
 }
 
 // NewWorker applies the commands of broker's queue to exchange (the
-// mailbox's, on domain), publishing results and retry copies through
-// results and retries.
-func NewWorker(broker events.Config, keys exchangecmd.Keyring, domain string, exchange Exchange,
+// mailbox's, on domain), each with the address its record in claims names,
+// publishing results and retry copies through results and retries.
+func NewWorker(broker events.Config, claims Claims, domain string, exchange Exchange,
 	results, retries Publisher, metrics *Metrics, opts Options) *Worker {
 	if opts.Queue == "" {
 		opts.Queue = exchangecmd.CommandQueue
@@ -83,7 +83,7 @@ func NewWorker(broker events.Config, keys exchangecmd.Keyring, domain string, ex
 	if opts.Dial == nil {
 		opts.Dial = func(c events.Config) (*amqp.Connection, error) { return amqppub.Dial(c, "skymail-exchange-worker") }
 	}
-	return &Worker{broker: broker, keys: keys, domain: domain, exchange: exchange,
+	return &Worker{broker: broker, claims: claims, domain: domain, exchange: exchange,
 		results: results, retries: retries, metrics: metrics, opts: opts}
 }
 
@@ -166,12 +166,18 @@ func (w *Worker) consume(ctx context.Context, conn *amqp.Connection) (started bo
 //
 //   - a delivery that is no command the worker can answer: rejected, to
 //     the DLQ;
-//   - a command it can name but not apply (undecryptable, invalid, expired,
-//     or Exchange refusing it for good): a failed result, then ack;
+//   - a command SkyMail does not know (its record answers 404): to the DLQ,
+//     no result;
+//   - a command no longer live (its record answers 410: taken back,
+//     expired, answered): acked, nothing applied, no result;
+//   - a command it can name but not apply (malformed, expired, a record
+//     that is not the command's, an address it may not set, or Exchange
+//     refusing it for good): a failed result, then ack;
 //   - done: an added or removed result, then ack;
-//   - a transient failure: tried again in the process (1 and 5 s), then its
-//     copy goes to the next wait queue and the delivery is acked; after
-//     the last wait, or when no wait queue takes the copy, to the DLQ.
+//   - a transient failure (SkyMail's API or Exchange): tried again in the
+//     process (1 and 5 s), then its copy goes to the next wait queue and the
+//     delivery is acked; after the last wait, or when no wait queue takes
+//     the copy, to the DLQ.
 //
 // Nothing is acked before the broker confirms the result (or the copy).
 // When ctx ends first the delivery is left unsettled: the closing channel
@@ -185,30 +191,53 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 		w.deadLetter(d, "", "", DLQInvalidEnvelope)
 		return
 	}
-	cmd, err := exchangecmd.DecodeCommand(event, w.keys, w.domain)
+	cmd, err := exchangecmd.DecodeCommand(event)
 	var refused *exchangecmd.CommandError
 	switch {
 	case errors.As(err, &refused):
-		w.finish(ctx, d, exchangecmd.Failed(refused.Command, refused.Reason, w.opts.Now()), "", time.Time{})
+		w.finish(ctx, d, exchangecmd.Failed(refused.Command, refused.Reason, w.opts.Now()), time.Time{})
 		return
 	case err != nil:
 		w.deadLetter(d, event.ID, event.Type, DLQNotACommand)
 		return
 	}
-	fp := w.keys.Current.Fingerprint(cmd.Address)
 	started := w.opts.Now()
+	var claim *exchangecmd.Claim
 	for attempt := 0; ; attempt++ {
 		now := w.opts.Now()
 		if cmd.Expired(now) {
-			w.finish(ctx, d, exchangecmd.Failed(cmd, exchangecmd.ReasonExpired, now), fp, started)
+			w.finish(ctx, d, exchangecmd.Failed(cmd, exchangecmd.ReasonExpired, now), started)
 			return
 		}
-		begin := time.Now()
-		already, err := w.exchange.Apply(ctx, cmd.Operation, cmd.Address)
-		w.metrics.observe(cmd.Operation, time.Since(begin))
-		if err == nil {
-			w.finish(ctx, d, exchangecmd.Done(cmd, already, w.opts.Now()), fp, started)
-			return
+		var err error
+		if claim == nil {
+			var c exchangecmd.Claim
+			c, err = w.claims.Claim(ctx, cmd.ID)
+			switch {
+			case errors.Is(err, ErrClaimGone):
+				w.stale(d, cmd)
+				return
+			case errors.Is(err, ErrClaimUnknown):
+				w.deadLetter(d, cmd.ID.String(), cmd.Type(), DLQUnknownCommand)
+				return
+			case err == nil:
+				if err := c.Check(cmd, w.domain); err != nil {
+					errors.As(err, &refused)
+					w.finish(ctx, d, exchangecmd.Failed(cmd, refused.Reason, w.opts.Now()), started)
+					return
+				}
+				claim = &c
+			}
+		}
+		if claim != nil {
+			begin := time.Now()
+			var already bool
+			already, err = w.exchange.Apply(ctx, cmd.Operation, claim.Address)
+			w.metrics.observe(cmd.Operation, time.Since(begin))
+			if err == nil {
+				w.finish(ctx, d, exchangecmd.Done(cmd, already, w.opts.Now()), started)
+				return
+			}
 		}
 		if ctx.Err() != nil {
 			return
@@ -217,26 +246,38 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 		if isPermanent {
 			var op *OpError
 			errors.As(err, &op)
-			w.finish(ctx, d, exchangecmd.Failed(cmd, op.Reason(), w.opts.Now()), fp, started)
+			w.finish(ctx, d, exchangecmd.Failed(cmd, op.Reason(), w.opts.Now()), started)
 			return
 		}
 		if attempt >= len(w.opts.RetryDelays) {
-			w.retryLater(ctx, d, cmd, fp, class)
+			w.retryLater(ctx, d, cmd, class)
 			return
 		}
 		w.metrics.retried()
-		w.opts.Logf(`{"event":"exchange_command_retry","level":"warn","id":%q,"type":%q,"version":%d,"alias_fp":%q,"attempt":%d,"class":%q}`,
-			cmd.ID, cmd.Operation, cmd.Version, fp, attempt+1, class)
+		w.opts.Logf(`{"event":"exchange_command_retry","level":"warn","id":%q,"type":%q,"version":%d,"attempt":%d,"class":%q}`,
+			cmd.ID, cmd.Operation, cmd.Version, attempt+1, class)
 		if !sleep(ctx, w.opts.RetryDelays[attempt]) {
 			return
 		}
 	}
 }
 
+// stale acks d whose command is no longer live: SkyMail took it back, its
+// expiry passed or it was answered. Nothing was applied, no result goes:
+// SkyMail has moved on.
+func (w *Worker) stale(d amqp.Delivery, cmd exchangecmd.Command) {
+	if err := d.Ack(false); err != nil {
+		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
+		return
+	}
+	w.metrics.command(cmd.Operation, OutcomeStale)
+	w.opts.Logf(`{"event":"exchange_command_stale","id":%q,"type":%q,"version":%d}`, cmd.ID, cmd.Operation, cmd.Version)
+}
+
 // finish publishes r and acks d once the broker confirmed it. A result the
 // broker does not take is a transient failure of the command: its copy goes
 // to a wait queue (the change is idempotent; the result comes later).
-func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Result, fp string, started time.Time) {
+func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Result, started time.Time) {
 	key, msg, err := exchangecmd.EncodeResult(r)
 	if err != nil {
 		// A result this code cannot write is a bug; the DLQ keeps the
@@ -251,7 +292,7 @@ func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Resu
 		}
 		w.metrics.publishFailed("result", err)
 		w.opts.Logf(`{"event":"exchange_result_unpublished","level":"warn","id":%q,"reason":%q}`, r.CommandID, amqppub.Failure(err))
-		w.retryLater(ctx, d, exchangecmd.Command{ID: r.CommandID, Operation: operationOfResult(r), Version: r.Version}, fp, "result_unpublished")
+		w.retryLater(ctx, d, exchangecmd.Command{ID: r.CommandID, Operation: operationOfResult(r), Version: r.Version}, "result_unpublished")
 		return
 	}
 	if err := d.Ack(false); err != nil {
@@ -274,12 +315,12 @@ func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Resu
 		took = w.opts.Now().Sub(started).Round(time.Millisecond).String()
 	}
 	if r.Outcome == exchangecmd.OutcomeFailed {
-		w.opts.Logf(`{"event":"exchange_command_failed","level":"warn","id":%q,"type":%q,"version":%d,"alias_fp":%q,"reason":%q,"took":%q}`,
-			r.CommandID, op, r.Version, fp, r.Reason, took)
+		w.opts.Logf(`{"event":"exchange_command_failed","level":"warn","id":%q,"type":%q,"version":%d,"reason":%q,"took":%q}`,
+			r.CommandID, op, r.Version, r.Reason, took)
 		return
 	}
-	w.opts.Logf(`{"event":"exchange_command_done","id":%q,"type":%q,"version":%d,"alias_fp":%q,"outcome":%q,"already":%t,"took":%q}`,
-		r.CommandID, op, r.Version, fp, r.Outcome, r.Already, took)
+	w.opts.Logf(`{"event":"exchange_command_done","id":%q,"type":%q,"version":%d,"outcome":%q,"already":%t,"took":%q}`,
+		r.CommandID, op, r.Version, r.Outcome, r.Already, took)
 }
 
 // operationOfResult is the operation a result answers.
@@ -296,7 +337,7 @@ func operationOfResult(r exchangecmd.Result) exchangecmd.Operation {
 // retryLater hands d's copy to the next wait queue and acks d once the
 // broker confirmed the copy; to the DLQ when the delayed retries are spent
 // or no wait queue takes it.
-func (w *Worker) retryLater(ctx context.Context, d amqp.Delivery, cmd exchangecmd.Command, fp, class string) {
+func (w *Worker) retryLater(ctx context.Context, d amqp.Delivery, cmd exchangecmd.Command, class string) {
 	retries := retriesOf(d, w.opts.RetryExchange)
 	if retries >= len(w.opts.RetryWaits) {
 		w.deadLetter(d, cmd.ID.String(), string(cmd.Operation), DLQRetriesExhausted)
@@ -317,8 +358,8 @@ func (w *Worker) retryLater(ctx context.Context, d amqp.Delivery, cmd exchangecm
 		return
 	}
 	w.metrics.command(cmd.Operation, OutcomeDelayed)
-	w.opts.Logf(`{"event":"exchange_command_delayed","level":"warn","id":%q,"type":%q,"version":%d,"alias_fp":%q,"class":%q,"delayed_retry":%d,"of":%d,"wait":%q}`,
-		cmd.ID, cmd.Operation, cmd.Version, fp, class, retries+1, len(w.opts.RetryWaits), events.WaitName(wait))
+	w.opts.Logf(`{"event":"exchange_command_delayed","level":"warn","id":%q,"type":%q,"version":%d,"class":%q,"delayed_retry":%d,"of":%d,"wait":%q}`,
+		cmd.ID, cmd.Operation, cmd.Version, class, retries+1, len(w.opts.RetryWaits), events.WaitName(wait))
 }
 
 // deadLetter rejects d without requeue, to the queue's DLQ.

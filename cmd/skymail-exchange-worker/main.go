@@ -1,7 +1,9 @@
 // Command skymail-exchange-worker is SkyMail's Exchange worker (hub ticket
 // 10, e-skylab ADR 0104): it reads the backend's commands from RabbitMQ
-// (skymail.exchange), adds a club address to info@ as an alias or takes one
-// off in Exchange Online, and publishes the result on skymail.events.
+// (skymail.exchange), reads each command's record from SkyMail's API with
+// its own service account (the claim check), adds the club address to info@
+// as an alias or takes it off in Exchange Online, and publishes the result
+// on skymail.events.
 //
 //	skymail-exchange-worker              the worker
 //	skymail-exchange-worker healthcheck  the container's health check (GET /healthz)
@@ -83,7 +85,8 @@ func run(ctx context.Context, getenv func(string) string) error {
 	if cfg.Mode == exchangeworker.ModeEXO {
 		metrics.WithCertificate(cfg.EXO.Credentials.NotAfter)
 	}
-	worker := exchangeworker.NewWorker(cfg.Broker, cfg.Keys, cfg.Domain, exchange, results, retries, metrics,
+	claims := exchangeworker.NewAPIClaims(cfg.API, time.Now)
+	worker := exchangeworker.NewWorker(cfg.Broker, claims, cfg.Domain, exchange, results, retries, metrics,
 		exchangeworker.Options{Logf: logf})
 
 	server := exchangeworker.NewServer(metrics)

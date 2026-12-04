@@ -2,15 +2,20 @@
 // Exchange worker (skymail-exchange-worker; hub ticket 10, Yusuf's decision
 // of 2026-12-04, e-skylab ADR 0104): the commands the backend sends on
 // RabbitMQ to add a club address to info@ as an alias, or to take one off,
-// and the results the worker sends back. Both sides use this package, so a
-// command one encodes is the command the other decodes.
+// the record the worker reads back for a command, and the results the worker
+// sends. Both sides use this package, so a command one encodes is the
+// command the other decodes.
 //
 // Every message is a CloudEvents 1.0 event in the AMQP binding's binary mode:
 // the attributes are cloudEvents_<name> headers, the body is the data, the
-// AMQP content-type is application/json. The address a command carries is
-// encrypted (AES-256-GCM, field-level): ADR-0071 decision 5 keeps e-mail
-// addresses out of events, and a club address names its person. A result
-// carries no address at all.
+// AMQP content-type is application/json. No message carries an address
+// (ADR-0071 decision 5: no e-mail address in a message; a club address names
+// its person). A command is a claim check: it carries its own id, the
+// address's command sequence and its expiry; the worker reads the address
+// from SkyMail's API with its own service account (GET
+// /v1/exchange-commands/{id}, application permission skymail:exchange, ADR
+// 0101), and only while the command is live. A result carries the command's
+// id and version.
 package exchangecmd
 
 import (
@@ -39,6 +44,19 @@ const (
 	// ResultExchange with the three result keys.
 	ResultQueue = "skymail.alias"
 )
+
+// The claim check (ADR 0104): the route the worker reads a command's record
+// from, the application permission it needs there and the one client that
+// holds it (Keycloak: a client role of skymail, given to the service account
+// of skymail-exchange-worker alone).
+const (
+	ClaimRoute     = "/v1/exchange-commands/"
+	ClaimRole      = "skymail:exchange"
+	WorkerClientID = "skymail-exchange-worker"
+)
+
+// ClaimPath is the API path of command id's record.
+func ClaimPath(id uuid.UUID) string { return ClaimRoute + id.String() }
 
 // The CloudEvents source and the AMQP app-id of each side: fixed, absolute
 // and the same in every environment (ADR-0071's catalogue addendum).
@@ -126,28 +144,26 @@ const (
 	// ReasonPrimaryAddress: the address is the mailbox's primary address
 	// (never taken off).
 	ReasonPrimaryAddress = "primary_address"
-	// ReasonInvalidAlias: not a club address on the mailbox's domain, a
-	// reserved name, or Exchange refused its form or domain.
+	// ReasonInvalidAlias: the command's record names no club address on
+	// the mailbox's domain, or a reserved name, or Exchange refused its form
+	// or domain.
 	ReasonInvalidAlias = "invalid_alias"
 	// ReasonExpired: the command's expires_at passed before it was applied.
 	ReasonExpired = "expired"
-	// ReasonUndecryptable: no key the worker has opens the address (an
-	// unknown kid, or the ciphertext, nonce, id or type do not match).
-	ReasonUndecryptable = "undecryptable"
 	// ReasonForbidden: the change is outside the worker's write scope.
 	ReasonForbidden = "forbidden"
 	// ReasonMailboxNotFound: Exchange has no such mailbox.
 	ReasonMailboxNotFound = "mailbox_not_found"
 	// ReasonRejected: the command could not be read (a field missing or
-	// malformed), or Exchange refused the change for another lasting
-	// reason.
+	// malformed), its record is not the command (another operation or
+	// version), or Exchange refused the change for another lasting reason.
 	ReasonRejected = "rejected"
 )
 
 // Reasons are every failed result's reason, in a stable order.
 var Reasons = []string{
 	ReasonAddressInUse, ReasonPrimaryAddress, ReasonInvalidAlias, ReasonExpired,
-	ReasonUndecryptable, ReasonForbidden, ReasonMailboxNotFound, ReasonRejected,
+	ReasonForbidden, ReasonMailboxNotFound, ReasonRejected,
 }
 
 // ResultNamespace is the UUIDv5 namespace of the results' ids:

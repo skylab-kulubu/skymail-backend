@@ -71,10 +71,6 @@ func examplesOf(t *testing.T, file, operation string) []asyncAPIExample {
 	return out
 }
 
-// exampleKey is the examples' command key: 32 bytes of 0x01 (public; tests
-// only).
-func exampleKey(t *testing.T) exchangecmd.Key { return commandKey(t, 1) }
-
 // asTable is an example's headers as AMQP carries them.
 func asTable(headers map[string]any) amqp.Table {
 	table := amqp.Table{}
@@ -85,25 +81,26 @@ func asTable(headers map[string]any) amqp.Table {
 }
 
 // The commands the worker receives, as the document gives them, go through
-// the worker's decoder and open with the example key; and they are what
-// exchangecmd (the backend's encoder) makes of the same command.
+// the worker's decoder; and they are what exchangecmd (the backend's
+// encoder) makes of the same command: no address in them (the claim check).
 func TestAsyncAPICommandsAreWhatTheWorkerReads(t *testing.T) {
 	examples := examplesOf(t, "../../exchange-worker/asyncapi.json", "receiveAliasCommands")
 	if len(examples) != 2 {
 		t.Fatalf("%d command examples", len(examples))
 	}
-	ring := exchangecmd.Keyring{Current: exampleKey(t)}
-	for i, ex := range examples {
+	for _, ex := range examples {
+		if bytes.Contains(ex.Payload, []byte("@")) {
+			t.Fatalf("%s: an address in the example", ex.Name)
+		}
 		e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: "application/json", Headers: asTable(ex.Headers)})
 		if err != nil {
 			t.Fatalf("%s: %v", ex.Name, err)
 		}
-		c, err := exchangecmd.DecodeCommand(e, ring, "yildizskylab.com")
-		if err != nil || c.Address != "ad.soyad@yildizskylab.com" || c.Type() != e.Type {
+		c, err := exchangecmd.DecodeCommand(e)
+		if err != nil || c.Type() != e.Type || c.Version < 1 {
 			t.Fatalf("%s: %+v %v", ex.Name, c, err)
 		}
-		// The nonce of the example: 12 bytes of 0x02 (add), 0x03 (remove).
-		_, msg, err := exchangecmd.EncodeCommand(exampleKey(t), bytes.NewReader(bytes.Repeat([]byte{byte(2 + i)}, 12)), c)
+		_, msg, err := exchangecmd.EncodeCommand(c)
 		if err != nil {
 			t.Fatal(err)
 		}

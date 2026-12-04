@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
 
@@ -97,11 +97,13 @@ func TestConfigFromEnv(t *testing.T) {
 	creds, input := testCredentials(t)
 	certPEM := string(input[bytes.Index(input, []byte("-----BEGIN CERTIFICATE")):])
 	keyPEM := string(input[:bytes.Index(input, []byte("-----BEGIN CERTIFICATE"))])
-	commandKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	clientSecret := "client-secret-value"
 	env := map[string]string{
 		exchangeworker.ModeEnv: "exo", exchangeworker.MailboxEnv: " Info@YildizSkylab.com ",
 		"RABBITMQ_HOST": "rabbitmq", "RABBITMQ_USERNAME": "skymail_exchange_a", "RABBITMQ_PASSWORD": "broker-secret",
-		exchangecmd.KeyEnv: commandKey, exchangeworker.AppIDEnv: "app", exchangeworker.OrganizationEnv: "skylab.onmicrosoft.com",
+		exchangeworker.APIURLEnv: "http://skymail-backend:3000/", exchangeworker.RealmURLEnv: "https://e.yildizskylab.com/realms/e-skylab",
+		exchangeworker.ClientSecretEnv: clientSecret,
+		exchangeworker.AppIDEnv:        "app", exchangeworker.OrganizationEnv: "skylab.onmicrosoft.com",
 		exchangeworker.CertEnv: base64.StdEncoding.EncodeToString([]byte(certPEM)), exchangeworker.KeyEnv: keyPEM,
 	}
 	getenv := func(name string) string { return env[name] }
@@ -110,22 +112,27 @@ func TestConfigFromEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Mailbox != "info@yildizskylab.com" || c.Domain != "yildizskylab.com" || c.Port != 3001 || !c.Broker.Enabled ||
-		c.EXO.Credentials.Thumbprint != creds.Thumbprint || c.EXO.Pwsh != exchangeworker.DefaultPwsh || c.EXO.Script != exchangeworker.DefaultScript {
-		t.Fatalf("%#v", c)
+		c.EXO.Credentials.Thumbprint != creds.Thumbprint || c.EXO.Pwsh != exchangeworker.DefaultPwsh || c.EXO.Script != exchangeworker.DefaultScript ||
+		c.API.URL != "http://skymail-backend:3000" || c.API.ClientID != "skymail-exchange-worker" ||
+		c.API.TokenURL != "https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token" {
+		t.Fatalf("%#v %#v", c, c.API)
 	}
-	for _, s := range []string{c.String(), c.GoString(), c.EXO.Credentials.String()} {
-		if strings.Contains(s, "broker-secret") || strings.Contains(s, commandKey) || strings.Contains(s, "PRIVATE") {
+	for _, s := range []string{c.String(), c.GoString(), c.EXO.Credentials.String(), fmt.Sprintf("%v %+v %#v", c.API, c.API, c.API)} {
+		if strings.Contains(s, "broker-secret") || strings.Contains(s, clientSecret) || strings.Contains(s, "PRIVATE") {
 			t.Fatalf("a secret prints: %s", s)
 		}
 	}
 	for name, change := range map[string]map[string]string{
-		"mode":        {exchangeworker.ModeEnv: ""},
-		"mailbox":     {exchangeworker.MailboxEnv: "info"},
-		"broker":      {"RABBITMQ_HOST": ""},
-		"command key": {exchangecmd.KeyEnv: "short"},
-		"application": {exchangeworker.AppIDEnv: ""},
-		"credentials": {exchangeworker.KeyEnv: strings.Replace(keyPEM, "MII", "MIJ", 1)},
-		"port":        {exchangeworker.PortEnv: "0"},
+		"mode":          {exchangeworker.ModeEnv: ""},
+		"mailbox":       {exchangeworker.MailboxEnv: "info"},
+		"broker":        {"RABBITMQ_HOST": ""},
+		"api":           {exchangeworker.APIURLEnv: "skymail-backend:3000"},
+		"api query":     {exchangeworker.APIURLEnv: "http://skymail-backend:3000/?x=1"},
+		"realm":         {exchangeworker.RealmURLEnv: "https://e.yildizskylab.com"},
+		"client secret": {exchangeworker.ClientSecretEnv: " "},
+		"application":   {exchangeworker.AppIDEnv: ""},
+		"credentials":   {exchangeworker.KeyEnv: strings.Replace(keyPEM, "MII", "MIJ", 1)},
+		"port":          {exchangeworker.PortEnv: "0"},
 	} {
 		bad := map[string]string{}
 		for k, v := range env {
@@ -135,7 +142,8 @@ func TestConfigFromEnv(t *testing.T) {
 			bad[k] = v
 		}
 		_, err := exchangeworker.ConfigFromEnv(func(name string) string { return bad[name] })
-		if err == nil || strings.Contains(err.Error(), "broker-secret") || strings.Contains(err.Error(), "BEGIN") {
+		if err == nil || strings.Contains(err.Error(), "broker-secret") || strings.Contains(err.Error(), "BEGIN") ||
+			strings.Contains(err.Error(), clientSecret) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}

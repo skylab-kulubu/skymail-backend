@@ -2,9 +2,9 @@ package exchangecmd_test
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -19,70 +19,30 @@ import (
 
 const domain = "yildizskylab.com"
 
-func key(t *testing.T, fill byte) exchangecmd.Key {
-	t.Helper()
-	k, err := exchangecmd.ParseKey(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
-
 func command(op exchangecmd.Operation) exchangecmd.Command {
 	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	return exchangecmd.Command{
-		ID: uuid.MustParse("0193a1b2-0000-7000-8000-0000000000a1"), Operation: op,
-		Address: "kagan.kivanc@yildizskylab.com", Version: 3,
+		ID: uuid.MustParse("0193a1b2-0000-7000-8000-0000000000a1"), Operation: op, Version: 3,
 		CreatedAt: at, ExpiresAt: at.Add(exchangecmd.CommandLifetime),
 	}
 }
 
 // decode is what the worker does with a publishing: the broker's delivery
 // through the events decoder, then DecodeCommand.
-func decode(t *testing.T, msg amqp.Publishing, ring exchangecmd.Keyring) (exchangecmd.Command, error) {
+func decode(t *testing.T, msg amqp.Publishing) (exchangecmd.Command, error) {
 	t.Helper()
 	e, err := events.DecodeCloudEvent(events.Message{Body: msg.Body, ContentType: msg.ContentType, Headers: msg.Headers})
 	if err != nil {
 		t.Fatalf("events decoder: %v", err)
 	}
-	return exchangecmd.DecodeCommand(e, ring, domain)
-}
-
-func TestParseKey(t *testing.T) {
-	for _, bad := range []string{"", "not base64!", base64.StdEncoding.EncodeToString(make([]byte, 16))} {
-		if _, err := exchangecmd.ParseKey(bad); err == nil {
-			t.Fatalf("%q read as a key", bad)
-		}
-	}
-	raw := bytes.Repeat([]byte{7}, 32)
-	padded, _ := exchangecmd.ParseKey(base64.StdEncoding.EncodeToString(raw))
-	bare, err := exchangecmd.ParseKey(base64.RawStdEncoding.EncodeToString(raw))
-	if err != nil || padded.ID() != bare.ID() || len(padded.ID()) != 8 {
-		t.Fatalf("kid %q %q %v", padded.ID(), bare.ID(), err)
-	}
-	secret := base64.StdEncoding.EncodeToString(raw)
-	for _, s := range []string{padded.String(), padded.GoString()} {
-		if strings.Contains(s, secret) || !strings.Contains(s, padded.ID()) {
-			t.Fatalf("a key prints as %q", s)
-		}
-	}
-	_, err = exchangecmd.KeyringFromEnv(func(name string) string {
-		if name == exchangecmd.KeyEnv {
-			return secret
-		}
-		return "c2hvcnQ="
-	})
-	if err == nil || !strings.Contains(err.Error(), exchangecmd.PreviousKeyEnv) || strings.Contains(err.Error(), "c2hvcnQ=") {
-		t.Fatalf("a bad previous key: %v", err)
-	}
+	return exchangecmd.DecodeCommand(e)
 }
 
 func TestCommandRoundTrip(t *testing.T) {
-	k := key(t, 1)
 	for _, op := range []exchangecmd.Operation{exchangecmd.OperationAdd, exchangecmd.OperationRemove} {
 		c := command(op)
 		c.TraceParent = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
-		routingKey, msg, err := exchangecmd.EncodeCommand(k, nil, c)
+		routingKey, msg, err := exchangecmd.EncodeCommand(c)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -90,15 +50,19 @@ func TestCommandRoundTrip(t *testing.T) {
 			msg.AppId != "skymail" || msg.ContentType != "application/json" || msg.DeliveryMode != amqp.Persistent {
 			t.Fatalf("%s: properties %+v", op, msg)
 		}
-		if bytes.Contains(msg.Body, []byte(c.Address)) || bytes.Contains(msg.Body, []byte("kagan")) {
-			t.Fatalf("%s: the address is in the body", op)
+		// The claim check: the data is the version and the expiry, nothing
+		// of the address.
+		var data map[string]any
+		if err := json.Unmarshal(msg.Body, &data); err != nil || len(data) != 2 ||
+			data["version"] != float64(3) || data["expires_at"] != "2026-12-04T15:00:00Z" || bytes.Contains(msg.Body, []byte("@")) {
+			t.Fatalf("%s: data %s", op, msg.Body)
 		}
 		for name, v := range msg.Headers {
 			if s, _ := v.(string); len(s) >= 256 || strings.Contains(s, "@") {
 				t.Fatalf("%s: header %s = %q", op, name, s)
 			}
 		}
-		got, err := decode(t, msg, exchangecmd.Keyring{Current: k})
+		got, err := decode(t, msg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,56 +72,8 @@ func TestCommandRoundTrip(t *testing.T) {
 	}
 }
 
-// A ciphertext opens only for its own command: another id or type (an add
-// made a remove) does not open, nor a key that is not the one it names.
-func TestSealedAddressIsBoundToItsCommand(t *testing.T) {
-	k := key(t, 1)
-	c := command(exchangecmd.OperationAdd)
-	_, msg, err := exchangecmd.EncodeCommand(k, nil, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ring := exchangecmd.Keyring{Current: k}
-
-	moved := clone(msg)
-	moved.Headers["cloudEvents_id"] = uuid.New().String()
-	assertReason(t, moved, ring, exchangecmd.ReasonUndecryptable)
-
-	retyped := clone(msg)
-	retyped.Headers["cloudEvents_type"] = exchangecmd.TypeRemove
-	retyped.Headers["cloudEvents_dataschema"] = exchangecmd.DataSchema(exchangecmd.KeyRemove)
-	assertReason(t, retyped, ring, exchangecmd.ReasonUndecryptable)
-
-	assertReason(t, msg, exchangecmd.Keyring{Current: key(t, 2)}, exchangecmd.ReasonUndecryptable)
-
-	tampered := clone(msg)
-	var d map[string]any
-	if err := json.Unmarshal(tampered.Body, &d); err != nil {
-		t.Fatal(err)
-	}
-	d["alias"].(map[string]any)["kid"] = "zz"
-	tampered.Body, _ = json.Marshal(d)
-	assertReason(t, tampered, ring, exchangecmd.ReasonUndecryptable)
-}
-
-// During a rotation the worker opens commands sealed with the previous key.
-func TestPreviousKeyOpens(t *testing.T) {
-	old, current := key(t, 1), key(t, 2)
-	_, msg, err := exchangecmd.EncodeCommand(old, nil, command(exchangecmd.OperationAdd))
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := decode(t, msg, exchangecmd.Keyring{Current: current, Previous: old})
-	if err != nil || got.Address != "kagan.kivanc@yildizskylab.com" {
-		t.Fatalf("%+v %v", got, err)
-	}
-}
-
 func TestDecodeCommandRefuses(t *testing.T) {
-	k := key(t, 1)
-	ring := exchangecmd.Keyring{Current: k}
-	c := command(exchangecmd.OperationAdd)
-	_, msg, _ := exchangecmd.EncodeCommand(k, nil, c)
+	_, msg, _ := exchangecmd.EncodeCommand(command(exchangecmd.OperationAdd))
 
 	// Not a command the worker can answer: to the DLQ.
 	for name, change := range map[string]func(*amqp.Publishing){
@@ -168,13 +84,13 @@ func TestDecodeCommandRefuses(t *testing.T) {
 			m.Headers["cloudEvents_dataschema"] = "tag:yildizskylab.com,2026:schema:skymail.alias.add:2"
 		},
 		"version": func(m *amqp.Publishing) {
-			m.Body = []byte(`{"alias":{"kid":"00000000","nonce":"a","ciphertext":"b"},"version":0}`)
+			m.Body = []byte(`{"version":0,"expires_at":"2026-12-04T15:00:00Z"}`)
 		},
 		"data": func(m *amqp.Publishing) { m.Body = []byte(`[1]`) },
 	} {
 		m := clone(msg)
 		change(&m)
-		if _, err := decode(t, m, ring); !errors.Is(err, exchangecmd.ErrNotACommand) {
+		if _, err := decode(t, m); !errors.Is(err, exchangecmd.ErrNotACommand) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
@@ -182,16 +98,50 @@ func TestDecodeCommandRefuses(t *testing.T) {
 	// A command it can name: a failed result.
 	noExpiry := clone(msg)
 	noExpiry.Body = bytes.Replace(noExpiry.Body, []byte(`"expires_at"`), []byte(`"expiry"`), 1)
-	assertReason(t, noExpiry, ring, exchangecmd.ReasonRejected)
+	_, err := decode(t, noExpiry)
+	assertReason(t, err, exchangecmd.ReasonRejected)
 
+	// A field it does not know is left alone (tolerant reader): an address
+	// a later version might add is not read.
+	extra := clone(msg)
+	extra.Body = []byte(`{"version":3,"expires_at":"2026-12-04T15:00:00Z","alias":"x@yildizskylab.com"}`)
+	if got, err := decode(t, extra); err != nil || got != command(exchangecmd.OperationAdd) {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// The claim check's record: the command's own id, operation and version,
+// and an alias the worker may set.
+func TestClaimCheck(t *testing.T) {
+	c := command(exchangecmd.OperationAdd)
+	claim := exchangecmd.Claim{ID: c.ID, Operation: c.Operation, Address: "kagan.kivanc@yildizskylab.com", Version: c.Version}
+	if err := claim.Check(c, domain); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range map[string]func(*exchangecmd.Claim){
+		"another command":   func(r *exchangecmd.Claim) { r.ID = uuid.New() },
+		"another operation": func(r *exchangecmd.Claim) { r.Operation = exchangecmd.OperationRemove },
+		"another version":   func(r *exchangecmd.Claim) { r.Version = 4 },
+	} {
+		r := claim
+		change(&r)
+		assertReason(t, r.Check(c, domain), exchangecmd.ReasonRejected)
+	}
 	for _, address := range []string{
-		"postmaster@yildizskylab.com", "Kagan@yildizskylab.com", "kagan@example.com",
+		"postmaster@yildizskylab.com", "Kagan@yildizskylab.com", "kagan@example.com", "",
 		"kagan..kivanc@yildizskylab.com", "info@yildizskylab.com", strings.Repeat("a", 65) + "@yildizskylab.com",
 	} {
-		bad := c
-		bad.Address = address
-		_, m, _ := exchangecmd.EncodeCommand(k, nil, bad)
-		assertReason(t, m, ring, exchangecmd.ReasonInvalidAlias)
+		r := claim
+		r.Address = address
+		assertReason(t, r.Check(c, domain), exchangecmd.ReasonInvalidAlias)
+	}
+	for _, s := range []string{claim.String(), claim.GoString(), fmt.Sprintf("%v %+v %#v", claim, claim, claim)} {
+		if strings.Contains(s, "@") || strings.Contains(s, "kagan") {
+			t.Fatalf("a claim prints its address: %s", s)
+		}
+	}
+	if exchangecmd.ClaimPath(c.ID) != "/v1/exchange-commands/0193a1b2-0000-7000-8000-0000000000a1" {
+		t.Fatal(exchangecmd.ClaimPath(c.ID))
 	}
 }
 
@@ -275,15 +225,6 @@ func TestDecodeResultRefuses(t *testing.T) {
 	}
 }
 
-func TestFingerprint(t *testing.T) {
-	k1, k2 := key(t, 1), key(t, 2)
-	a := k1.Fingerprint("kagan.kivanc@yildizskylab.com")
-	if len(a) != 12 || a != k1.Fingerprint("kagan.kivanc@yildizskylab.com") || a == k1.Fingerprint("kagan@yildizskylab.com") ||
-		a == k2.Fingerprint("kagan.kivanc@yildizskylab.com") {
-		t.Fatalf("fingerprint %q", a)
-	}
-}
-
 // The worker refuses the names SkyMail never gives a person.
 func TestReservedIsAddressesReserved(t *testing.T) {
 	for _, local := range addresses.Reserved {
@@ -309,9 +250,8 @@ func clone(m amqp.Publishing) amqp.Publishing {
 	return m
 }
 
-func assertReason(t *testing.T, msg amqp.Publishing, ring exchangecmd.Keyring, reason string) {
+func assertReason(t *testing.T, err error, reason string) {
 	t.Helper()
-	_, err := decode(t, msg, ring)
 	var ce *exchangecmd.CommandError
 	if !errors.As(err, &ce) || ce.Reason != reason {
 		t.Fatalf("want %s, got %v", reason, err)

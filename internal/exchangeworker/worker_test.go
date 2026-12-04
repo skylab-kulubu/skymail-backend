@@ -3,7 +3,6 @@ package exchangeworker_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"sync"
@@ -19,15 +18,6 @@ import (
 )
 
 const alias = "kagan.kivanc@yildizskylab.com"
-
-func commandKey(t *testing.T, fill byte) exchangecmd.Key {
-	t.Helper()
-	k, err := exchangecmd.ParseKey(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return k
-}
 
 // recorder is a Publisher that keeps what it was given, or fails.
 type recorder struct {
@@ -73,19 +63,19 @@ type harness struct {
 	metrics  *exchangeworker.Metrics
 	log      *logs
 	order    []string
-	key      exchangecmd.Key
+	claims   *exchangeworker.FakeClaims
 	now      time.Time
 	attempts int
 }
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{fake: exchangeworker.NewFake("info@yildizskylab.com"), log: &logs{}, key: commandKey(t, 1),
+	h := &harness{fake: exchangeworker.NewFake("info@yildizskylab.com"), log: &logs{}, claims: exchangeworker.NewFakeClaims(),
 		now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
 	h.results = &recorder{order: &h.order}
 	h.retries = &recorder{order: &h.order}
 	h.metrics = exchangeworker.NewMetrics(h.fake.Up, amqppub.NewConnection(events.Config{}, "test"))
-	h.worker = exchangeworker.NewWorker(events.Config{}, exchangecmd.Keyring{Current: h.key}, "yildizskylab.com", h.fake,
+	h.worker = exchangeworker.NewWorker(events.Config{}, h.claims, "yildizskylab.com", h.fake,
 		h.results, h.retries, h.metrics, exchangeworker.Options{
 			RetryDelays: []time.Duration{time.Millisecond, time.Millisecond},
 			Now:         func() time.Time { return h.now },
@@ -95,9 +85,9 @@ func newHarness(t *testing.T) *harness {
 }
 
 // delivery is the command as the broker hands it to the worker.
-func (h *harness) delivery(t *testing.T, c exchangecmd.Command, key exchangecmd.Key) amqp.Delivery {
+func (h *harness) delivery(t *testing.T, c exchangecmd.Command) amqp.Delivery {
 	t.Helper()
-	routingKey, msg, err := exchangecmd.EncodeCommand(key, nil, c)
+	routingKey, msg, err := exchangecmd.EncodeCommand(c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +98,17 @@ func (h *harness) delivery(t *testing.T, c exchangecmd.Command, key exchangecmd.
 	}
 }
 
+// command is a live command about alias: its record is in the claims.
 func (h *harness) command(op exchangecmd.Operation) exchangecmd.Command {
-	return exchangecmd.Command{ID: uuid.New(), Operation: op, Address: alias, Version: 2,
+	return h.commandAbout(op, alias)
+}
+
+// commandAbout is a live command whose record names address.
+func (h *harness) commandAbout(op exchangecmd.Operation, address string) exchangecmd.Command {
+	c := exchangecmd.Command{ID: uuid.New(), Operation: op, Version: 2,
 		CreatedAt: h.now.Add(-time.Minute), ExpiresAt: h.now.Add(time.Hour)}
+	h.claims.Put(exchangecmd.Claim{ID: c.ID, Operation: op, Address: address, Version: 2})
+	return c
 }
 
 // result is the one result published, decoded.
@@ -144,7 +142,7 @@ func TestHandle(t *testing.T) {
 	t.Run("added, then acked once the result is confirmed", func(t *testing.T) {
 		h := newHarness(t)
 		c := h.command(exchangecmd.OperationAdd)
-		h.worker.Handle(ctx, h.delivery(t, c, h.key))
+		h.worker.Handle(ctx, h.delivery(t, c))
 		h.settled(t, "publish skymail.alias.added", "ack")
 		r := h.result(t)
 		if r.CommandID != c.ID || r.Version != 2 || r.Outcome != exchangecmd.OutcomeAdded || r.Already || !h.fake.Has(alias) {
@@ -155,7 +153,7 @@ func TestHandle(t *testing.T) {
 		}
 		// The same command again: Exchange has it, the same result id.
 		h.results.msgs, h.order = nil, nil
-		h.worker.Handle(ctx, h.delivery(t, c, h.key))
+		h.worker.Handle(ctx, h.delivery(t, c))
 		if r := h.result(t); !r.Already || r.ID() != exchangecmd.ResultID(c.ID) {
 			t.Fatalf("%+v", r)
 		}
@@ -167,15 +165,14 @@ func TestHandle(t *testing.T) {
 
 	t.Run("removed; the primary address is never taken off", func(t *testing.T) {
 		h := newHarness(t)
-		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationRemove), h.key))
+		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationRemove)))
 		if r := h.result(t); r.Outcome != exchangecmd.OutcomeRemoved || !r.Already {
 			t.Fatalf("%+v", r)
 		}
 		h = newHarness(t)
-		c := h.command(exchangecmd.OperationRemove)
-		c.Address = "info@yildizskylab.com"
+		c := h.commandAbout(exchangecmd.OperationRemove, "info@yildizskylab.com")
 		// info@ is reserved: refused before Exchange.
-		h.worker.Handle(ctx, h.delivery(t, c, h.key))
+		h.worker.Handle(ctx, h.delivery(t, c))
 		if r := h.result(t); r.Outcome != exchangecmd.OutcomeFailed || r.Reason != exchangecmd.ReasonInvalidAlias || h.fake.Calls != 0 {
 			t.Fatalf("%+v", r)
 		}
@@ -192,7 +189,7 @@ func TestHandle(t *testing.T) {
 		} {
 			h := newHarness(t)
 			h.fake.Fail[alias] = &exchangeworker.OpError{Class: class, Permanent: true}
-			h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd), h.key))
+			h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 			h.settled(t, "publish skymail.alias.failed", "ack")
 			if r := h.result(t); r.Reason != reason || r.Operation != exchangecmd.OperationAdd || h.fake.Calls != 1 {
 				t.Fatalf("%s: %+v", class, r)
@@ -200,26 +197,87 @@ func TestHandle(t *testing.T) {
 		}
 	})
 
-	t.Run("a command it cannot open, or out of date, fails without Exchange", func(t *testing.T) {
+	t.Run("out of date: failed without asking SkyMail or Exchange", func(t *testing.T) {
 		h := newHarness(t)
-		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd), commandKey(t, 9)))
-		if r := h.result(t); r.Reason != exchangecmd.ReasonUndecryptable {
+		c := h.command(exchangecmd.OperationRemove)
+		c.ExpiresAt = h.now
+		h.worker.Handle(ctx, h.delivery(t, c))
+		h.settled(t, "publish skymail.alias.failed", "ack")
+		if r := h.result(t); r.Reason != exchangecmd.ReasonExpired || r.Operation != exchangecmd.OperationRemove ||
+			h.fake.Calls != 0 || h.claims.Calls != 0 {
+			t.Fatalf("%+v", r)
+		}
+	})
+
+	t.Run("a record that is not the command's: failed without Exchange", func(t *testing.T) {
+		h := newHarness(t)
+		c := h.command(exchangecmd.OperationAdd)
+		h.claims.Put(exchangecmd.Claim{ID: c.ID, Operation: exchangecmd.OperationRemove, Address: alias, Version: 2})
+		h.worker.Handle(ctx, h.delivery(t, c))
+		h.settled(t, "publish skymail.alias.failed", "ack")
+		if r := h.result(t); r.Reason != exchangecmd.ReasonRejected || h.fake.Calls != 0 {
 			t.Fatalf("%+v", r)
 		}
 		h = newHarness(t)
-		c := h.command(exchangecmd.OperationRemove)
-		c.ExpiresAt = h.now
-		h.worker.Handle(ctx, h.delivery(t, c, h.key))
-		h.settled(t, "publish skymail.alias.failed", "ack")
-		if r := h.result(t); r.Reason != exchangecmd.ReasonExpired || r.Operation != exchangecmd.OperationRemove || h.fake.Calls != 0 {
+		c = h.commandAbout(exchangecmd.OperationAdd, "kagan@example.com")
+		h.worker.Handle(ctx, h.delivery(t, c))
+		if r := h.result(t); r.Reason != exchangecmd.ReasonInvalidAlias || h.fake.Calls != 0 {
 			t.Fatalf("%+v", r)
+		}
+		noAddress(t, h.log.text(), "kagan")
+	})
+
+	t.Run("no longer live (410): acked, nothing applied, no result", func(t *testing.T) {
+		h := newHarness(t)
+		c := h.command(exchangecmd.OperationAdd)
+		h.claims.Gone(c.ID)
+		h.worker.Handle(ctx, h.delivery(t, c))
+		h.settled(t, "ack")
+		if len(h.results.msgs) != 0 || h.fake.Calls != 0 {
+			t.Fatal("a stale command was applied or answered")
+		}
+		if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_commands_total{type="add",outcome="stale"} 1`) {
+			t.Fatal(h.metrics.Prometheus())
+		}
+	})
+
+	t.Run("unknown to SkyMail (404): to the DLQ, no result", func(t *testing.T) {
+		h := newHarness(t)
+		c := exchangecmd.Command{ID: uuid.New(), Operation: exchangecmd.OperationAdd, Version: 1,
+			CreatedAt: h.now, ExpiresAt: h.now.Add(time.Hour)}
+		h.worker.Handle(ctx, h.delivery(t, c))
+		h.settled(t, "reject")
+		if len(h.results.msgs) != 0 || h.fake.Calls != 0 {
+			t.Fatal("an unknown command was applied or answered")
+		}
+		if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_dead_lettered_total{reason="unknown_command"} 1`) {
+			t.Fatal(h.metrics.Prometheus())
+		}
+	})
+
+	t.Run("SkyMail's API down: tried again like Exchange, the record read once", func(t *testing.T) {
+		h := newHarness(t)
+		h.claims.Fail = &exchangeworker.OpError{Class: exchangeworker.ClassAPIUnavailable}
+		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
+		h.settled(t, "publish skymail.exchange.retry.10s", "ack")
+		if h.claims.Calls != 3 || h.fake.Calls != 0 {
+			t.Fatalf("claims %d, exchange %d", h.claims.Calls, h.fake.Calls)
+		}
+		if !strings.Contains(h.log.text(), `"class":"api_unavailable"`) {
+			t.Fatal(h.log.text())
+		}
+		h = newHarness(t)
+		h.fake.Fail[alias] = &exchangeworker.OpError{Class: exchangeworker.ClassThrottled}
+		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
+		if h.claims.Calls != 1 || h.fake.Calls != 3 {
+			t.Fatalf("claims %d, exchange %d", h.claims.Calls, h.fake.Calls)
 		}
 	})
 
 	t.Run("transient: in-process retries, then the next wait queue", func(t *testing.T) {
 		h := newHarness(t)
 		h.fake.Fail[alias] = &exchangeworker.OpError{Class: exchangeworker.ClassThrottled}
-		d := h.delivery(t, h.command(exchangecmd.OperationAdd), h.key)
+		d := h.delivery(t, h.command(exchangecmd.OperationAdd))
 		h.worker.Handle(ctx, d)
 		h.settled(t, "publish skymail.exchange.retry.10s", "ack")
 		sent := h.retries.msgs[0]
@@ -253,7 +311,7 @@ func TestHandle(t *testing.T) {
 		h := newHarness(t)
 		h.fake.Fail[alias] = errors.New("anything")
 		h.retries.fail = amqppub.ErrReturned
-		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd), h.key))
+		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 		h.settled(t, "reject")
 		if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_publish_failures_total{target="retry",reason="returned"} 1`) {
 			t.Fatal(h.metrics.Prometheus())
@@ -263,20 +321,20 @@ func TestHandle(t *testing.T) {
 	t.Run("a result the broker does not take: the command waits and comes again", func(t *testing.T) {
 		h := newHarness(t)
 		h.results.fail = amqppub.ErrNacked
-		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd), h.key))
+		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 		h.settled(t, "publish skymail.exchange.retry.10s", "ack")
 	})
 
 	t.Run("not a command: to the DLQ, no result", func(t *testing.T) {
 		h := newHarness(t)
-		d := h.delivery(t, h.command(exchangecmd.OperationAdd), h.key)
+		d := h.delivery(t, h.command(exchangecmd.OperationAdd))
 		d.Headers = amqp.Table{}
 		d.Body = []byte("not json")
 		h.worker.Handle(ctx, d)
 		h.settled(t, "reject")
 
 		h.order = nil
-		d = h.delivery(t, h.command(exchangecmd.OperationAdd), h.key)
+		d = h.delivery(t, h.command(exchangecmd.OperationAdd))
 		d.Headers["cloudEvents_source"] = "https://api.yildizskylab.com"
 		h.worker.Handle(ctx, d)
 		h.settled(t, "reject")
@@ -293,7 +351,7 @@ func TestHandle(t *testing.T) {
 		h.fake.Fail[alias] = errors.New("anything")
 		stopped, cancel := context.WithCancel(ctx)
 		cancel()
-		h.worker.Handle(stopped, h.delivery(t, h.command(exchangecmd.OperationAdd), h.key))
+		h.worker.Handle(stopped, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 		h.settled(t)
 	})
 }
