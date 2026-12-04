@@ -394,13 +394,29 @@ func WithQuote(p Prepared, r Response, o graph.Message, body *graph.ItemBody) (P
 }
 
 // Quoted is the body of a reply or a forward: the sender's text (made safe
-// already), then quote (QuoteOf).
+// already, or a saved draft's body as info@ has it), then quote (QuoteOf).
+// A whole document (Exchange's) gets the quote at the end of its body.
 func Quoted(text graph.ItemBody, quote string) graph.ItemBody {
 	own := text.Content
 	if !strings.EqualFold(text.ContentType, ContentHTML) {
 		own = plainHTML(text.Content)
 	}
+	if i := lastBodyEnd(own); i >= 0 {
+		return graph.ItemBody{ContentType: ContentHTML, Content: own[:i] + quote + own[i:]}
+	}
 	return graph.ItemBody{ContentType: ContentHTML, Content: own + quote}
+}
+
+// lastBodyEnd is where the last "</body" of doc starts, case aside; -1
+// when it has none.
+func lastBodyEnd(doc string) int {
+	const end = "</body"
+	for i := strings.LastIndexByte(doc, '<'); i >= 0; i = strings.LastIndexByte(doc[:i], '<') {
+		if len(doc)-i >= len(end) && strings.EqualFold(doc[i:i+len(end)], end) {
+			return i
+		}
+	}
+	return -1
 }
 
 // plainHTML is plain text as HTML, its lines kept.

@@ -139,7 +139,7 @@ func (h *Send) TeamRemoveDraftAttachment(c fiber.Ctx) error { return h.RemoveDra
 // TeamSendDraft godoc
 //
 //	@Summary		Send a draft of the team's
-//	@Description	As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.
+//	@Description	As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A reply's or a forward's draft with a quote gets the original quoted below its body just before the send, as the team sees it now (ticket 24: 409 mail.original_gone when it is gone, 413 mail.too_large past 25 MB; taken off again when the send fails). A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.
 //	@Tags			Team
 //	@Produce		json
 //	@Security		BearerAuth
@@ -151,7 +151,8 @@ func (h *Send) TeamRemoveDraftAttachment(c fiber.Ctx) error { return h.RemoveDra
 //	@Failure		401				{object}	apperrors.Problem
 //	@Failure		403				{object}	apperrors.Problem	"mail.from_not_allowed, mail.no_active_address"
 //	@Failure		404				{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409				{object}	apperrors.Problem	"mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+//	@Failure		409				{object}	apperrors.Problem	"mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.original_gone"
+//	@Failure		413				{object}	apperrors.Problem	"mail.too_large"
 //	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
 //	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
 //	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"

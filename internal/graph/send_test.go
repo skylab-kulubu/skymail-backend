@@ -298,6 +298,24 @@ func TestAResponseDraft(t *testing.T) {
 	if string(patch["ccRecipients"]) != "[]" || string(patch["bccRecipients"]) != "[]" || strings.Contains(string(patch["body"]), "\\u003c") {
 		t.Fatalf("the change: %q %q %q", patch["ccRecipients"], patch["bccRecipients"], patch["body"])
 	}
+	// The body alone (ticket 24: a saved draft's quote at its send): the
+	// recipients and the subject stay.
+	if err := c.SetBody(ctx, mailbox, draft.ID, graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p><hr><div>alıntı</div>"}); err != nil {
+		t.Fatal(err)
+	}
+	patch = nil
+	for _, r := range fake.Requests() {
+		if r.Method == "PATCH" {
+			patch = nil
+			_ = json.Unmarshal(r.Body, &patch)
+		}
+	}
+	if len(patch) != 1 || strings.Contains(string(patch["body"]), "\\u003c") {
+		t.Fatalf("the body's change: %v", patch)
+	}
+	if m, _ := fake.Message(draft.ID); m.Body == nil || m.Body.Content != "<p>Teşekkürler</p><hr><div>alıntı</div>" || len(m.ToRecipients) != 1 || *m.Subject != "RE: Teklif" {
+		t.Fatalf("the draft: %+v", m)
+	}
 	if err := c.SendDraft(ctx, mailbox, draft.ID); err != nil {
 		t.Fatal(err)
 	}

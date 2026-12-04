@@ -174,9 +174,14 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	return s.send(ctx, sub, name, key, p, nil, "")
 }
 
-// sendDraft is SendDraft: the saved draft's send.
+// sendDraft is SendDraft: the saved draft's send. One that failed (not an
+// earlier answer replayed) takes its quote off the draft again.
 func (s *Service) sendDraft(ctx context.Context, sub, name, key string, p Prepared, saved string) (Send, bool, error) {
-	return s.send(ctx, sub, name, key, p, nil, saved)
+	rec, replayed, err := s.send(ctx, sub, name, key, p, nil, saved)
+	if p.quote != nil && !replayed && rec.State == StateFailed {
+		s.unquote(ctx, rec.ID, saved, *p.quote)
+	}
+	return rec, replayed, err
 }
 
 // send is Send, Respond when r is a reply or a forward, and SendDraft when
@@ -228,8 +233,15 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		// The draft is the send's before Graph is asked: while it is being
 		// sent, and after unless it failed, it is not a draft (never
 		// changed, never deleted).
-		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID, p.draftRevision) }); err == nil {
+		if err = s.record(ctx, func(ctx context.Context) error {
+			return s.store.markDraftSending(ctx, saved, rec.ID, p.draftRevision, p.quoteMode())
+		}); err == nil {
 			err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
+		}
+		if err == nil && p.quote != nil {
+			// The original goes below its body now (ticket 24); a failed
+			// send takes it off again (sendDraft).
+			err = s.graph.SetBody(gctx, s.mailbox, draftID, p.quote.quoted)
 		}
 	case r == nil:
 		draftID, err = s.graph.CreateDraft(gctx, s.mailbox, graph.Message{

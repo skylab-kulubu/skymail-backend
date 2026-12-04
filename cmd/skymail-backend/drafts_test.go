@@ -245,7 +245,7 @@ func TestDrafts(t *testing.T) {
 		f.want(f.request("GET", draftPath(d.ID), subYK, nil, nil), 404, "mail.draft_not_found")
 	})
 
-	run("a reply's and a forward's draft: Graph's, the original quoted made safe, a forward's attachments checked again", func(t *testing.T) {
+	run("a reply's and a forward's draft: Graph's, the text alone (the quote goes with the send), a forward's attachments checked again", func(t *testing.T) {
 		f.later()
 		f.fake.Deliver(fakegraph.Inbound{
 			From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}}, Cc: []graph.EmailAddress{{Address: ayse}},
@@ -263,17 +263,23 @@ func TestDrafts(t *testing.T) {
 		f.want(a, 201, "")
 		d := a.draft(t)
 		if d.Kind != send.KindReplyAll || d.OriginalID == nil || *d.OriginalID != orig || d.Subject != "RE: Asıl" || len(d.To) != 1 || len(d.Cc) != 1 ||
-			!strings.HasPrefix(d.Body.Content, "<p>Yanıtım</p>") || !strings.Contains(d.Body.Content, "Asıl gövde") || strings.Contains(d.Body.Content, "script") ||
-			len(d.Attachments) != 0 {
+			d.Body.Content != "<p>Yanıtım</p>" || d.Quote != send.QuoteReply || len(d.Attachments) != 0 {
 			t.Fatalf("%s", a.body)
 		}
 		m, _ := f.graphDraft(d.ID)
-		if m.Property(graph.InReplyToProperty) != "<asil@example.com>" || len(m.Attachments) != 0 || m.From.EmailAddress.Address != kagan {
+		if m.Property(graph.InReplyToProperty) != "<asil@example.com>" || len(m.Attachments) != 0 || m.From.EmailAddress.Address != kagan ||
+			m.Body.Content != "<p>Yanıtım</p>" {
 			t.Fatalf("in info@: %+v", m)
 		}
 		a = f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": orig, "mode": "forward"}})
 		f.want(a, 201, "")
-		if d := a.draft(t); d.Kind != send.KindForward || len(d.Attachments) != 1 || d.Attachments[0].Name != "ek.pdf" || len(d.To) != 0 || d.Subject != "FW: Asıl" {
+		if d := a.draft(t); d.Kind != send.KindForward || d.Quote != send.QuoteForward || len(d.Attachments) != 1 || d.Attachments[0].Name != "ek.pdf" ||
+			len(d.To) != 0 || d.Subject != "FW: Asıl" {
+			t.Fatalf("%s", a.body)
+		}
+		a = f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": orig, "mode": "reply", "quote": false}})
+		f.want(a, 201, "")
+		if d := a.draft(t); d.Kind != send.KindReply || d.Quote != send.QuoteNone {
 			t.Fatalf("%s", a.body)
 		}
 		// Kağan's message, answered by Ayşe (who is in its Cc, but this copy
@@ -462,7 +468,7 @@ func TestDraftsAsInfoHasThem(t *testing.T) {
 		}
 	})
 
-	run("a reply's draft with a long quote is saved again", func(t *testing.T) {
+	run("a reply to a long message: the draft is the text alone (1 MB), its long quote goes with the send; one made before keeps its quote", func(t *testing.T) {
 		f.later()
 		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}},
 			Subject: "Uzun", HTML: "<p>" + strings.Repeat("uzun metin ", 150_000) + "</p>"})
@@ -472,12 +478,37 @@ func TestDraftsAsInfoHasThem(t *testing.T) {
 			"body": map[string]string{"content": "<p>Kısa yanıt</p>"}})
 		f.want(a, 201, "")
 		d := a.draft(t)
-		if len(d.Body.Content) <= send.MaxBody || !strings.Contains(d.Body.Content, "uzun metin") {
-			t.Fatalf("the quote: %d bytes", len(d.Body.Content))
+		if d.Body.Content != "<p>Kısa yanıt</p>" || d.Quote != send.QuoteReply || d.SizeBytes > 1000 {
+			t.Fatalf("%d bytes: %.200s", len(a.body), a.body)
 		}
+		// The text of a draft with a quote to come is a new message's at most.
+		long := "<p>" + strings.Repeat("y", send.MaxBody) + "</p>"
+		f.want(f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": map[string]string{"content": long}}), 413, "mail.body_too_large")
 		f.clock = f.clock.Add(5 * time.Minute)
-		edited := strings.Replace(d.Body.Content, "Kısa yanıt", "Biraz daha uzun yanıt", 1)
-		f.want(f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": map[string]string{"content": edited}}), 200, "")
+		f.want(f.jsonRequest("PATCH", draftPath(d.ID), subYK, map[string]any{"body": map[string]string{"content": "<p>Biraz daha uzun yanıt</p>"}}), 200, "")
+		t0 := f.clock
+		a = f.request("POST", draftPath(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		f.want(a, 202, "")
+		copies := f.sentCopies("RE: Uzun")
+		if len(copies) != 1 || len(copies[0].Body.Content) <= send.MaxBody || strings.Count(copies[0].Body.Content, "<b>Konu:</b>") != 1 ||
+			!strings.HasPrefix(copies[0].Body.Content, "<p>Biraz daha uzun yanıt</p>") || !strings.Contains(copies[0].Body.Content, "uzun metin") {
+			t.Fatalf("%d copies", len(copies))
+		}
+		// The size and the bytes are the message's with its quote.
+		if s := a.send(t); s.SizeBytes < int64(len(copies[0].Body.Content)) ||
+			f.count(`SELECT coalesce(sum(bytes), 0) FROM send_attempts WHERE sender_sub = $1 AND message AND at >= $2`, subYK, t0) != len(copies[0].Body.Content) {
+			t.Fatalf("%+v", s)
+		}
+		// A reply's draft made before ticket 24 (quote none, its quote in its
+		// body) still takes its long body.
+		f.later()
+		a = f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"answers": map[string]any{"message_id": f.messageID(subYK, "Uzun"), "mode": "reply"}})
+		f.want(a, 201, "")
+		old := a.draft(t)
+		if _, err := f.db.Pool.Exec(ctx, `UPDATE drafts SET quote = 'none' WHERE id = $1`, old.ID); err != nil {
+			t.Fatal(err)
+		}
+		f.want(f.jsonRequest("PATCH", draftPath(old.ID), subYK, map[string]any{"body": map[string]string{"content": long}}), 200, "")
 	})
 
 	run("a forward's draft: a large carried attachment counted once; one refused by its content is 400", func(t *testing.T) {

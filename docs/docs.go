@@ -1142,6 +1142,15 @@ const docTemplate = `{
                         "example": 42,
                         "type": "integer"
                     },
+                    "quote": {
+                        "description": "Quote (ticket 24) is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or one whose body has its quote\nalready: made before ticket 24).",
+                        "enum": [
+                            "none",
+                            "reply",
+                            "forward"
+                        ],
+                        "type": "string"
+                    },
                     "revision": {
                         "description": "Revision counts its saves: a save may name the one it changes.",
                         "example": 3,
@@ -1195,7 +1204,7 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "quote": {
-                        "description": "Quote (default true).",
+                        "description": "Quote (default true): the original goes below the body when the\ndraft is sent (the draft's quote: reply or forward); false: none.",
                         "type": "boolean"
                     }
                 },
@@ -1287,6 +1296,15 @@ const docTemplate = `{
                     "original_id": {
                         "example": 42,
                         "type": "integer"
+                    },
+                    "quote": {
+                        "description": "Quote (ticket 24) is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or one whose body has its quote\nalready: made before ticket 24).",
+                        "enum": [
+                            "none",
+                            "reply",
+                            "forward"
+                        ],
+                        "type": "string"
                     },
                     "revision": {
                         "description": "Revision counts its saves: a save may name the one it changes.",
@@ -2596,7 +2614,7 @@ const docTemplate = `{
         },
         "/v1/me/drafts": {
             "get": {
-                "description": "The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).",
+                "description": "The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one), a reply's or a forward's original_id and quote (what goes below the body when it is sent, ticket 24). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).",
                 "parameters": [
                     {
                         "description": "Page, from 1",
@@ -2671,7 +2689,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB and a reply's quote, about 3 MB). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, the original quoted below the body (made safe; quote false: none), a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).",
+                "description": "Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB, about 3 MB without a quote to come). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Its body is the caller's text alone (ticket 24, the Gmail way): quote says the original goes below it when it is sent (reply or forward; quote false: none), made safe on the server, as the message is then; show it below the text from GET /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -2923,7 +2941,7 @@ const docTemplate = `{
                 ]
             },
             "get": {
-                "description": "A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. Anyone else's, or one that was sent, is 404 mail.draft_not_found.",
+                "description": "A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. A reply's or a forward's body is the caller's text alone when quote is reply or forward (ticket 24): the message original_id is quoted below it when it is sent (show it from GET /v1/me/messages/{original_id}); quote none: nothing is (a draft made before ticket 24 has its quote in the body). Anyone else's, or one that was sent, is 404 mail.draft_not_found.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -2998,7 +3016,7 @@ const docTemplate = `{
                 ]
             },
             "patch": {
-                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says; body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
+                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -3425,7 +3443,7 @@ const docTemplate = `{
         },
         "/v1/me/drafts/{id}/send": {
             "post": {
-                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
+                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -3513,7 +3531,17 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed"
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large"
                     },
                     "422": {
                         "content": {
@@ -7131,7 +7159,7 @@ const docTemplate = `{
         },
         "/v1/team/drafts/{id}/send": {
             "post": {
-                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
+                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A reply's or a forward's draft with a quote gets the original quoted below its body just before the send, as the team sees it now (ticket 24: 409 mail.original_gone when it is gone, 413 mail.too_large past 25 MB; taken off again when the send fails). A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -7220,7 +7248,17 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+                        "description": "mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large"
                     },
                     "422": {
                         "content": {
