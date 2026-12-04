@@ -72,14 +72,14 @@ func (f *fakeSearch) client(t *testing.T) *Client {
 // the query (encoded), and comes back as core's rows; nothing is kept.
 func TestSearch(t *testing.T) {
 	f := newFakeSearch(t)
-	f.answer = `{"members":[{"sub":"` + kagan + `","firstName":"Kağan","lastName":"Kıvanç","yk":true},` +
+	f.answer = `{"members":[{"sub":"` + kagan + `","firstName":"Kağan","lastName":"Kıvanç","yk":true,"schoolEmail":"k***@std.yildiz.edu.tr"},` +
 		`{"sub":"` + ayse + `","firstName":"Ayşe","lastName":"Işık","yk":false}]}`
 	c := f.client(t)
 	got, err := c.Search(context.Background(), "Kağan & co", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 2 || got[0] != (Found{Sub: kagan, FirstName: "Kağan", LastName: "Kıvanç", YK: true}) || got[1].Sub != ayse || got[1].YK {
+	if len(got) != 2 || got[0] != (Found{Sub: kagan, FirstName: "Kağan", LastName: "Kıvanç", YK: true, SchoolEmail: "k***@std.yildiz.edu.tr"}) || got[1].SchoolEmail != "" || got[1].Sub != ayse || got[1].YK {
 		t.Fatalf("%+v", got)
 	}
 	if len(f.asked) != 1 || f.asked[0] != "limit=5&q=Ka%C4%9Fan+%26+co" {
@@ -119,18 +119,20 @@ func TestSearchFailures(t *testing.T) {
 		status int
 		answer string
 	}{
-		"not json":        {200, `members`},
-		"no members":      {200, `{}`},
-		"not a subject":   {200, `{"members":[{"sub":"Kagan","firstName":"K","lastName":"K"}]}`},
-		"more than asked": {200, `{"members":[{"sub":"` + kagan + `"},{"sub":"` + ayse + `"},{"sub":"` + gone + `"}]}`},
-		"free text code":  {503, `{"code":"Kağan is down"}`},
+		"not json":                  {200, `members`},
+		"no members":                {200, `{}`},
+		"not a subject":             {200, `{"members":[{"sub":"Kagan","firstName":"K","lastName":"K"}]}`},
+		"more than asked":           {200, `{"members":[{"sub":"` + kagan + `"},{"sub":"` + ayse + `"},{"sub":"` + gone + `"}]}`},
+		"school e-mail in full":     {200, `{"members":[{"sub":"` + kagan + `","firstName":"K","lastName":"K","schoolEmail":"kagan@std.yildiz.edu.tr"}]}`},
+		"school e-mail half masked": {200, `{"members":[{"sub":"` + kagan + `","firstName":"K","lastName":"K","schoolEmail":"ka***@std.yildiz.edu.tr"}]}`},
+		"free text code":            {503, `{"code":"Kağan is down"}`},
 	} {
 		f.status, f.answer = c2.status, c2.answer
 		_, err := c.Search(context.Background(), "Kağan", 2)
 		if err == nil {
 			t.Fatalf("%s: answered", name)
 		}
-		for _, leak := range []string{"Kağan", kagan} {
+		for _, leak := range []string{"Kağan", kagan, "kagan@"} {
 			if strings.Contains(err.Error(), leak) {
 				t.Fatalf("%s: the error carries %q: %v", name, leak, err)
 			}

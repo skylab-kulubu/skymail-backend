@@ -96,7 +96,7 @@ func membersApp(t *testing.T, search handlers.MemberSearcher, names handlers.Nam
 // refusals keep their Retry-After.
 func TestMemberSearch(t *testing.T) {
 	search := &fakeMemberSearch{found: []core.Found{
-		{Sub: subMember, FirstName: "Ayşe", LastName: "Işık"},
+		{Sub: subMember, FirstName: "Ayşe", LastName: "Işık", SchoolEmail: "a***@std.yildiz.edu.tr"},
 		{Sub: subUse, FirstName: "Ayşe  Nur", LastName: "Kıvanç", YK: true},
 	}}
 	c, _ := membersApp(t, search, nil)
@@ -124,13 +124,14 @@ func TestMemberSearch(t *testing.T) {
 		t.Fatalf("%d %s", status, body)
 	}
 	if g := got[0]; g.Sub != subMember || g.GivenName != "Ayşe" || g.FamilyName != "Işık" || g.Name != "Ayşe Işık" || g.InYK ||
-		g.Address == nil || *g.Address != "ayse.isik@yildizskylab.com" || g.AddressState == nil || *g.AddressState != "pending" {
+		g.Address == nil || *g.Address != "ayse.isik@yildizskylab.com" || g.AddressState == nil || *g.AddressState != "pending" ||
+		g.SchoolEmail == nil || *g.SchoolEmail != "a***@std.yildiz.edu.tr" {
 		t.Fatalf("first %s", body)
 	}
-	if g := got[1]; g.Sub != subUse || g.Name != "Ayşe Nur Kıvanç" || !g.InYK || g.Address != nil || g.AddressState != nil {
+	if g := got[1]; g.Sub != subUse || g.Name != "Ayşe Nur Kıvanç" || !g.InYK || g.Address != nil || g.AddressState != nil || g.SchoolEmail != nil {
 		t.Fatalf("second %s", body)
 	}
-	if !strings.Contains(body, `"address":null`) {
+	if !strings.Contains(body, `"address":null`) || !strings.Contains(body, `"school_email":null`) {
 		t.Fatalf("no address is not null: %s", body)
 	}
 	if status, _ := c.do("GET", "/v1/members?q=Ay%C5%9Fe&limit=20", subYK, ""); status != 200 {

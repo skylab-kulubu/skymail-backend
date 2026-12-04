@@ -69,6 +69,9 @@ type Member struct {
 	Name string `json:"name" example:"Kağan Kıvanç"`
 	// Whether core says they are in YK now.
 	InYK bool `json:"in_yk"`
+	// Their school e-mail masked by core (the first letter and the domain),
+	// to tell two people of the same name apart; null when core holds none.
+	SchoolEmail *string `json:"school_email" example:"k***@std.yildiz.edu.tr"`
 	// Their pending or active club address, if they have one (a second is
 	// refused: 409 address.owner_has_address); null otherwise.
 	Address      *string `json:"address" example:"kagan.kivanc@yildizskylab.com"`
@@ -93,7 +96,7 @@ func memberQueryOK(q string) bool {
 // Members godoc
 //
 //	@Summary		Search the Members by name
-//	@Description	For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, Turkish letters folded for every word but the longest, which core looks up as written ("Kıvanç", not "kivanc"). Each says whether core has them in YK and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After. The search is not logged, only how many were found. Needs skymail:manage.
+//	@Description	For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters ("kivanc" finds "Kıvanç"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After. The search is not logged, only how many were found. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -146,10 +149,15 @@ func (h *Addresses) Members(c fiber.Ctx) error {
 	out := make([]Member, 0, len(found))
 	subs := make([]string, 0, len(found))
 	for _, f := range found {
-		out = append(out, Member{
+		m := Member{
 			Sub: f.Sub, GivenName: f.FirstName, FamilyName: f.LastName, InYK: f.YK,
 			Name: strings.Join(strings.Fields(f.FirstName+" "+f.LastName), " "),
-		})
+		}
+		if f.SchoolEmail != "" {
+			school := f.SchoolEmail
+			m.SchoolEmail = &school
+		}
+		out = append(out, m)
 		subs = append(subs, f.Sub)
 	}
 	held, err := h.store.Held(c.Context(), subs)

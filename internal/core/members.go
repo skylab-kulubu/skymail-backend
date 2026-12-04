@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 )
@@ -160,6 +161,9 @@ type Found struct {
 	FirstName string `json:"firstName"`
 	LastName  string `json:"lastName"`
 	YK        bool   `json:"yk"`
+	// SchoolEmail is the school e-mail as core masks it
+	// (a***@std.yildiz.edu.tr); "" when core holds none.
+	SchoolEmail string `json:"schoolEmail"`
 }
 
 // Search asks core for the enabled Members whose names hold every word of
@@ -203,8 +207,25 @@ func (c *Client) Search(ctx context.Context, q string, limit int) ([]Found, erro
 		if !subject(m.Sub) {
 			return nil, errors.New("members search: core answered someone who is not a subject")
 		}
+		if !masked(m.SchoolEmail) {
+			// Never pass on an address in full: core masks it.
+			return nil, errors.New("members search: core answered a school e-mail that is not masked")
+		}
 	}
 	return members, nil
+}
+
+// masked reports whether a school e-mail is empty or masked as core masks
+// it: one character, "***", the domain.
+func masked(s string) bool {
+	if s == "" {
+		return true
+	}
+	at := strings.LastIndex(s, "@")
+	if at < 1 || !strings.HasSuffix(s[:at], "***") {
+		return false
+	}
+	return utf8.RuneCountInString(s[:at]) == 4
 }
 
 // subject reports whether s is a subject as Keycloak writes it.
