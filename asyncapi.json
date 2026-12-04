@@ -3,7 +3,7 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:skymail-backend",
   "info": {
     "title": "skymail-backend olayları",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "SkyMail'in RabbitMQ'da okuduğu olaylar, tüketici gözüyle (ADR-0071 ve ADR-0100 ekleri 2026-12-04; README \"core'un üyelik olayları\"). Şemalar SkyMail'in okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Üretici sözleşmesi üreticinin deposunda: core `core-backend/asyncapi.json` (`sendMemberEvents`). Gecikmeli yeniden denemenin kopyaları SkyMail'in tek yazdığı exchange'e (`skymail.retry`) gider."
   },
   "defaultContentType": "application/cloudevents+json",
