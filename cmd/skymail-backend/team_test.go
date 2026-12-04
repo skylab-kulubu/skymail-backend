@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -415,8 +417,8 @@ func TestTeamMailbox(t *testing.T) {
 			!strings.Contains(lines[0], fmt.Sprintf(`"messages": [%d, %d]`, f.mYeni, mBoth)) || !strings.Contains(lines[0], fmt.Sprintf("reassignment:%d", got.ID)) {
 			t.Fatalf("reassign audit %v", lines)
 		}
-		// A reply to the leaver's message reaches the successor through the
-		// reassignment.
+		// A reply to the leaver's message, to the leaver's address, reaches
+		// the successor through the reassignment.
 		r1 := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: yeniUye}}, Subject: "Re: Yeni üyeye",
 			InternetMessageID: "<yeni-r1@example.com>", InReplyTo: "<yeni@example.com>"})
 		if !f.sees(subUse, r1) {
@@ -622,6 +624,59 @@ func TestTeamMailbox(t *testing.T) {
 		f.get(teamPath("/messages/%d", r2), subYK, &m)
 		if len(m.AssignedTo) != 0 {
 			t.Fatalf("the reply is assigned %+v", m.AssignedTo)
+		}
+	})
+
+	t.Run("a person's side conversation does not flow to the assignee", func(t *testing.T) {
+		f.t = t
+		q := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: addresses.Mailbox}, {Address: ayse}},
+			Subject: "Ortak soru", InternetMessageID: "<ortak-soru@example.com>"})
+		f.want(f.postJSON(teamPath("/messages/%d/assign", q), subYK, `{"addresses": ["`+kagan+`"]}`), 200, "")
+		if !f.sees(subYK, q) {
+			t.Fatal("Kağan does not see the message given to him")
+		}
+		// Ayşe answers from her own address, without info@ (Outlook).
+		reply := map[string]any{"message": map[string]any{
+			"subject":      "Re: Ortak soru (Ayşe)",
+			"body":         map[string]string{"contentType": "html", "content": "<p>kendi yanıtım</p>"},
+			"from":         map[string]any{"emailAddress": map[string]string{"address": ayse}},
+			"toRecipients": []any{map[string]any{"emailAddress": map[string]string{"address": "dis@example.com"}}},
+			"singleValueExtendedProperties": []any{
+				map[string]string{"id": graph.InReplyToProperty, "value": "<ortak-soru@example.com>"},
+			},
+		}}
+		raw, _ := json.Marshal(reply)
+		req, _ := http.NewRequest("POST", fakegraph.BaseURL+"/users/"+addresses.Mailbox+"/sendMail", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer fake")
+		resp, err := f.fake.Client().Do(req)
+		if err != nil || resp.StatusCode != http.StatusAccepted {
+			t.Fatalf("sendMail: %v %v", resp, err)
+		}
+		resp.Body.Close()
+		// Someone outside writes to Ayşe alone, as a reply to it.
+		outside := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: ayse}}, Subject: "Re: Ortak soru (yalnız Ayşe)",
+			InReplyTo: "<ortak-soru@example.com>"})
+		var own int64
+		if err := f.db.Pool.QueryRow(context.Background(),
+			`SELECT id FROM messages WHERE subject = 'Re: Ortak soru (Ayşe)' AND direction = 'sent'`).Scan(&own); err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range []int64{own, outside} {
+			if !f.sees(subUse, id) {
+				t.Fatalf("Ayşe does not see her own conversation's %d", id)
+			}
+			if f.sees(subYK, id) {
+				t.Fatalf("the assignee sees Ayşe's side conversation (%d)", id)
+			}
+			if n := f.count(`SELECT count(*) FROM assignments WHERE message_id = $1`, id); n != 0 {
+				t.Fatalf("message %d took the assignment over", id)
+			}
+		}
+		// The team's own reply still takes it over.
+		teamReply := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: addresses.Mailbox}}, Subject: "Re: Ortak soru (info@)",
+			InReplyTo: "<ortak-soru@example.com>"})
+		if !f.sees(subYK, teamReply) {
+			t.Fatal("a reply the team sees did not reach the assignee")
 		}
 	})
 

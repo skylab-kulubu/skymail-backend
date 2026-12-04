@@ -16,10 +16,10 @@ ALTER TABLE message_states ADD COLUMN updated_by text;
 -- does not count again when the same person gets the address back (a new
 -- stretch): only a new assignment does.
 --
--- A reply to an assigned message takes the assignment over (inherited,
--- with the same stretch and reassignment): the assignee's access to it is
--- via assigned too, so taking the assignment back takes the conversation's
--- inherited ones with it. A leaver's messages given to a successor (POST
+-- A reply the team sees to an assigned message takes the assignment over
+-- (inherited, with the same stretch and reassignment; origin_message_id is
+-- the message given): the assignee's access to it is via assigned too, so
+-- taking the assignment back takes the ones inherited from it. A leaver's messages given to a successor (POST
 -- /v1/team/reassign) are assignments of that reassignment
 -- (reassignment_id), and its revoke takes back exactly those. Account
 -- erasure (ticket 20) deletes the erased person's rows and nulls
@@ -47,8 +47,10 @@ CREATE TABLE assignments (
     period_id bigint NOT NULL REFERENCES address_periods (id),
     inherited boolean NOT NULL DEFAULT false,
     reassignment_id bigint REFERENCES reassignments (id),
+    origin_message_id bigint REFERENCES messages (id) ON DELETE CASCADE,
     PRIMARY KEY (message_id, assignee_sub)
 );
 
 CREATE INDEX assignments_assignee ON assignments (assignee_sub);
 CREATE INDEX assignments_reassignment ON assignments (reassignment_id) WHERE reassignment_id IS NOT NULL;
+CREATE INDEX assignments_origin ON assignments (origin_message_id, assignee_sub) WHERE origin_message_id IS NOT NULL;

@@ -83,7 +83,7 @@ func give(ctx context.Context, tx pgx.Tx, id int64, owner, address string, perio
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (message_id, assignee_sub) DO UPDATE
 			SET address = excluded.address, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at,
-				period_id = excluded.period_id, inherited = false, reassignment_id = NULL
+				period_id = excluded.period_id, inherited = false, reassignment_id = NULL, origin_message_id = NULL
 			WHERE NOT `+liveAssignment+` OR g.inherited OR g.reassignment_id IS NOT NULL`, id, owner, address, actor, now, period)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
@@ -136,7 +136,8 @@ func (s *Store) Assign(ctx context.Context, actor string, id int64, addresses []
 
 // Unassign takes the team's message id back from those it was given to as
 // addresses, for the whole conversation: the assignment goes, and so do
-// the ones the conversation's replies took over from them (inherited), with
+// the ones replies took over from it (inherited; by their origin, the
+// message given: id, or id's own origin when id's was inherited), with
 // their access wherever an assignment was why they saw it (their state too).
 // An address it was not given to changes nothing. Each one taken back is
 // written to the audit log, with the inherited ones it took too. It
@@ -148,8 +149,9 @@ func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses 
 		}
 		for _, address := range addresses {
 			var owner string
-			err := tx.QueryRow(ctx, `DELETE FROM assignments WHERE message_id = $1 AND address = $2 RETURNING assignee_sub`,
-				id, address).Scan(&owner)
+			var origin int64
+			err := tx.QueryRow(ctx, `DELETE FROM assignments WHERE message_id = $1 AND address = $2
+				RETURNING assignee_sub, coalesce(origin_message_id, message_id)`, id, address).Scan(&owner, &origin)
 			if errors.Is(err, pgx.ErrNoRows) {
 				continue
 			}
@@ -158,11 +160,11 @@ func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses 
 			}
 			rows, err := tx.Query(ctx, `
 				WITH taken AS (
-					DELETE FROM assignments g USING messages m, messages o
-					WHERE o.id = $1 AND m.thread_id = o.thread_id AND g.message_id = m.id
-						AND g.assignee_sub = $2 AND g.inherited AND g.reassignment_id IS NULL
-					RETURNING g.message_id)
-				SELECT message_id FROM taken ORDER BY message_id`, id, owner)
+					DELETE FROM assignments
+					WHERE assignee_sub = $2 AND reassignment_id IS NULL
+						AND (message_id = $1 OR (inherited AND origin_message_id = $1))
+					RETURNING message_id)
+				SELECT message_id FROM taken ORDER BY message_id`, origin, owner)
 			if err != nil {
 				return err
 			}

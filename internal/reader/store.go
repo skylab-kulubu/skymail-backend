@@ -319,9 +319,22 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 	// 18, as Front's and Help Scout's): the conversation stays in Assigned,
 	// and the assignees see the reply through it (via assigned), so taking
 	// the assignment back takes the reply too. Classification gave no view
-	// for an assignment (viewsOf).
+	// for an assignment (viewsOf). Only a reply the team sees: a side
+	// conversation of a person's own (from their address without info@, or
+	// to them alone) never flows to whoever the team gave the message to.
+	// A leaver's mail given to a successor also when the reply came to an
+	// address of the leaver's.
 	if parentID != "" {
-		if err := inheritAssignments(ctx, tx, out.MessageID, parentID); err != nil {
+		teamSees := false
+		for _, a := range out.Result.Access {
+			teamSees = teamSees || a.View == TeamView
+		}
+		f := it.facts()
+		var recipients []string
+		for _, a := range slices.Concat(f.To, f.Cc) {
+			recipients = append(recipients, ClubAddress(mailbox, a))
+		}
+		if err := inheritAssignments(ctx, tx, out.MessageID, parentID, teamSees, recipients); err != nil {
 			return out, err
 		}
 	}
@@ -362,17 +375,28 @@ const AccessOpens = `(a.via <> 'assigned' OR EXISTS (SELECT 1 FROM assignments g
 
 // inheritAssignments gives the new message id to whoever the message it
 // replies to (parent, its internetMessageId) is given to, with each
-// assignment that counts: the same address, stretch and reassignment,
-// marked inherited, and the access through it (via assigned) unless they see
-// it already. Each is written to the audit log.
-func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string) error {
+// assignment that counts: the same address, stretch, reassignment and
+// origin (the message given, whose unassign takes it back), marked
+// inherited, and the access through it (via assigned) unless they see it
+// already. Only when the team sees the new message (teamSees); a leaver's
+// mail given to a successor also when one of the leaver's addresses (not
+// someone else's now) is among its recipients (lower-case, ClubAddress).
+// Each is written to the audit log.
+func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string, teamSees bool, recipients []string) error {
 	rows, err := tx.Query(ctx, `
 		WITH taken AS (
-			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, period_id, inherited, reassignment_id)
-			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, g.assigned_at, g.period_id, true, g.reassignment_id
+			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, period_id, inherited,
+				reassignment_id, origin_message_id)
+			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, g.assigned_at, g.period_id, true,
+				g.reassignment_id, coalesce(g.origin_message_id, g.message_id)
 			FROM assignments g
 			JOIN messages m ON m.id = g.message_id
 			WHERE m.internet_message_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND `+LiveAssignment+`
+				AND ($3 OR (g.reassignment_id IS NOT NULL AND EXISTS (
+					SELECT 1 FROM reassignments r JOIN address_periods lp ON lp.owner_sub = r.from_sub
+					WHERE r.id = g.reassignment_id AND lp.address = ANY($4::text[])
+						AND NOT EXISTS (SELECT 1 FROM address_periods op
+							WHERE op.address = lp.address AND op.active_until IS NULL AND op.owner_sub IS DISTINCT FROM r.from_sub))))
 			ORDER BY g.assignee_sub, g.assigned_at DESC
 			ON CONFLICT (message_id, assignee_sub) DO NOTHING
 			RETURNING assignee_sub),
@@ -380,7 +404,7 @@ func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string)
 			INSERT INTO access (message_id, view, via)
 			SELECT $1, 'person:' || assignee_sub, 'assigned' FROM taken
 			ON CONFLICT (message_id, view) DO NOTHING)
-		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, parent)
+		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, parent, teamSees, recipients)
 	if err != nil {
 		return err
 	}
