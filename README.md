@@ -116,7 +116,7 @@ docker run --rm -p 127.0.0.1:3000:3000 \
 |---|---|---|
 | `DATABASE_URL` | PostgreSQL bağlantısı (boş bir veritabanı yeter) | `postgres://user:pass@localhost:5432/skymail?sslmode=disable` |
 | `DATABASE_MIGRATIONS_MODE` | İlk kurulumda `apply`: gömülü göçler port açılmadan uygulanır. Varsayılan `off` şemayı kurmaz | `apply` |
-| `KEYCLOAK_REALM_URL` | `/v1` token'larını denetleyen realm (userinfo); token'ların `iss`'iyle aynı genel adres | `https://keycloak.example.com/realms/ornek` |
+| `KEYCLOAK_REALM_URL` | `/v1` token'larını doğrulayan realm (issuer ve JWKS); token'ların `iss`'iyle aynı genel adres | `https://keycloak.example.com/realms/ornek` |
 | `SKYMAIL_GRAPH` | `fake` (bellek içi kutu) ya da `graph` (gerçek `info@`, yalnız production). Varsayılanı yok | `fake` |
 
 **Sağlık uçları:**
@@ -124,7 +124,7 @@ docker run --rm -p 127.0.0.1:3000:3000 \
 | Uç | Yanıt |
 |---|---|
 | `GET /healthz` | Canlılık: süreç cevap verdikçe 204 |
-| `GET /readyz` | Hazırlık: veritabanı cevap veriyor ve görev kapanmıyorsa 204, değilse 503. İmajın `HEALTHCHECK`'i (`skymail-backend healthcheck`) bunu sorar; curl gerekmez |
+| `GET /readyz` | Hazırlık: görev kapanmıyor, `KEYCLOAK_REALM_URL` realm'in issuer'ı (realm cevap verdiyse) ve veritabanı cevap veriyorsa 204, değilse 503. İmajın `HEALTHCHECK`'i (`skymail-backend healthcheck`) bunu sorar; curl gerekmez |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (Scalar) ve OpenAPI 3.1 dosyası |
 | `GET /v1/metrics` | Prometheus metni; yalnız iç ağdan (vekilden geçen istek 404) |
 
@@ -161,7 +161,7 @@ SkyMail, [e-skylab](https://github.com/skylab-kulubu/e-skylab) platformunun bir 
 flowchart LR
   FE["skymail-frontend (BFF)<br/>mail.yildizskylab.com"] -->|"/v1, kişinin token'ı"| BE["skymail-backend"]
   CORE["core-backend"] -->|"PUT /v1/account-erasures"| BE
-  BE -->|"userinfo, JWKS, servis token'ı"| KC["Keycloak<br/>e-skylab realm"]
+  BE -->|"JWKS, servis token'ı"| KC["Keycloak<br/>e-skylab realm"]
   BE -->|"sky-club-email: Kulüp e-postası"| KC
   BE -->|"POST /v1/members/resolve"| CORE
   BE -->|"POST /v1/notifications"| SN["skynotify-backend"]
@@ -172,7 +172,7 @@ flowchart LR
 | Karşı taraf | Yön | Ne için |
 |---|---|---|
 | skymail-frontend | gelen | Bütün `/v1` uçları; kişinin `skymail` istemcisine verilmiş token'ıyla |
-| Keycloak | giden | Her `/v1` isteğinde userinfo; hesap silme token'ı için realm anahtarları; `skymail-service` servis hesabının token'ı; Kulüp e-postası için e-skylab-keycloak'ın `sky-club-email` ucu (`club-email:write`) |
+| Keycloak | giden | Token doğrulaması için realm anahtarları (JWKS, önbellekte; istek başına çağrı yok); `skymail-service` servis hesabının token'ı; Kulüp e-postası için e-skylab-keycloak'ın `sky-club-email` ucu (`club-email:write`) |
 | core-backend | giden | `POST /v1/members/resolve` (core'un `members:read`'i): atamada ve saatlik denetimde sahip Member mı, DK listesindeki adlar |
 | core-backend | gelen | Hesap silme komutu `PUT /v1/account-erasures/{request_id}` (`core-erasure` servis hesabı, `skymail:account:erase`) |
 | skynotify-backend | giden | `POST /v1/notifications` (`skynotify:notifications:send`): adres eklendi/kaldırıldı, yeni posta, ekip özeti, kutu boyutu |
@@ -188,7 +188,7 @@ flowchart LR
 | Veritabanı | PostgreSQL 17 (yerel ve CI `postgres:17-alpine`), pgx v5.9.2 |
 | Göçler | golang-migrate v4.19.1; SQL göçleri ikiliye gömülü |
 | Posta | Microsoft Graph v1.0, Exchange Online `info@`; sertifikalı client credentials (Entra ID, `internal/msauth`); MIME yok |
-| Kimlik | Keycloak: userinfo ile token denetimi; hesap silme komutunda golang-jwt v5.3.1 ile yerel imza denetimi |
+| Kimlik | Keycloak: token yerelde doğrulanır (`internal/oidc`, JWKS önbelleği; hesap silme komutunda `internal/erasuretoken`), golang-jwt v5 |
 | HTML | `golang.org/x/net/html` (gövde süzgeci), `golang.org/x/net/idna` (ana makine adları) |
 | API belgesi | swag v2 (OpenAPI 3.1, `go tool swag`), Scalar arayüzü (`/docs`) |
 | Ayar, günlük | viper 1.21, zerolog 1.34 (JSON satırları) |
@@ -205,7 +205,7 @@ skymail-backend/
 │                          serve.go (kapanış), healthcheck.go (kapsayıcının sağlık komutu); uçtan uca testler
 ├── internal/
 │   ├── config/            ortam değişkenleri (viper; çalışma dizininde .env varsa onun üstüne)
-│   ├── middlewares/       Keycloak userinfo ile kimlik, rol kapıları, /v1/metrics'in iç ağ koruması
+│   ├── middlewares/       token'dan kimlik, rol kapıları, /v1/metrics'in iç ağ koruması
 │   ├── handlers/          /v1 uçları
 │   ├── apperrors/         application/problem+json hataları
 │   ├── health/            /readyz, kapanışta trafikten çıkma
@@ -227,6 +227,7 @@ skymail-backend/
 │   ├── mailboxsize/       info@'nun boyutu, alarm, metrik
 │   ├── erasure/           hesap silme komutunun işi
 │   ├── erasuretoken/      hesap silme komutunun token denetimi (realm anahtarları)
+│   ├── oidc/              /v1 token'ının yerel doğrulaması: JWKS önbelleği, issuer denetimi (skynotify-backend'le aynı)
 │   ├── audit/             denetim kaydı (değişiklikle aynı işlemde)
 │   ├── migrations/        gömülü göç koşucusu
 │   └── testpostgres/      testler için geçici PostgreSQL konteyneri
@@ -654,7 +655,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 - **İleti silinmez:** SkyMail `info@`'dan hiçbir iletiyi silmez (ADR-0100 karar 9). "Çöpü boşalt" yalnız o görünümden gizler. `info@`'dan gerçekten silinen yalnız taslaklardır (sahibi ya da YK silince, hesap silmede).
 - **Ne saklanır:** dizinde başlık alanları (konu, gönderen, alıcılar; Bcc yalnız gönderilmiş kopyada), ön izleme ve aramaya en çok 100 KB düz metin. HTML gövde ve ekler saklanmaz: her açışta Graph'tan, önbelleksiz okunur.
 - **Günlük ve metrik:** okuyucunun günlüğü, `last_error`, gönderim kaydı (`sends`), bildirim ve eşitleme satırları adres, konu, ad, gövde ya da dosya adı taşımaz: sayılar, durum ve hata kodları. 5xx günlüğü somut yolu değil rota kalıbını yazar. IP adresi günlüğe yazılmaz (yalnız istemcinin türü); `X-Forwarded-For` yalnız güvenilen vekil aralıklarından okunur.
-- **Token:** her `/v1` isteği Keycloak userinfo'dan geçer; token saklanmaz. Bu servis çerez kullanmaz; tarayıcı token'ı görmez (BFF sunucuda tutar). Servis hesabı token'ı yalnız bellekte, süresinden 30 sn önceye dek.
+- **Token:** her `/v1` token'ı yerelde doğrulanır (imza, `iss`, `exp`); token saklanmaz. Bu servis çerez kullanmaz; tarayıcı token'ı görmez (BFF sunucuda tutar). Servis hesabı token'ı yalnız bellekte, süresinden 30 sn önceye dek.
 - **Görünürlük:** iletiyi yalnız `access` satırı olan görünüm görür; görülmeyen ileti 404, başkasının iletisinden ayırt edilmez. DK'nın her liste, arama ve açışı içerik verilmeden önce denetim kaydına yazılır; yazılamazsa içerik verilmez.
 - **İçerik güvenliği:** HTML gövde izin listesiyle süzülür; uzak görseller SkyMail'in vekiliyle, varsayılan kapalı (okurun adresi göndericiye gitmez); ekler `nosniff`, `no-store`, gerekirse `Content-Security-Policy: sandbox` ile.
 - **Saklama süreleri:** denetim kaydı 3 yıl (SPEC §10); gönderilmiş ya da bırakılmış bildirim satırları 30 gün; gönderilen bildirimin değişkenleri hemen silinir; bırakılan Kulüp adresi 12 ay karantinada.
