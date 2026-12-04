@@ -3,6 +3,7 @@ package notices_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -168,7 +169,14 @@ func TestWorker(t *testing.T) {
 		}
 		return ""
 	}, f.server.URL+"/realms/e-skylab", core.NoRedirects(5*time.Second), now)
-	worker := notices.NewWorker(db.Pool, notices.NewClient(f.server.URL, tokens, core.NoRedirects(5*time.Second)), now, zerolog.Nop())
+	metrics := notices.NewMetrics(db.Pool, now, true)
+	worker := notices.NewWorker(db.Pool, notices.NewClient(f.server.URL, tokens, core.NoRedirects(5*time.Second)), now, zerolog.Nop()).
+		WithMetrics(metrics)
+	scrape := func() string {
+		var b strings.Builder
+		metrics.Write(ctx, &b)
+		return b.String()
+	}
 	member := addresses.Membership{Found: true, Member: true, Enabled: true}
 	const (
 		ayse  = "22222222-2222-4222-8222-222222222222"
@@ -284,6 +292,54 @@ func TestWorker(t *testing.T) {
 		if givenUp != 2 {
 			t.Fatalf("given up %d", givenUp)
 		}
+		// Each give-up is counted by kind and reason (RabbitMQ audit S8).
+		text := scrape()
+		for _, line := range []string{
+			`skylab_outbox_given_up_total{outbox="address_notices",kind="active",reason="refused"} 1`,
+			`skylab_outbox_given_up_total{outbox="address_notices",kind="active",reason="expired"} 1`,
+			`skylab_outbox_given_up_total{outbox="address_notices",kind="released",reason="expired"} 0`,
+			`skylab_outbox_given_up_total{outbox="address_notices",kind="mail_digest",reason="refused"} 0`,
+			`skylab_outbox_pending{outbox="address_notices",kind="active"} 0`,
+			`skylab_outbox_oldest_pending_seconds{outbox="address_notices",kind="active"} 0`,
+		} {
+			if !strings.Contains(text, line+"\n") {
+				t.Fatalf("no %s in\n%s", line, text)
+			}
+		}
+	})
+
+	t.Run("a notice waiting is on the metrics with its age, before it is given up", func(t *testing.T) {
+		const owner = "99999999-9999-4999-8999-999999999999"
+		activate("bekleyen.yas@yildizskylab.com", owner)
+		f.answer("503 notification.directory_unavailable")
+		process(t, notices.Result{Failed: 1})
+		clock = clock.Add(2 * time.Hour)
+		text := scrape()
+		for _, line := range []string{
+			`skylab_outbox_pending{outbox="address_notices",kind="active"} 1`,
+			`skylab_outbox_oldest_pending_seconds{outbox="address_notices",kind="active"} 7200`,
+			`skylab_outbox_pending{outbox="address_notices",kind="released"} 0`,
+			`skylab_outbox_read_errors_total 0`,
+			fmt.Sprintf("skylab_outbox_last_read_timestamp_seconds %d", clock.Unix()),
+		} {
+			if !strings.Contains(text, line+"\n") {
+				t.Fatalf("no %s in\n%s", line, text)
+			}
+		}
+		// Counts only: no address, no person.
+		if strings.Contains(text, "@") || strings.Contains(text, owner) {
+			t.Fatalf("a person on the metrics:\n%s", text)
+		}
+		// Without SKYNOTIFY_URL nothing sends: the age is no alarm.
+		var idle strings.Builder
+		notices.NewMetrics(db.Pool, now, false).Write(ctx, &idle)
+		if strings.Contains(idle.String(), "oldest_pending") || !strings.Contains(idle.String(), `skylab_outbox_pending{outbox="address_notices",kind="active"} 1`) {
+			t.Fatalf("not sending:\n%s", idle.String())
+		}
+		process(t, notices.Result{Sent: 1})
+		if text := scrape(); !strings.Contains(text, `skylab_outbox_pending{outbox="address_notices",kind="active"} 0`+"\n") {
+			t.Fatalf("sent, still pending:\n%s", text)
+		}
 	})
 
 	t.Run("a notice deleted after it was claimed (the person's erasure) is not sent", func(t *testing.T) {
@@ -305,6 +361,47 @@ func TestWorker(t *testing.T) {
 		got, err := w.Process(ctx)
 		if err != nil || got != (notices.Result{Sent: 1, Dropped: 1}) || len(sent) != 1 || sent[0] != first {
 			t.Fatalf("%+v %v, sent to %v", got, err, sent)
+		}
+	})
+
+	t.Run("a failed read of the queue is counted; the last good read stays", func(t *testing.T) {
+		before := clock.Unix()
+		clock = clock.Add(time.Minute)
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		var b strings.Builder
+		metrics.Write(canceled, &b)
+		text := b.String()
+		if !strings.Contains(text, "skylab_outbox_read_errors_total 1\n") ||
+			!strings.Contains(text, fmt.Sprintf("skylab_outbox_last_read_timestamp_seconds %d\n", before)) ||
+			strings.Contains(text, "skylab_outbox_pending{") {
+			t.Fatalf("failed read:\n%s", text)
+		}
+	})
+
+	t.Run("a batch of different people's notices goes the oldest first", func(t *testing.T) {
+		owners := []string{
+			"aaaaaaaa-0001-4000-8000-000000000001", "aaaaaaaa-0002-4000-8000-000000000002",
+			"aaaaaaaa-0003-4000-8000-000000000003", "aaaaaaaa-0004-4000-8000-000000000004",
+			"aaaaaaaa-0005-4000-8000-000000000005", "aaaaaaaa-0006-4000-8000-000000000006",
+		}
+		for i, owner := range owners {
+			activate(fmt.Sprintf("sira%d.parti@yildizskylab.com", i+1), owner)
+		}
+		// Rows updated out of their order move in the heap: RETURNING would
+		// give them in another order.
+		if _, err := db.Pool.Exec(ctx, `UPDATE address_notices SET attempts = attempts WHERE owner_sub = ANY($1)`,
+			[]string{owners[0], owners[2], owners[4]}); err != nil {
+			t.Fatal(err)
+		}
+		var order []string
+		w := notices.NewWorker(db.Pool, senderFunc(func(_ context.Context, n notices.Notice) error {
+			order = append(order, n.Owner)
+			return nil
+		}), now, zerolog.Nop())
+		got, err := w.Process(ctx)
+		if err != nil || got != (notices.Result{Sent: len(owners)}) || strings.Join(order, ",") != strings.Join(owners, ",") {
+			t.Fatalf("%+v %v, order %v", got, err, order)
 		}
 	})
 
