@@ -3,7 +3,7 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:skymail-backend",
   "info": {
     "title": "skymail-backend olayları",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "SkyMail'in RabbitMQ'da okuduğu ve yayımladığı mesajlar (ADR-0071 ve ADR-0100 ekleri 2026-12-04; README \"core'un üyelik olayları\" ve \"Exchange işçisi\"). Okunanlar tüketici gözüyle: şemalar SkyMail'in okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Üretici sözleşmeleri üreticinin deposunda: core `core-backend/asyncapi.json` (`sendMemberEvents`), Exchange işçisi `exchange-worker/asyncapi.json` (`sendAliasResults`). SkyMail'in yayımladıkları: Exchange komutları (`skymail.commands`, `sendAliasCommands`; hub bilet 10, e-skylab ADR 0104) ve gecikmeli yeniden denemenin kopyaları (`skymail.retry`)."
   },
   "defaultContentType": "application/cloudevents+json",
@@ -42,6 +42,12 @@
         },
         "accountErasureStarted": {
           "$ref": "#/components/messages/CoreAccountErasureStarted"
+        },
+        "accountDisabled": {
+          "$ref": "#/components/messages/CoreAccountDisabled"
+        },
+        "accountEnabled": {
+          "$ref": "#/components/messages/CoreAccountEnabled"
         }
       },
       "bindings": {
@@ -77,6 +83,12 @@
         },
         "accountErasureStarted": {
           "$ref": "#/components/messages/CoreAccountErasureStarted"
+        },
+        "accountDisabled": {
+          "$ref": "#/components/messages/CoreAccountDisabled"
+        },
+        "accountEnabled": {
+          "$ref": "#/components/messages/CoreAccountEnabled"
         }
       },
       "bindings": {
@@ -129,6 +141,12 @@
         },
         "accountErasureStarted": {
           "$ref": "#/components/messages/CoreAccountErasureStarted"
+        },
+        "accountDisabled": {
+          "$ref": "#/components/messages/CoreAccountDisabled"
+        },
+        "accountEnabled": {
+          "$ref": "#/components/messages/CoreAccountEnabled"
         },
         "aliasAdded": {
           "$ref": "#/components/messages/AliasAdded"
@@ -290,6 +308,12 @@
         },
         {
           "$ref": "#/channels/skymailCore/messages/accountErasureStarted"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/accountDisabled"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/accountEnabled"
         }
       ],
       "bindings": {
@@ -320,6 +344,12 @@
         },
         {
           "$ref": "#/channels/skymailRetry/messages/accountErasureStarted"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/accountDisabled"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/accountEnabled"
         },
         {
           "$ref": "#/channels/skymailRetry/messages/aliasAdded"
@@ -570,6 +600,82 @@
               "time": "2026-12-04T12:00:00Z",
               "datacontenttype": "application/json",
               "dataschema": "tag:yildizskylab.com,2026:schema:core.account.erasure_started:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreAccountDisabled": {
+        "name": "CoreAccountDisabled",
+        "title": "com.yildizskylab.core.account.disabled",
+        "contentType": "application/cloudevents+json",
+        "summary": "core'a sorar: hesap kapalıysa kişiyi /v1'de engeller (hesap erişim kapısı); adresi varsa saatlik denetimin kuralını uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountDisabledEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.disabled",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.disabled",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000006",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.disabled",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.disabled:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreAccountEnabled": {
+        "name": "CoreAccountEnabled",
+        "title": "com.yildizskylab.core.account.enabled",
+        "contentType": "application/cloudevents+json",
+        "summary": "core'a sorar: hesap açıksa kapalı hesap engelini kaldırır (silme engeli kalır); adresi varsa saatlik denetimin kuralını uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountEnabledEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.enabled",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.enabled",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000007",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.enabled",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.enabled:1",
               "data": {
                 "sub": "5f7c2a8e-0000-4000-8000-000000000001",
                 "version": 42
@@ -1031,6 +1137,102 @@
             "format": "uuid",
             "pattern": "^[0-9a-f-]{36}$",
             "description": "Kişinin Keycloak `sub`'ı, küçük harf. SkyMail yalnız bunu okur; `version`'ı okumaz (core'a sorar)."
+          }
+        }
+      },
+      "CoreAccountDisabledEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.disabled"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.disabled:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreAccountEnabledEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.enabled"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.enabled:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
           }
         }
       },

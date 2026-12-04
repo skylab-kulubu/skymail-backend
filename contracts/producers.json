@@ -5,6 +5,6 @@
     "queue: örneklerin SkyMail'de düştüğü kuyruk."
   ],
   "producers": [
-    { "file": "core.asyncapi.json", "repo": "skylab-kulubu/core-backend", "path": "asyncapi.json", "sha256": "78534ed69bfd1ae8a1437d4d1cd29491afddcf3dc2e86740d34a7cf766e20bc8", "queue": "skymail.core" }
+    { "file": "core.asyncapi.json", "repo": "skylab-kulubu/core-backend", "path": "asyncapi.json", "sha256": "0b2c88bf63ed5074d91b3177b062147a283d9997b1808c98026cfa12fc5543fd", "queue": "skymail.core" }
   ]
 }

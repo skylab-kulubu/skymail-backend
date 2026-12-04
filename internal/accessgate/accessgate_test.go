@@ -197,6 +197,39 @@ func TestStore(t *testing.T) {
 	if err := accessgate.Block(ctx, db.Pool, another, "somewhere", at); err == nil || strings.Contains(err.Error(), another) {
 		t.Fatalf("an unknown source: %v", err)
 	}
+	// A disabled account: blocked, then unblocked when it is on again; an
+	// erasure overrides it, and enabling never takes an erasure's block.
+	const third = "5f7c2a8e-0000-4000-8000-000000000003"
+	reason := func(sub string) string {
+		t.Helper()
+		var r string
+		if err := db.Pool.QueryRow(ctx, `SELECT coalesce((SELECT reason FROM account_blocks WHERE sub_digest = $1), '')`, accessgate.Digest(sub)).Scan(&r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if err := accessgate.BlockDisabled(ctx, db.Pool, third, at); err != nil || reason(third) != "disabled" {
+		t.Fatalf("disabled: %v %q", err, reason(third))
+	}
+	if blocked, err := store.Blocked(ctx, third); err != nil || !blocked {
+		t.Fatalf("disabled not blocked: %v %v", blocked, err)
+	}
+	if err := accessgate.Unblock(ctx, db.Pool, third); err != nil || reason(third) != "" {
+		t.Fatalf("enabled: %v %q", err, reason(third))
+	}
+	if err := accessgate.BlockDisabled(ctx, db.Pool, third, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := accessgate.Block(ctx, db.Pool, third, accessgate.SourceErasureCommand, at); err != nil || reason(third) != "erasure" {
+		t.Fatalf("erasure over disabled: %v %q", err, reason(third))
+	}
+	if err := accessgate.BlockDisabled(ctx, db.Pool, third, at); err != nil || reason(third) != "erasure" {
+		t.Fatalf("disabled over erasure: %v %q", err, reason(third))
+	}
+	if err := accessgate.Unblock(ctx, db.Pool, person); err != nil || reason(person) != "erasure" {
+		t.Fatalf("enabled took an erasure's block: %v %q", err, reason(person))
+	}
+
 	db.Pool.Close()
 	if _, err := store.Blocked(ctx, person); err == nil || strings.Contains(err.Error(), person) {
 		t.Fatalf("a closed pool: %v", err)
