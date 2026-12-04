@@ -318,7 +318,7 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 	// in Assigned, and the assignees see it.
 	for _, a := range out.Result.Access {
 		if a.View == TeamView {
-			if err := inheritAssignments(ctx, tx, out.MessageID, thread); err != nil {
+			if err := inheritAssignments(ctx, tx, out.MessageID, thread, it.ReceivedAt); err != nil {
 				return out, err
 			}
 			break
@@ -352,19 +352,22 @@ const AuditAssigned = "mail.assigned"
 
 // inheritAssignments gives the new message id of the team's conversation
 // thread to whoever the team's other messages in it are given to (an
-// assignment that counts: its address still its assignee's active one; not
-// a leaver's mail given to a successor), each written to the audit log.
-func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64) error {
+// assignment that counts, as mail's liveAssignment: its address its
+// assignee's active one since before it; not a leaver's mail given to a
+// successor), each written to the audit log. Its time is the message's
+// (never before the assignment it takes over).
+func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64, receivedAt time.Time) error {
 	rows, err := tx.Query(ctx, `
 		WITH taken AS (
 			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at)
-			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, now()
+			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, greatest($3::timestamptz, g.assigned_at)
 			FROM assignments g
 			JOIN messages m ON m.id = g.message_id
 			JOIN access a ON a.message_id = m.id AND a.view = 'team'
 			WHERE m.thread_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND g.reassignment_id IS NULL
-				AND EXISTS (SELECT 1 FROM addresses ad
-					WHERE ad.address = g.address AND ad.owner_sub = g.assignee_sub AND ad.state = 'active')
+				AND EXISTS (SELECT 1 FROM address_periods ap
+					WHERE ap.address = g.address AND ap.owner_sub = g.assignee_sub AND ap.active_until IS NULL
+						AND ap.active_from <= g.assigned_at)
 			ORDER BY g.assignee_sub, g.assigned_at DESC
 			ON CONFLICT (message_id, assignee_sub) DO NOTHING
 			RETURNING assignee_sub),
@@ -372,7 +375,7 @@ func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64) error 
 			INSERT INTO access (message_id, view, via)
 			SELECT $1, 'person:' || assignee_sub, 'assigned' FROM taken
 			ON CONFLICT (message_id, view) DO NOTHING)
-		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, thread)
+		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, thread, receivedAt)
 	if err != nil {
 		return err
 	}

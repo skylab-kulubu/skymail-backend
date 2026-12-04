@@ -556,5 +556,41 @@ func TestTeamMailbox(t *testing.T) {
 		}
 		// It may be given to someone else.
 		f.want(f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subYK, `{"addresses": ["`+ayse+`"]}`), 200, "")
+
+		// Kağan gets his address back: the dropped assignment stays dropped
+		// (no access by surprise); only a new one counts.
+		f.clock = f.clock.Add(time.Hour)
+		store := addresses.NewStore(f.db.Pool)
+		back, err := store.Assign(context.Background(), subYK, kagan, subYK, f.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Released, still an alias in Exchange: active again at once, or
+		// pending until confirmed.
+		if back.State != addresses.StateActive {
+			if _, err := store.ConfirmExchange(context.Background(), subYK, kagan, f.clock); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var after mail.Message
+		f.get(teamPath("/messages/%d", f.mInfo), subYK, &after)
+		if len(after.AssignedTo) != 1 || after.AssignedTo[0].Address != ayse {
+			t.Fatalf("assigned_to after Kağan's address came back %+v", after.AssignedTo)
+		}
+		var page2 mail.ThreadPage
+		f.get(teamPath("/threads?view=assigned"), subYK, &page2)
+		for _, th := range page2.Items {
+			if slices.Contains(th.AssignedTo, kagan) {
+				t.Fatalf("Kağan's dropped assignment counts again: %+v", th)
+			}
+		}
+		f.clock = f.clock.Add(time.Minute)
+		a := f.postJSON(teamPath("/messages/%d/assign", f.mInfo), subYK, `{"addresses": ["`+kagan+`"]}`)
+		f.want(a, 200, "")
+		var got handlers.AssignmentResponse
+		_ = json.Unmarshal([]byte(a.body), &got)
+		if len(got.AssignedTo) != 2 {
+			t.Fatalf("a new assignment %+v", got)
+		}
 	})
 }

@@ -17,11 +17,15 @@ import (
 // MaxAssignees bounds the addresses one assignment names.
 const MaxAssignees = 20
 
-// liveAssignment is an assignment (g) that counts: its address is still its
-// assignee's active one. One whose address was released (or given to
-// someone else) counts as none: the message is open again (ticket 18).
-const liveAssignment = `EXISTS (SELECT 1 FROM addresses ad
-	WHERE ad.address = g.address AND ad.owner_sub = g.assignee_sub AND ad.state = 'active')`
+// liveAssignment is an assignment (g) that counts: its address is its
+// assignee's active one, and has been since before the assignment (its
+// open stretch began no later). One whose address was released, or given
+// to someone else, counts as none: the message is open again (ticket 18);
+// and it does not count again when the same person gets the address back
+// (no access by surprise): only a new assignment does.
+const liveAssignment = `EXISTS (SELECT 1 FROM address_periods ap
+	WHERE ap.address = g.address AND ap.owner_sub = g.assignee_sub AND ap.active_until IS NULL
+		AND ap.active_from <= g.assigned_at)`
 
 // ErrReassignmentNotFound is a reassignment that does not exist or was
 // revoked already.
