@@ -16,7 +16,7 @@ import "github.com/gofiber/fiber/v3"
 // TeamCreateDraft godoc
 //
 //	@Summary		New draft of the team's
-//	@Description	As POST /v1/me/drafts, a draft of "info@ / Sahipsiz" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts). Needs skymail:manage (DK: 403).
+//	@Description	As POST /v1/me/drafts, a draft of "info@ / Sahipsiz" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts; counted with the insert, in every task). Needs skymail:manage (DK: 403).
 //	@Tags			Team
 //	@Accept			json
 //	@Produce		json
@@ -27,7 +27,7 @@ import "github.com/gofiber/fiber/v3"
 //	@Failure		401		{object}	apperrors.Problem
 //	@Failure		403		{object}	apperrors.Problem	"mail.from_not_allowed"
 //	@Failure		404		{object}	apperrors.Problem	"mail.not_found"
-//	@Failure		409		{object}	apperrors.Problem	"mail.too_many_drafts, mail.original_gone, mail.draft_busy"
+//	@Failure		409		{object}	apperrors.Problem	"mail.too_many_drafts, mail.original_gone"
 //	@Failure		413		{object}	apperrors.Problem	"mail.too_large, mail.body_too_large"
 //	@Failure		415		{object}	apperrors.Problem	"mail.unsupported_media_type"
 //	@Failure		429		{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
@@ -71,7 +71,7 @@ func (h *Send) TeamDraft(c fiber.Ctx) error { return h.Draft(c) }
 // TeamSaveDraft godoc
 //
 //	@Summary		Save a draft of the team's
-//	@Description	As PATCH /v1/me/drafts/{id}, for any YK member, but revision is required (400 mail.revision_required): another member may have it open, and a save of an older revision is 409 mail.draft_changed (params.revision the draft's; open it again). Saves of one team's draft run one at a time (409 mail.draft_busy after 10 s). from cannot change (400 mail.bad_message): another member's save keeps the address it was made from. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft, one revision on, updated_by the caller. Needs skymail:manage.
+//	@Description	As PATCH /v1/me/drafts/{id}, for any YK member, but revision is required (400 mail.revision_required): another member may have it open, and a save of an older revision is 409 mail.draft_changed (params.revision the draft's; open it again). Changes of one team's draft (saves, attachments, sends, deletes) run one at a time in every task of SkyMail (a lock in the database; 409 mail.draft_busy after 10 s), and a save is written only while no send of it may have gone. from cannot change (400 mail.bad_message): another member's save keeps the address it was made from. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft, one revision on, updated_by the caller. Needs skymail:manage.
 //	@Tags			Team
 //	@Accept			json
 //	@Produce		json
@@ -139,18 +139,19 @@ func (h *Send) TeamRemoveDraftAttachment(c fiber.Ctx) error { return h.RemoveDra
 // TeamSendDraft godoc
 //
 //	@Summary		Send a draft of the team's
-//	@Description	As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): what info@ has is checked again, its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.
+//	@Description	As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.
 //	@Tags			Team
 //	@Produce		json
 //	@Security		BearerAuth
 //	@Param			id				path		int		true	"The draft's id"
 //	@Param			Idempotency-Key	header		string	true	"A new key per send (a UUID)"
+//	@Param			revision		query		int		true	"The revision the sender saw"
 //	@Success		202				{object}	send.Send
-//	@Failure		400				{object}	apperrors.Problem	"mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+//	@Failure		400				{object}	apperrors.Problem	"mail.revision_required, mail.bad_query, mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
 //	@Failure		401				{object}	apperrors.Problem
 //	@Failure		403				{object}	apperrors.Problem	"mail.from_not_allowed, mail.no_active_address"
 //	@Failure		404				{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+//	@Failure		409				{object}	apperrors.Problem	"mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
 //	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
 //	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
 //	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"
@@ -161,15 +162,17 @@ func (h *Send) TeamSendDraft(c fiber.Ctx) error { return h.SendDraft(c) }
 // TeamDeleteDraft godoc
 //
 //	@Summary		Delete a draft of the team's
-//	@Description	As DELETE /v1/me/drafts/{id}, by any YK member: deleted from info@ for good (only while info@ says it is a draft) and written to the audit log (mail.team_draft_deleted: who, when, which draft). One whose send may have gone out is 404 mail.draft_not_found: never deleted. Needs skymail:manage.
+//	@Description	As DELETE /v1/me/drafts/{id}, by any YK member: deleted from info@ for good (only while info@ says it is a draft) and written to the audit log (mail.team_draft_deleted: who, when, which draft). revision (optional) is the revision the caller saw: another is 409 mail.draft_changed. One whose send may have gone out is 404 mail.draft_not_found: never deleted. Needs skymail:manage.
 //	@Tags			Team
 //	@Security		BearerAuth
-//	@Param			id	path	int	true	"The draft's id"
+//	@Param			id			path	int	true	"The draft's id"
+//	@Param			revision	query	int	false	"The revision the caller saw"
 //	@Success		204
+//	@Failure		400	{object}	apperrors.Problem	"mail.bad_query"
 //	@Failure		401	{object}	apperrors.Problem
 //	@Failure		403	{object}	apperrors.Problem
 //	@Failure		404	{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409	{object}	apperrors.Problem	"mail.draft_busy"
+//	@Failure		409	{object}	apperrors.Problem	"mail.draft_busy, mail.draft_changed"
 //	@Failure		502	{object}	apperrors.Problem	"mail.draft_failed"
 //	@Failure		503	{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
 //	@Router			/v1/team/drafts/{id} [delete]

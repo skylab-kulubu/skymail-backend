@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -40,6 +41,22 @@ func TestTeamDrafts(t *testing.T) {
 		return page
 	}
 	var first send.DraftDetail
+	var firstSend string
+	graphIDOf := func(id int64) string {
+		f.t.Helper()
+		var g string
+		if err := f.db.Pool.QueryRow(context.Background(), `SELECT graph_id FROM drafts WHERE id = $1`, id).Scan(&g); err != nil {
+			f.t.Fatal(err)
+		}
+		return g
+	}
+	newDraft := func(sub, subject string) send.DraftDetail {
+		f.t.Helper()
+		a := f.jsonRequest("POST", "/v1/team/drafts", sub, map[string]any{"to": []map[string]string{{"address": sponsor}}, "subject": subject,
+			"body": map[string]string{"content": "<p>" + subject + "</p>"}})
+		f.want(a, 201, "")
+		return a.draft(f.t)
+	}
 
 	run("a new one: from info@ without a person's name, every YK member's", func(t *testing.T) {
 		// subTeamOnly has no address: the team's drafts are theirs all the same.
@@ -190,10 +207,11 @@ func TestTeamDrafts(t *testing.T) {
 			return nil
 		}))
 		key := f.key()
-		a := f.request("POST", path(first.ID, "/send"), subYK, map[string]string{"Idempotency-Key": key}, nil)
+		a := f.request("POST", path(first.ID, "/send?revision=5"), subYK, map[string]string{"Idempotency-Key": key}, nil)
 		restore()
 		f.want(a, 202, "")
 		s := a.send(t)
+		firstSend = s.ID.String()
 		if s.State != send.StateSent || s.From != addresses.Mailbox || s.Attachments != 1 || marked != 1 {
 			t.Fatalf("%+v marked %d", s, marked)
 		}
@@ -220,7 +238,7 @@ func TestTeamDrafts(t *testing.T) {
 			t.Fatalf("still listed: %+v", page)
 		}
 		// The same key again answers the send.
-		again := f.request("POST", path(first.ID, "/send"), subYK, map[string]string{"Idempotency-Key": key}, nil)
+		again := f.request("POST", path(first.ID, "/send?revision=5"), subYK, map[string]string{"Idempotency-Key": key}, nil)
 		if again.status != 202 || again.send(t).ID != s.ID || len(f.sentCopies("Ekip taslağı 2")) != 1 {
 			t.Fatalf("%d %s", again.status, again.body)
 		}
@@ -235,9 +253,9 @@ func TestTeamDrafts(t *testing.T) {
 			t.Fatalf("%s", a.body)
 		}
 		f.want(f.jsonRequest("PATCH", path(d.ID), subTeamOnly, map[string]any{"revision": 1, "subject": "Kağan'dan, düzeltildi"}), 200, "")
-		f.want(f.request("POST", path(d.ID, "/send"), subTeamOnly, map[string]string{"Idempotency-Key": f.key()}, nil), 403, "mail.from_not_allowed")
+		f.want(f.request("POST", path(d.ID, "/send?revision=2"), subTeamOnly, map[string]string{"Idempotency-Key": f.key()}, nil), 403, "mail.from_not_allowed")
 		sent := len(f.audits(send.AuditTeamSent))
-		a = f.request("POST", path(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		a = f.request("POST", path(d.ID, "/send?revision=2"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
 		f.want(a, 202, "")
 		if s := a.send(t); s.From != kagan || len(f.audits(send.AuditTeamSent)) != sent {
 			t.Fatalf("%+v", s)
@@ -275,7 +293,7 @@ func TestTeamDrafts(t *testing.T) {
 			}
 		}
 		f.want(f.jsonRequest("PATCH", path(reply.ID), subYK, map[string]any{"revision": reply.Revision, "body": map[string]string{"content": "<p>Yanıt</p>"}}), 200, "")
-		a = f.request("POST", path(reply.ID, "/send"), subTeamOnly, map[string]string{"Idempotency-Key": f.key()}, nil)
+		a = f.request("POST", path(reply.ID, fmt.Sprintf("/send?revision=%d", reply.Revision+1)), subTeamOnly, map[string]string{"Idempotency-Key": f.key()}, nil)
 		f.want(a, 202, "")
 		lines := f.audits(send.AuditTeamSent)
 		last := lines[len(lines)-1]
@@ -290,7 +308,10 @@ func TestTeamDrafts(t *testing.T) {
 		f.want(a, 201, "")
 		d := a.draft(t)
 		m, _ := f.graphDraft(d.ID)
-		f.want(f.request("DELETE", path(d.ID), subTeamOnly, nil, nil), 204, "")
+		// The revision the caller saw, when named, must be the draft's.
+		f.want(f.request("DELETE", path(d.ID, "?revision=7"), subTeamOnly, nil, nil), 409, "mail.draft_changed")
+		f.want(f.request("DELETE", path(d.ID, "?revision=x"), subTeamOnly, nil, nil), 400, "mail.bad_query")
+		f.want(f.request("DELETE", path(d.ID, "?revision=1"), subTeamOnly, nil, nil), 204, "")
 		if _, ok := f.fake.Message(m.ID); ok || f.count(`SELECT count(*) FROM drafts WHERE id = $1`, d.ID) != 0 {
 			t.Fatal("still in info@ or the record")
 		}
@@ -304,6 +325,141 @@ func TestTeamDrafts(t *testing.T) {
 		f.want(f.request("DELETE", "/v1/me/drafts/"+fmt.Sprint(a.draft(t).ID), subYK, nil, nil), 204, "")
 		if len(f.audits(send.AuditTeamDraftDeleted)) != 1 {
 			t.Fatal("a person's draft logged")
+		}
+	})
+
+	run("a send names the revision the sender saw: another member's save since is 409", func(t *testing.T) {
+		f.later()
+		d := newDraft(subYK, "Revizyonlu gönderim")
+		// A opens it at revision 1; B saves it (2); A sends what A saw.
+		f.want(f.jsonRequest("PATCH", path(d.ID), subTeamOnly, map[string]any{"revision": 1, "subject": "B'nin konusu"}), 200, "")
+		f.want(f.request("POST", path(d.ID, "/send"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 400, "mail.revision_required")
+		a := f.request("POST", path(d.ID, "/send?revision=1"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		f.want(a, 409, "mail.draft_changed")
+		if !strings.Contains(a.body, `"revision":2`) || f.requests("POST", "/"+graphIDOf(d.ID)+"/send") != 0 {
+			t.Fatalf("%s", a.body)
+		}
+		f.want(f.request("POST", path(d.ID, "/send?revision=0"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 400, "mail.bad_query")
+	})
+
+	run("the draft is marked the send's only at the revision sent: one saved meanwhile is not sent", func(t *testing.T) {
+		f.later()
+		d := newDraft(subYK, "Arada kaydedilen")
+		g := graphIDOf(d.ID)
+		once := false
+		// Between the handler's read and the mark: another task saves it.
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if !once && r.Method == "GET" && strings.Contains(r.URL.Path, g) {
+				once = true
+				if _, err := f.db.Pool.Exec(context.Background(), `UPDATE drafts SET revision = revision + 1 WHERE id = $1`, d.ID); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		a := f.request("POST", path(d.ID, "/send?revision=1"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		restore()
+		f.want(a, 409, "mail.draft_changed")
+		if !once || f.requests("POST", "/"+g+"/send") != 0 || f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND send_id IS NULL`, d.ID) != 1 {
+			t.Fatalf("sent, or marked: %s", a.body)
+		}
+		// Still a draft: listed, sent at its revision now.
+		f.want(f.request("POST", path(d.ID, "/send?revision=2"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 202, "")
+	})
+
+	run("a save is not written once a send of the draft may have gone", func(t *testing.T) {
+		d := newDraft(subYK, "Gönderilirken kaydedilen")
+		g := graphIDOf(d.ID)
+		once := false
+		// Graph takes the save; meanwhile another task marks it sending.
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			if !once && r.Method == "PATCH" && strings.Contains(r.URL.Path, g) {
+				once = true
+				if _, err := f.db.Pool.Exec(context.Background(), `UPDATE drafts SET send_id = $2 WHERE id = $1`, d.ID, firstSend); err != nil {
+					return err
+				}
+			}
+			return nil
+		}))
+		a := f.jsonRequest("PATCH", path(d.ID), subTeamOnly, map[string]any{"revision": 1, "subject": "Geç kalan"})
+		restore()
+		f.want(a, 409, "mail.draft_changed")
+		if !once || f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND revision = 1 AND subject = 'Gönderilirken kaydedilen'`, d.ID) != 1 {
+			t.Fatalf("written: %s", a.body)
+		}
+		if _, err := f.db.Pool.Exec(context.Background(), `UPDATE drafts SET send_id = NULL WHERE id = $1`, d.ID); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	run("the from in info@ must be the draft's: changed or missing, not sent", func(t *testing.T) {
+		f.later()
+		d := newDraft(subYK, "Kimden değişti")
+		g := graphIDOf(d.ID)
+		f.fake.Change(g, func(m *graph.Message) { m.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Address: kagan}} })
+		f.want(f.request("POST", path(d.ID, "/send?revision=1"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.draft_changed")
+		f.fake.Change(g, func(m *graph.Message) { m.From = nil })
+		f.want(f.request("POST", path(d.ID, "/send?revision=1"), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.draft_changed")
+		if f.requests("POST", "/"+g+"/send") != 0 {
+			t.Fatal("sent")
+		}
+	})
+
+	run("a change of a team's draft waits for one in any task", func(t *testing.T) {
+		d := newDraft(subYK, "Kilitli")
+		unlock, err := send.NewStore(f.db.Pool).LockDraft(context.Background(), d.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a := f.jsonRequest("PATCH", path(d.ID), subTeamOnly, map[string]any{"revision": 1, "subject": "Beklemede"})
+		unlock()
+		f.want(a, 409, "mail.draft_busy")
+		f.want(f.jsonRequest("PATCH", path(d.ID), subTeamOnly, map[string]any{"revision": 1, "subject": "Sırası geldi"}), 200, "")
+	})
+
+	run("a person's draft is not the team's and the team's not a person's, on every route", func(t *testing.T) {
+		team := newDraft(subYK, "Ekibin")
+		a := f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"subject": "Kağan'ın"})
+		f.want(a, 201, "")
+		own := a.draft(t)
+		var b bytes.Buffer
+		ct := attachmentsForm(&b, upload{"rapor.pdf", "application/pdf", []byte("%PDF rapor")})
+		for _, c := range []struct {
+			base string
+			id   int64
+		}{{"/v1/team/drafts/", own.ID}, {"/v1/me/drafts/", team.ID}} {
+			p := c.base + fmt.Sprint(c.id)
+			f.want(f.jsonRequest("PATCH", p, subYK, map[string]any{"revision": 1, "subject": "x"}), 404, "mail.draft_not_found")
+			f.want(f.request("POST", p+"/send?revision=1", subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 404, "mail.draft_not_found")
+			f.want(f.request("POST", p+"/attachments", subYK, map[string]string{"Content-Type": ct}, b.Bytes()), 404, "mail.draft_not_found")
+			f.want(f.request("DELETE", p+"/attachments/x", subYK, nil, nil), 404, "mail.draft_not_found")
+			f.want(f.request("DELETE", p, subYK, nil, nil), 404, "mail.draft_not_found")
+		}
+		if f.count(`SELECT count(*) FROM drafts WHERE id IN ($1, $2)`, team.ID, own.ID) != 2 {
+			t.Fatal("a draft was deleted through the other's route")
+		}
+	})
+
+	run("the team keeps 200 drafts at most", func(t *testing.T) {
+		ctx := context.Background()
+		var n int
+		if err := f.db.Pool.QueryRow(ctx, `SELECT count(*) FROM drafts d LEFT JOIN sends s ON s.id = d.send_id
+			WHERE d.team AND (d.send_id IS NULL OR s.state = 'failed')`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.Pool.Exec(ctx, `INSERT INTO drafts (graph_id, team, from_address, kind, created_at, updated_at)
+			SELECT 'doldurma-' || g, true, $1, 'new', now(), now() FROM generate_series(1, $2::int) g`, addresses.Mailbox, send.MaxDrafts-n); err != nil {
+			t.Fatal(err)
+		}
+		inInfo := len(f.fake.Messages())
+		f.want(f.jsonRequest("POST", "/v1/team/drafts", subYK, map[string]any{"subject": "Bir fazla"}), 409, "mail.too_many_drafts")
+		if len(f.fake.Messages()) != inInfo {
+			t.Fatal("the refused draft was left in info@")
+		}
+		// A person's own are counted apart.
+		f.want(f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"subject": "Kişisel yer var"}), 201, "")
+		if _, err := f.db.Pool.Exec(ctx, `DELETE FROM drafts WHERE graph_id LIKE 'doldurma-%'`); err != nil {
+			t.Fatal(err)
 		}
 	})
 }

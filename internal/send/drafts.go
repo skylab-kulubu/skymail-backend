@@ -228,6 +228,7 @@ func (p Prepared) Saved(d Draft) Prepared {
 	p.Size, p.uploaded, p.carried = d.SizeBytes, p.Outgoing, d.AttachmentCount
 	p.origin = "draft " + d.graphID + " revision " + strconv.Itoa(d.Revision)
 	p.Hash = p.hash()
+	p.draftRevision = d.Revision
 	if d.Team() {
 		var original int64
 		if d.OriginalID != nil {
@@ -358,15 +359,84 @@ func (s *Store) insertDraft(ctx context.Context, owner, by, graphID, kind string
 	if owner != TeamOwner {
 		sub = &owner
 	}
-	if err := s.db.QueryRow(ctx, `
-		INSERT INTO drafts (graph_id, owner_sub, team, from_address, kind, original_id, subject, to_recipients, cc_recipients,
-			bcc_recipients, importance, attachments, size_bytes, body_hash, updated_by, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16) RETURNING id`,
-		graphID, sub, sub == nil, p.From, kind, originalID, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc),
-		recipientsJSON(p.Bcc), p.Importance, attachments, size, body, by, now).Scan(&id); err != nil {
+	// The count and the insert under one lock of owner's (the team's: every
+	// YK member's, any task's), held only for them: two drafts made at once
+	// do not both fit in the last place.
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('skymail drafts ' || $1::text, 0))`, owner); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) `+draftFrom+`
+			WHERE `+ownedBy(owner)+` AND (d.send_id IS NULL OR s.state = 'failed')`, owner).Scan(&n); err != nil {
+			return err
+		}
+		if n >= MaxDrafts {
+			return ErrTooManyDrafts.WithParams(map[string]any{"limit": MaxDrafts})
+		}
+		return tx.QueryRow(ctx, `
+			INSERT INTO drafts (graph_id, owner_sub, team, from_address, kind, original_id, subject, to_recipients, cc_recipients,
+				bcc_recipients, importance, attachments, size_bytes, body_hash, updated_by, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16) RETURNING id`,
+			graphID, sub, sub == nil, p.From, kind, originalID, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc),
+			recipientsJSON(p.Bcc), p.Importance, attachments, size, body, by, now).Scan(&id)
+	})
+	if err != nil {
 		return Draft{}, err
 	}
 	return s.Draft(ctx, owner, id, false)
+}
+
+// draftWait is how long a change of a team's draft waits for the one
+// before it, in any task (LockDraft).
+const draftWait = 10 * time.Second
+
+// ErrDraftBusy is a change of a draft while another one of it is still
+// with Graph, past draftWait.
+var ErrDraftBusy = apperrors.New("mail.draft_busy", "Taslak hâlâ kaydediliyor; biraz sonra yeniden dene.", fiber.StatusConflict).WithRetryAfter(2)
+
+// LockDraft lets one change of the team's draft id run at a time across
+// SkyMail's tasks (two during a rolling deploy): a session advisory lock on
+// a connection of its own, held while Graph does the change, so a save, an
+// attachment, a send and a delete of one draft never reach Graph together.
+// The next waits up to draftWait (ErrDraftBusy). The lock is released by
+// the returned func (the connection closed when the unlock fails).
+func (s *Store) LockDraft(ctx context.Context, id int64) (func(), error) {
+	conn, err := s.db.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(draftWait)
+	for {
+		var ok bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('skymail draft', $1))`, id).Scan(&ok); err != nil {
+			conn.Release()
+			return nil, err
+		}
+		if ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			conn.Release()
+			return nil, ErrDraftBusy
+		}
+		select {
+		case <-ctx.Done():
+			conn.Release()
+			return nil, ErrDraftBusy
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	return func() {
+		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+		defer cancel()
+		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended('skymail draft', $1))`, id); err != nil {
+			// A connection that may still hold the lock is not given back.
+			_ = conn.Hijack().Close(uctx)
+			return
+		}
+		conn.Release()
+	}, nil
 }
 
 // countDrafts is how many drafts owner (a person, or TeamOwner) has.
@@ -383,7 +453,7 @@ func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, a
 	tag, err := s.db.Exec(ctx, `
 		UPDATE drafts SET subject = $3, to_recipients = $4, cc_recipients = $5, bcc_recipients = $6, importance = $7,
 			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11, updated_by = $12
-		WHERE id = $1 AND revision = $2`,
+		WHERE id = $1 AND revision = $2 AND `+notSending,
 		d.ID, d.Revision, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc), recipientsJSON(p.Bcc), p.Importance,
 		attachments, size, body, now, by)
 	if err != nil {
@@ -395,12 +465,28 @@ func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, a
 	return s.Draft(ctx, d.owner, d.ID, false)
 }
 
+// notSending is the condition of a draft row no send of which may have
+// gone out or be going (its send, if any, failed).
+const notSending = `(send_id IS NULL OR EXISTS (SELECT 1 FROM sends x WHERE x.id = drafts.send_id AND x.state = 'failed'))`
+
+// errDraftMoved: the draft was saved, or sent by another request, between
+// its send being recorded and its being marked the send's: nothing is sent.
+var errDraftMoved = errors.New("draft_changed")
+
 // markDraftSending records the saved draft graphID's send, before Graph is
 // asked to send it: from then on (unless the send failed) it is not a
-// draft.
-func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.UUID) error {
-	_, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2 WHERE graph_id = $1`, graphID, send)
-	return err
+// draft. Only the revision being sent, and only while no other send of it
+// may have gone (send is the same request's try again): errDraftMoved.
+func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.UUID, revision int) error {
+	tag, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2 WHERE graph_id = $1 AND revision = $3 AND (send_id = $2 OR `+notSending+`)`,
+		graphID, send, revision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return errDraftMoved
+	}
+	return nil
 }
 
 // deleteDraft forgets the draft d; a team's, deleted by by, is written to

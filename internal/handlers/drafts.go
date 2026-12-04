@@ -30,7 +30,7 @@ const MaxDraftRequest = maxMessagePart
 // with Graph).
 const draftWait = 10 * time.Second
 
-var errDraftBusy = apperrors.New("mail.draft_busy", "Taslak hâlâ kaydediliyor; biraz sonra yeniden dene.", fiber.StatusConflict).WithRetryAfter(2)
+var errDraftBusy = send.ErrDraftBusy
 
 // personLocks lets one change of a person's drafts run at a time in this
 // task; the next waits (draftWait).
@@ -84,18 +84,45 @@ func draftOwner(scope mail.Scope, sub string) string {
 	return sub
 }
 
-// draftLock is what a change of draft id (0: a new one) in scope's view
-// waits for: the person's own drafts change one at a time; the team's, one
-// draft at a time (two people's saves of one draft: the second waits, then
-// finds the revision changed).
-func draftLock(scope mail.Scope, sub string, id int64) string {
+// lockDraft is what a change of draft id (0: a new one) in scope's view
+// waits for: the person's own drafts change one at a time in this task;
+// the team's, one draft at a time in every task (a lock in the database:
+// two members' saves of one draft, the second waits and then finds the
+// revision changed). A new team's draft waits for nothing here: its count
+// and insert are under a lock of their own.
+func (h *Send) lockDraft(c fiber.Ctx, scope mail.Scope, sub string, id int64) (func(), error) {
 	switch {
 	case !scope.Team:
-		return sub
+		return h.drafts.lock(c.Context(), sub)
 	case id == 0:
-		return "team"
+		return func() {}, nil
 	}
-	return "team:" + strconv.FormatInt(id, 10)
+	return h.service.Store().LockDraft(c.Context(), id)
+}
+
+var errBadRevision = apperrors.New("mail.bad_query", "revision is a whole number from 1.", fiber.StatusBadRequest)
+
+// queryRevision is the revision a send or a delete names (?revision=):
+// nil when it names none.
+func queryRevision(c fiber.Ctx) (*int, error) {
+	raw := strings.TrimSpace(c.Query("revision"))
+	if raw == "" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return nil, errBadRevision
+	}
+	return &n, nil
+}
+
+// writable refuses a change in a view the caller only reads (DK in the
+// team's): the routes ask for the role first; this is the second line.
+func writable(scope mail.Scope) error {
+	if !scope.Writable() {
+		return apperrors.ErrForbidden
+	}
+	return nil
 }
 
 // prepareDraft checks a draft's m in scope's view: from own (the caller's
@@ -160,6 +187,9 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if err := writable(scope); err != nil {
+		return err
+	}
 	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
@@ -174,7 +204,7 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 	if !h.service.Available() {
 		return apperrors.ErrServiceUnavailable.WithRetryAfter(30)
 	}
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, 0))
+	unlock, err := h.lockDraft(c, scope, sub, 0)
 	if err != nil {
 		return err
 	}
@@ -365,6 +395,9 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if err := writable(scope); err != nil {
+		return err
+	}
 	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
@@ -386,7 +419,7 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 		return errRevisionRequired
 	}
 	owner := draftOwner(scope, sub)
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, id))
+	unlock, err := h.lockDraft(c, scope, sub, id)
 	if err != nil {
 		return err
 	}
@@ -496,7 +529,10 @@ func (h *Send) AddDraftAttachments(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, id))
+	if err := writable(scope); err != nil {
+		return err
+	}
+	unlock, err := h.lockDraft(c, scope, sub, id)
 	if err != nil {
 		return err
 	}
@@ -548,7 +584,10 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, id))
+	if err := writable(scope); err != nil {
+		return err
+	}
+	unlock, err := h.lockDraft(c, scope, sub, id)
 	if err != nil {
 		return err
 	}
@@ -574,12 +613,13 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 //	@Security		BearerAuth
 //	@Param			id				path		int		true	"The draft's id"
 //	@Param			Idempotency-Key	header		string	true	"A new key per send (a UUID)"
+//	@Param			revision		query		int		false	"The revision the caller saw: another is 409 mail.draft_changed"
 //	@Success		202				{object}	send.Send
-//	@Failure		400				{object}	apperrors.Problem	"mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+//	@Failure		400				{object}	apperrors.Problem	"mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required, mail.bad_query"
 //	@Failure		401				{object}	apperrors.Problem
 //	@Failure		403				{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
 //	@Failure		404				{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed"
 //	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
 //	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
 //	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"
@@ -594,6 +634,9 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if err := writable(scope); err != nil {
+		return err
+	}
 	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
@@ -606,10 +649,19 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 	if !send.ValidKey(key) {
 		return errKeyRequired
 	}
+	revision, err := queryRevision(c)
+	if err != nil {
+		return err
+	}
+	// The team's draft may have been saved by another member since the
+	// sender opened it: the send names the revision they saw.
+	if scope.Team && revision == nil {
+		return errRevisionRequired
+	}
 	if !h.service.Available() {
 		return apperrors.ErrServiceUnavailable.WithRetryAfter(30)
 	}
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, id))
+	unlock, err := h.lockDraft(c, scope, sub, id)
 	if err != nil {
 		return err
 	}
@@ -636,11 +688,19 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 		noStore(c)
 		return c.Status(fiber.StatusAccepted).JSON(rec)
 	}
+	if revision != nil && *revision != d.Revision {
+		return send.ErrDraftChanged.WithParams(map[string]any{"revision": d.Revision})
+	}
 	// What goes is what info@ has (not the list's copy), checked again as
 	// a new message is: the team's from info@ or the sender's own address.
 	m, err := h.service.SavedMessage(c.Context(), d)
 	if err != nil {
 		return err
+	}
+	// The team's from is the draft's: one changed in info@ meanwhile (in
+	// Outlook, or none, which Graph would send as info@) is not sent.
+	if scope.Team && !strings.EqualFold(strings.TrimSpace(m.From), d.From) {
+		return send.ErrDraftChanged.WithParams(map[string]any{"revision": d.Revision})
 	}
 	p, err := h.prepare(scope, m, nil, own)
 	if err != nil {
@@ -665,12 +725,14 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 //	@Description	Deletes the caller's draft from info@ for good and forgets it (204); only while info@ says it is a draft (one that is not any more is only forgotten, never deleted). Anyone else's, or one whose send may have gone out (it is the sent copy in info@ then, never deleted), is 404 mail.draft_not_found.
 //	@Tags			Drafts
 //	@Security		BearerAuth
-//	@Param			id	path	int	true	"The draft's id"
+//	@Param			id			path	int	true	"The draft's id"
+//	@Param			revision	query	int	false	"The revision the caller saw: another is 409 mail.draft_changed"
 //	@Success		204
+//	@Failure		400	{object}	apperrors.Problem	"mail.bad_query"
 //	@Failure		401	{object}	apperrors.Problem
 //	@Failure		403	{object}	apperrors.Problem	"mail.no_active_address"
 //	@Failure		404	{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409	{object}	apperrors.Problem	"mail.draft_busy"
+//	@Failure		409	{object}	apperrors.Problem	"mail.draft_busy, mail.draft_changed"
 //	@Failure		502	{object}	apperrors.Problem	"mail.draft_failed"
 //	@Failure		503	{object}	apperrors.Problem	"mail.graph_busy, server.service_unavailable"
 //	@Router			/v1/me/drafts/{id} [delete]
@@ -687,7 +749,16 @@ func (h *Send) DeleteDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := h.drafts.lock(c.Context(), draftLock(scope, sub, id))
+	if err := writable(scope); err != nil {
+		return err
+	}
+	// The revision the caller saw (optional): a delete of a draft another
+	// window changed meanwhile is 409.
+	revision, err := queryRevision(c)
+	if err != nil {
+		return err
+	}
+	unlock, err := h.lockDraft(c, scope, sub, id)
 	if err != nil {
 		return err
 	}
@@ -695,6 +766,9 @@ func (h *Send) DeleteDraft(c fiber.Ctx) error {
 	d, err := h.service.Draft(c.Context(), draftOwner(scope, sub), id, false)
 	if err != nil {
 		return err
+	}
+	if revision != nil && *revision != d.Revision {
+		return send.ErrDraftChanged.WithParams(map[string]any{"revision": d.Revision})
 	}
 	if err := h.service.DiscardDraft(c.Context(), d, sub); err != nil {
 		return err

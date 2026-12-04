@@ -159,6 +159,9 @@ type Prepared struct {
 	teamMessage int64
 	// teamDraft is the team's draft sent (ticket 41), for the audit log.
 	teamDraft int64
+	// draftRevision is the saved draft's revision sent: it is marked the
+	// send's only while it is still that one.
+	draftRevision int
 }
 
 // AsMailbox says p is sent as info@ itself (from the team's mailbox).

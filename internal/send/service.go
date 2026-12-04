@@ -228,7 +228,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		// The draft is the send's before Graph is asked: while it is being
 		// sent, and after unless it failed, it is not a draft (never
 		// changed, never deleted).
-		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID) }); err == nil {
+		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID, p.draftRevision) }); err == nil {
 			err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
 		}
 	case r == nil:
@@ -490,7 +490,8 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 		result, event = "send_as_denied", "send_as_denied"
 	case errors.Is(cause, errAddressGone):
 		class, result, event = errAddressGone.Error(), "address_not_active", "send_address_not_active"
-	case errors.Is(cause, errCarriedBlocked), errors.Is(cause, errCarriedTooLarge), errors.Is(cause, errExtraAttachment):
+	case errors.Is(cause, errCarriedBlocked), errors.Is(cause, errCarriedTooLarge), errors.Is(cause, errExtraAttachment),
+		errors.Is(cause, errDraftMoved):
 		class = cause.Error()
 	}
 	s.logger.Warn().Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
@@ -520,7 +521,7 @@ func passing(err error) bool {
 	}
 	if errors.Is(err, errAddressGone) || errors.Is(err, graph.ErrTooLarge) || errors.Is(err, graph.ErrForeignUpload) ||
 		errors.Is(err, errCarriedBlocked) || errors.Is(err, errCarriedTooLarge) || errors.Is(err, graph.ErrNotAResponse) ||
-		errors.Is(err, errExtraAttachment) || errors.Is(err, graph.ErrTooManyPages) {
+		errors.Is(err, errExtraAttachment) || errors.Is(err, graph.ErrTooManyPages) || errors.Is(err, errDraftMoved) {
 		return false
 	}
 	switch class := reader.FailureClass(err); {
@@ -558,6 +559,8 @@ func Outcome(rec Send, now time.Time) error {
 	case rec.Error == errCarriedTooLarge.Error():
 		params["limit_bytes"] = MaxMessageSize
 		return ErrTooLarge.WithParams(params)
+	case rec.Error == errDraftMoved.Error():
+		return ErrDraftChanged.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
 		e = ErrGraphBusy.WithParams(params)
 	default:

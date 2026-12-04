@@ -2599,11 +2599,29 @@ const docTemplate = `{
                         "schema": {
                             "type": "integer"
                         }
+                    },
+                    {
+                        "description": "The revision the caller saw: another is 409 mail.draft_changed",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
                     },
                     "401": {
                         "content": {
@@ -2643,7 +2661,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.draft_busy"
+                        "description": "mail.draft_busy, mail.draft_changed"
                     },
                     "502": {
                         "content": {
@@ -3198,6 +3216,14 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    {
+                        "description": "The revision the caller saw: another is 409 mail.draft_changed",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
@@ -3219,7 +3245,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+                        "description": "mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required, mail.bad_query"
                     },
                     "401": {
                         "content": {
@@ -3259,7 +3285,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed"
                     },
                     "422": {
                         "content": {
@@ -6123,7 +6149,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "As POST /v1/me/drafts, a draft of \"info@ / Sahipsiz\" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts). Needs skymail:manage (DK: 403).",
+                "description": "As POST /v1/me/drafts, a draft of \"info@ / Sahipsiz\" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts; counted with the insert, in every task). Needs skymail:manage (DK: 403).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -6203,7 +6229,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.too_many_drafts, mail.original_gone, mail.draft_busy"
+                        "description": "mail.too_many_drafts, mail.original_gone"
                     },
                     "413": {
                         "content": {
@@ -6269,7 +6295,7 @@ const docTemplate = `{
         },
         "/v1/team/drafts/{id}": {
             "delete": {
-                "description": "As DELETE /v1/me/drafts/{id}, by any YK member: deleted from info@ for good (only while info@ says it is a draft) and written to the audit log (mail.team_draft_deleted: who, when, which draft). One whose send may have gone out is 404 mail.draft_not_found: never deleted. Needs skymail:manage.",
+                "description": "As DELETE /v1/me/drafts/{id}, by any YK member: deleted from info@ for good (only while info@ says it is a draft) and written to the audit log (mail.team_draft_deleted: who, when, which draft). revision (optional) is the revision the caller saw: another is 409 mail.draft_changed. One whose send may have gone out is 404 mail.draft_not_found: never deleted. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -6279,11 +6305,29 @@ const docTemplate = `{
                         "schema": {
                             "type": "integer"
                         }
+                    },
+                    {
+                        "description": "The revision the caller saw",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
                     },
                     "401": {
                         "content": {
@@ -6323,7 +6367,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.draft_busy"
+                        "description": "mail.draft_busy, mail.draft_changed"
                     },
                     "502": {
                         "content": {
@@ -6432,7 +6476,7 @@ const docTemplate = `{
                 ]
             },
             "patch": {
-                "description": "As PATCH /v1/me/drafts/{id}, for any YK member, but revision is required (400 mail.revision_required): another member may have it open, and a save of an older revision is 409 mail.draft_changed (params.revision the draft's; open it again). Saves of one team's draft run one at a time (409 mail.draft_busy after 10 s). from cannot change (400 mail.bad_message): another member's save keeps the address it was made from. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft, one revision on, updated_by the caller. Needs skymail:manage.",
+                "description": "As PATCH /v1/me/drafts/{id}, for any YK member, but revision is required (400 mail.revision_required): another member may have it open, and a save of an older revision is 409 mail.draft_changed (params.revision the draft's; open it again). Changes of one team's draft (saves, attachments, sends, deletes) run one at a time in every task of SkyMail (a lock in the database; 409 mail.draft_busy after 10 s), and a save is written only while no send of it may have gone. from cannot change (400 mail.bad_message): another member's save keeps the address it was made from. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft, one revision on, updated_by the caller. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -6859,7 +6903,7 @@ const docTemplate = `{
         },
         "/v1/team/drafts/{id}/send": {
             "post": {
-                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): what info@ has is checked again, its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
+                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -6877,6 +6921,15 @@ const docTemplate = `{
                         "required": true,
                         "schema": {
                             "type": "string"
+                        }
+                    },
+                    {
+                        "description": "The revision the sender saw",
+                        "in": "query",
+                        "name": "revision",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
                         }
                     }
                 ],
@@ -6899,7 +6952,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+                        "description": "mail.revision_required, mail.bad_query, mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
                     },
                     "401": {
                         "content": {
@@ -6939,7 +6992,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+                        "description": "mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
                     },
                     "422": {
                         "content": {
