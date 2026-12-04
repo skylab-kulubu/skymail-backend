@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
 
@@ -185,21 +188,41 @@ func TestConfigFromEnv(t *testing.T) {
 	}
 }
 
-// The worker dials plain AMQP itself: TLS is refused at startup rather than
-// sent as plain AMQP to the TLS port.
-func TestConfigFromEnvRefusesTLS(t *testing.T) {
-	for name, value := range map[string]string{"RABBITMQ_TLS": "true"} {
-		_, err := exchangeworker.ConfigFromEnv(func(n string) string {
-			if n == name {
-				return value
+// RABBITMQ_TLS=true is AMQP over TLS on 5671 unless RABBITMQ_PORT says
+// otherwise, with RABBITMQ_CA_CERT_FILE read at startup: a file that cannot
+// be used, or plain AMQP's port, stops the worker with the variable's name.
+func TestConfigFromEnvTLS(t *testing.T) {
+	ca := filepath.Join(t.TempDir(), "ca.crt")
+	if err := os.WriteFile(ca, rabbitmq.NewChain(t, "rabbitmq").RootPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	read := func(extra map[string]string) (exchangeworker.Config, error) {
+		return exchangeworker.ConfigFromEnv(func(n string) string {
+			if v, ok := extra[n]; ok {
+				return v
 			}
 			return map[string]string{
 				exchangeworker.ModeEnv: exchangeworker.ModeFake, exchangeworker.MailboxEnv: "info@yildizskylab.com",
 				"RABBITMQ_HOST": "rabbitmq", "RABBITMQ_USERNAME": "skymail_exchange_a", "RABBITMQ_PASSWORD": "p",
+				exchangeworker.APIURLEnv: "http://skymail-backend:3000", exchangeworker.RealmURLEnv: "https://e.yildizskylab.com/realms/e-skylab",
+				exchangeworker.ClientSecretEnv: "s",
 			}[n]
 		})
-		if err == nil || !strings.Contains(err.Error(), "RABBITMQ_TLS") {
-			t.Fatalf("TLS on: %v", err)
+	}
+	c, err := read(map[string]string{"RABBITMQ_TLS": "true", "RABBITMQ_CA_CERT_FILE": ca})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.Broker.TLS || c.Broker.Port != 5671 || c.Broker.CACertFile != ca {
+		t.Fatalf("%+v", c.Broker)
+	}
+	for name, extra := range map[string]map[string]string{
+		"a CA file that is not there": {"RABBITMQ_TLS": "true", "RABBITMQ_CA_CERT_FILE": ca + ".missing"},
+		"plain AMQP's port":           {"RABBITMQ_TLS": "true", "RABBITMQ_PORT": "5672"},
+		"neither true nor false":      {"RABBITMQ_TLS": "yes"},
+	} {
+		if _, err := read(extra); err == nil || !strings.Contains(err.Error(), "RABBITMQ_") {
+			t.Fatalf("%s: %v", name, err)
 		}
 	}
 }

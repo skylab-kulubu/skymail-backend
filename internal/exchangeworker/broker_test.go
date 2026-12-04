@@ -10,7 +10,6 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
@@ -84,11 +83,11 @@ func TestBroker(t *testing.T) {
 	claims := exchangeworker.NewFakeClaims()
 	fake := exchangeworker.NewFake("info@yildizskylab.com")
 	log := &logs{}
-	publishing := amqppub.NewConnection(config, "skymail-exchange-worker-publisher")
+	publishing := events.NewNamedPublishConnection(config, "skymail-exchange-worker-publisher")
 	t.Cleanup(publishing.Close)
 	metrics := exchangeworker.NewMetrics(fake.Up, publishing)
 	worker := exchangeworker.NewWorker(config, claims, "yildizskylab.com", fake,
-		amqppub.NewPublisher(publishing, exchangecmd.ResultExchange), amqppub.NewPublisher(publishing, exchangecmd.WorkerRetryExchange),
+		events.NewMessagePublisher(publishing, exchangecmd.ResultExchange), events.NewMessagePublisher(publishing, exchangecmd.WorkerRetryExchange),
 		metrics, exchangeworker.Options{
 			RetryDelays: []time.Duration{10 * time.Millisecond, 10 * time.Millisecond},
 			RetryWaits:  brokerWaits,
@@ -203,10 +202,10 @@ func TestBroker(t *testing.T) {
 
 	t.Run("the publisher: unroutable and refused are errors", func(t *testing.T) {
 		ctx := context.Background()
-		results := amqppub.NewPublisher(publishing, exchangecmd.ResultExchange)
+		results := events.NewMessagePublisher(publishing, exchangecmd.ResultExchange)
 		defer results.Close()
 		err := results.Publish(ctx, "skymail.unbound", amqp.Publishing{Body: []byte("{}")})
-		if amqppub.Failure(err) != "returned" {
+		if events.PublishFailure(err) != "returned" {
 			t.Fatalf("%v", err)
 		}
 		// A routed one right after, on the same channel.
@@ -215,10 +214,51 @@ func TestBroker(t *testing.T) {
 			t.Fatal(err)
 		}
 		get(t, broker, exchangecmd.ResultQueue)
-		commands := amqppub.NewPublisher(publishing, exchangecmd.CommandExchange)
+		commands := events.NewMessagePublisher(publishing, exchangecmd.CommandExchange)
 		defer commands.Close()
-		if err := commands.Publish(ctx, exchangecmd.KeyAdd, amqp.Publishing{Body: []byte("{}")}); amqppub.Failure(err) != "closed" {
+		if err := commands.Publish(ctx, exchangecmd.KeyAdd, amqp.Publishing{Body: []byte("{}")}); events.PublishFailure(err) != "closed" {
 			t.Fatalf("the worker's user wrote to skymail.commands: %v", err)
+		}
+	})
+
+	// With RABBITMQ_TLS=true a broker that cannot show a certificate the
+	// CA file trusts, for the host it was dialed by, is refused like one
+	// that is down: the worker never consumes, and the log says why without
+	// the password.
+	t.Run("over TLS a broker it cannot verify is refused", func(t *testing.T) {
+		for name, change := range map[string]func(*events.Broker){
+			"another CA":   func(c *events.Broker) { c.CACertFile = rabbitmq.UntrustedCAFile(t) },
+			"another name": func(c *events.Broker) { c.Host = broker.Host },
+		} {
+			t.Run(name, func(t *testing.T) {
+				secure := config
+				secure.Host, secure.Port, secure.TLS, secure.CACertFile = rabbitmq.ServerName, broker.TLSPort, true, broker.CAFile
+				change(&secure)
+				refusedLog := &logs{}
+				refusedMetrics := exchangeworker.NewMetrics(fake.Up, nil)
+				refused := exchangeworker.NewWorker(secure, claims, "yildizskylab.com", fake, nil, nil, refusedMetrics, exchangeworker.Options{
+					MinBackoff: 50 * time.Millisecond, MaxBackoff: 100 * time.Millisecond, Logf: refusedLog.logf,
+				})
+				ctx, cancel := context.WithCancel(context.Background())
+				stopped := refused.Run(ctx)
+				defer func() {
+					cancel()
+					<-stopped
+				}()
+				deadline := time.Now().Add(30 * time.Second)
+				for strings.Count(refusedLog.text(), "exchange_worker_connect_failed") < 2 {
+					if time.Now().After(deadline) {
+						t.Fatalf("no refusals:\n%s", refusedLog.text())
+					}
+					time.Sleep(50 * time.Millisecond)
+				}
+				if text := refusedMetrics.Prometheus(); !strings.Contains(text, "skymail_exchange_rabbitmq_connected 0\n") {
+					t.Fatalf("connected to a broker it could not verify:\n%s", text)
+				}
+				if text := refusedLog.text(); !strings.Contains(text, "certificate") || strings.Contains(text, workerPassword) {
+					t.Fatalf("the log does not say why, or says too much:\n%s", text)
+				}
+			})
 		}
 	})
 

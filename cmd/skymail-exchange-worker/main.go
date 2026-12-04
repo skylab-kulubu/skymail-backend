@@ -27,7 +27,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
@@ -78,9 +78,9 @@ func run(ctx context.Context, getenv func(string) string) error {
 		exchange = bridge
 	}
 
-	publishing := amqppub.NewConnection(cfg.Broker, "skymail-exchange-worker-publisher")
-	results := amqppub.NewPublisher(publishing, exchangecmd.ResultExchange)
-	retries := amqppub.NewPublisher(publishing, exchangecmd.WorkerRetryExchange)
+	publishing := events.NewNamedPublishConnection(cfg.Broker, "skymail-exchange-worker-publisher")
+	results := events.NewMessagePublisher(publishing, exchangecmd.ResultExchange)
+	retries := events.NewMessagePublisher(publishing, exchangecmd.WorkerRetryExchange)
 	metrics := exchangeworker.NewMetrics(exchange.Up, publishing)
 	if cfg.Mode == exchangeworker.ModeEXO {
 		metrics.WithCertificate(cfg.EXO.Credentials.NotAfter)

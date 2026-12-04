@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
@@ -55,7 +55,7 @@ type Metrics struct {
 	connected  bool
 	consuming  bool
 	session    func() bool
-	publishing *amqppub.Connection
+	publishing *events.PublishConnection
 	// certificateNotAfter is when the Exchange certificate expires (exo).
 	certificateNotAfter time.Time
 }
@@ -77,7 +77,7 @@ type histogram struct {
 
 // NewMetrics are zero metrics; session says whether Exchange is reachable,
 // publishing is the publishing connection.
-func NewMetrics(session func() bool, publishing *amqppub.Connection) *Metrics {
+func NewMetrics(session func() bool, publishing *events.PublishConnection) *Metrics {
 	m := &Metrics{
 		commands: map[[2]string]int64{}, failures: map[string]int64{}, attempts: map[string]int64{}, dlq: map[string]int64{},
 		durations: map[string]*histogram{}, publish: map[[2]string]int64{},
@@ -152,7 +152,7 @@ func (m *Metrics) observe(op exchangecmd.Operation, d time.Duration) {
 func (m *Metrics) publishFailed(target string, err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.publish[[2]string{target, amqppub.Failure(err)}]++
+	m.publish[[2]string{target, events.PublishFailure(err)}]++
 }
 
 func (m *Metrics) setConnected(on bool) {
@@ -204,7 +204,7 @@ func (m *Metrics) Prometheus() string {
 	}
 	b.WriteString("# TYPE skymail_exchange_publish_failures_total counter\n")
 	for _, target := range publishTargets {
-		for _, reason := range amqppub.Failures {
+		for _, reason := range events.PublishFailures {
 			fmt.Fprintf(&b, "skymail_exchange_publish_failures_total{target=%q,reason=%q} %d\n", target, reason, m.publish[[2]string{target, reason}])
 		}
 	}
