@@ -3,7 +3,7 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:core-backend",
   "info": {
     "title": "core-backend olayları",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "core'un RabbitMQ'da okuduğu olaylar, tüketici gözüyle, ve yayımladığı olaylar (`core.events`, üretici gözüyle: `send`) (ADR-0071; `docs/integration-events.md`). Şemalar core'un okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Yayıncı örneklerinin bu şemalara uyduğunu e-skylab `tools/asyncapi/contracts.cjs` denetler (consumer-driven); core'un `contracts/` kopyalarıyla `cmd/core-backend` testi yayıncı örneklerini core'un çözücüsünden geçirir. Üretici sözleşmeleri üreticinin deposunda: Keycloak `e-skylab-keycloak/rabbitmq-provider/asyncapi.json`, Forms (Fatih taşıyana kadar) `e-skylab/docs/events/forms.asyncapi.json`. Platform dizini: e-skylab `docs/events/README.md`.\n\nGeçiş (ADR-0071 eki 2026-12-04): core bugün Forms'un eski adlarını (`source` `/forms`, `type` `forms.response.created`…) ve Keycloak sağlayıcısının 3.4.0 öncesi düz JSON biçimini (CloudEvents başlıksız; `source` `/keycloak`) de okur; geçişin son adımında bu okuma kalkar. Bu belge hedef sözleşmeyi gösterir.\n\n`core.events` (core'un yayımladığı olaylar) yolda: bu belgeye `send` işlemleri olarak eklenecek.\n\nCI: belge ve örnekler `scripts/asyncapi` ile doğrulanır; `cmd/core-backend` testi her örneği core'un gerçek çözücüsünden geçirir.",
     "contact": {
       "name": "SKY LAB",
@@ -551,7 +551,9 @@
             "core.member.left",
             "core.yk.joined",
             "core.yk.left",
-            "core.account.erasure_started"
+            "core.account.erasure_started",
+            "core.account.disabled",
+            "core.account.enabled"
           ]
         }
       },
@@ -570,6 +572,12 @@
         },
         "accountErasureStarted": {
           "$ref": "#/components/messages/CoreAccountErasureStarted"
+        },
+        "accountDisabled": {
+          "$ref": "#/components/messages/CoreAccountDisabled"
+        },
+        "accountEnabled": {
+          "$ref": "#/components/messages/CoreAccountEnabled"
         }
       },
       "bindings": {
@@ -669,7 +677,7 @@
       "channel": {
         "$ref": "#/channels/coreEvents"
       },
-      "summary": "Kişinin kulüple ilişkisi (Member, YK) değişince ve hesap silmesi başlayınca yayımlar",
+      "summary": "Kişinin kulüple ilişkisi (Member, YK) değişince, hesap silmesi başlayınca ve kaydedilen kişinin hesabı Keycloak'ta kapanıp açılınca yayımlar",
       "messages": [
         {
           "$ref": "#/channels/coreEvents/messages/memberJoined"
@@ -685,6 +693,12 @@
         },
         {
           "$ref": "#/channels/coreEvents/messages/accountErasureStarted"
+        },
+        {
+          "$ref": "#/channels/coreEvents/messages/accountDisabled"
+        },
+        {
+          "$ref": "#/channels/coreEvents/messages/accountEnabled"
         }
       ],
       "bindings": {
@@ -1119,6 +1133,82 @@
               "data": {
                 "sub": "5f7c2a8e-0000-4000-8000-000000000001",
                 "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreAccountDisabled": {
+        "name": "CoreAccountDisabled",
+        "title": "com.yildizskylab.core.account.disabled",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin hesabı Keycloak'ta kapatıldı (`enabled` false); core kişinin bir ilişkisini (Member, YK) kaydederken. Silme süren kişide yayımlanmaz (`core.account.erasure_started` yerini tutar).",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountDisabledEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id` (giden kutusu satırı).",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.disabled",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.disabled",
+            "summary": "Yapılı kip (structured); core'un kendi koduyla üretilir (internal/memberstate testi)",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000006",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.disabled",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.disabled:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 43
+              }
+            }
+          }
+        ]
+      },
+      "CoreAccountEnabled": {
+        "name": "CoreAccountEnabled",
+        "title": "com.yildizskylab.core.account.enabled",
+        "contentType": "application/cloudevents+json",
+        "summary": "core'un kapalı kaydettiği hesap Keycloak'ta yeniden açıldı; kişi aynı anda ilişkisini bıraksa da yayımlanır.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountEnabledEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id` (giden kutusu satırı).",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.enabled",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.enabled",
+            "summary": "Yapılı kip (structured); core'un kendi koduyla üretilir (internal/memberstate testi)",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000007",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.enabled",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.enabled:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 44
               }
             }
           }
@@ -2012,6 +2102,160 @@
           },
           "data": {
             "$ref": "#/components/schemas/CoreAccountErasureStartedData"
+          }
+        }
+      },
+      "CoreAccountDisabledData": {
+        "$id": "tag:yildizskylab.com,2026:schema:core.account.disabled:1",
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "sub",
+          "version"
+        ],
+        "properties": {
+          "sub": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Kişinin Keycloak `sub`'ı (küçük harf). Ad, e-posta ve Group yolu olayda yoktur; gereken core'a sorar (`POST /v1/members/resolve`)."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "core'un bütün kişi değişiklikleri için tek ve artan sayı (`member_state_version`); aynı değişikliğin olayları aynı sürümü taşır. Sıra garanti değil."
+          }
+        }
+      },
+      "CoreAccountDisabledEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Giden kutusu satırının kimliği (UUIDv7); yeniden yayımda değişmez."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.disabled"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Değişikliğin kaydedildiği an, UTC."
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.disabled:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı; olaylar arka plan işinden çıktığı için bugün yazılmaz."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreAccountDisabledData"
+          }
+        }
+      },
+      "CoreAccountEnabledData": {
+        "$id": "tag:yildizskylab.com,2026:schema:core.account.enabled:1",
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "sub",
+          "version"
+        ],
+        "properties": {
+          "sub": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Kişinin Keycloak `sub`'ı (küçük harf). Ad, e-posta ve Group yolu olayda yoktur; gereken core'a sorar (`POST /v1/members/resolve`)."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "core'un bütün kişi değişiklikleri için tek ve artan sayı (`member_state_version`); aynı değişikliğin olayları aynı sürümü taşır. Sıra garanti değil."
+          }
+        }
+      },
+      "CoreAccountEnabledEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Giden kutusu satırının kimliği (UUIDv7); yeniden yayımda değişmez."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.enabled"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Değişikliğin kaydedildiği an, UTC."
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.enabled:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı; olaylar arka plan işinden çıktığı için bugün yazılmaz."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreAccountEnabledData"
           }
         }
       }
