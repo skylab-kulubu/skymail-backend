@@ -43,6 +43,9 @@ const docTemplate = `{
                         "description": "The YK member who assigned it last, and when.",
                         "type": "string"
                     },
+                    "exchange": {
+                        "$ref": "#/components/schemas/addresses.Exchange"
+                    },
                     "exchange_confirmed_at": {
                         "description": "When a YK member said the alias was added in Exchange.",
                         "type": "string"
@@ -92,6 +95,35 @@ const docTemplate = `{
                             "released",
                             "available",
                             "removed"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "addresses.Exchange": {
+                "description": "The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null\nin manual mode, and when it has none): on its way, done, failed for\ngood with its reason (\"Exchange'e eklenemedi: …\"; POST\n…/exchange-retry), or expired.",
+                "properties": {
+                    "reason": {
+                        "enum": [
+                            "address_in_use",
+                            "primary_address",
+                            "invalid_alias",
+                            "expired",
+                            "undecryptable",
+                            "forbidden",
+                            "mailbox_not_found",
+                            "rejected"
+                        ],
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "pending",
+                            "published",
+                            "succeeded",
+                            "failed",
+                            "expired"
                         ],
                         "type": "string"
                     }
@@ -2121,7 +2153,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}": {
             "delete": {
-                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. Written to the audit log. Needs skymail:manage.",
+                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2202,7 +2234,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-exchange": {
             "post": {
-                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.",
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2310,7 +2342,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-removed": {
             "post": {
-                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. Written to the audit log. Needs skymail:manage.",
+                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2391,6 +2423,94 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "Say the alias is off Exchange",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/exchange-retry": {
+            "post": {
+                "description": "EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.exchange_manual, address.exchange_in_progress, address.no_exchange_work"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Send the address's Exchange command again",
                 "tags": [
                     "Addresses"
                 ]
@@ -2594,7 +2714,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/request-removal": {
             "post": {
-                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
+                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",

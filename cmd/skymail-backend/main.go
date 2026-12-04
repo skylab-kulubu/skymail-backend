@@ -23,6 +23,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -118,6 +119,14 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid events configuration")
 	}
+	// The aliases in Exchange (hub ticket 10): EXCHANGE_ALIAS_MODE manual
+	// (the default; the exchange plan and YK's confirmations) or auto (the
+	// Exchange worker, through RabbitMQ: needs EVENTS_ENABLED and
+	// SKYMAIL_EXCHANGE_COMMAND_KEY).
+	exchangeConfig, err := exchangesync.ConfigFromEnv(config.Value, eventsConfig.Enabled)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid Exchange alias configuration")
+	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
 	var clubEmail *clubemail.Client
@@ -205,10 +214,16 @@ func main() {
 	// rule and mode (SKYMAIL_MEMBERSHIP_CHECK) and its brake. The consumer
 	// connects in the background; a broker that is down holds nothing up.
 	// The hourly cleanup of consumed_events runs whatever the switch says.
-	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics)
+	exchange := startExchange(stop, exchangeConfig, eventsConfig, db, addressStore, members)
+	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics,
+		exchange.subscriptions()...)
 	// The person is told when their address becomes active or is released.
 	// The queue's age and every notice given up are on /v1/metrics.
 	noticeMetrics := notices.NewMetrics(db, time.Now, notifier != nil)
+	if exchange != nil {
+		// The Exchange commands' backlog on the same outbox families.
+		noticeMetrics.WithOutbox(exchangesync.OutboxSource(db))
+	}
 	if notifier != nil {
 		go notices.NewWorker(db, notifier, time.Now, log.Logger).WithMetrics(noticeMetrics).Run(stop, notices.Interval)
 	}
@@ -286,7 +301,7 @@ func main() {
 		ClubEmailMetrics:   clubEmailMetrics,
 		NoticeMetrics:      noticeMetrics,
 		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
-		EventsMetrics:      coreEvents,
+		EventsMetrics:      prometheusAll{coreEvents, exchange},
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -302,6 +317,7 @@ func main() {
 			// Its handlers stop and roll back before the pool closes; their
 			// deliveries go back to the queue.
 			{name: "the events consumer", close: coreEvents.wait},
+			{name: "the Exchange relay and sweeper", close: exchange.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
 		},

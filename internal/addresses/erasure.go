@@ -66,7 +66,7 @@ func EraseOwnerTx(ctx context.Context, tx pgx.Tx, sub string, now time.Time) (Er
 	for _, a := range owned {
 		switch a.State {
 		case StatePending:
-			restored, err := cancel(ctx, tx, a.Address)
+			restored, err := cancel(ctx, tx, a.Address, now)
 			if err != nil {
 				return out, err
 			}

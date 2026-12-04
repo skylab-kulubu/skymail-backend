@@ -145,6 +145,7 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/addresses/:address/release", manage, h.Release)
 		v1.Post("/addresses/:address/request-removal", manage, h.RequestRemoval)
 		v1.Post("/addresses/:address/confirm-removed", manage, h.ConfirmRemoved)
+		v1.Post("/addresses/:address/exchange-retry", manage, h.RetryExchange)
 		// Leaving YK does not release an address: YK answers (ticket 35).
 		v1.Post("/addresses/:address/release-question", manage, h.AnswerReleaseQuestion)
 		// The caller's own address: any SkyMail token, a role or none (any

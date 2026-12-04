@@ -159,6 +159,7 @@ func TestAddressRoutes(t *testing.T) {
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/release", ""},
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/request-removal", ""},
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/confirm-removed", ""},
+			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/exchange-retry", ""},
 			{"DELETE", "/v1/addresses/kagan.kivanc@yildizskylab.com", ""},
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/release-question", `{"answer": "keep"}`},
 		}
@@ -210,6 +211,18 @@ func TestAddressRoutes(t *testing.T) {
 		}
 		if status, body := c.do("GET", "/v1/me/address", subMember, ""); status != 200 || !strings.Contains(body, `"state":"pending"`) {
 			t.Fatalf("mine, pending: %d %s", status, body)
+		}
+		// EXCHANGE_ALIAS_MODE=manual (the default): no command, no exchange
+		// state, no retry.
+		if status, body := c.do("GET", "/v1/addresses", subYK, ""); status != 200 || !strings.Contains(body, `"exchange":null`) {
+			t.Fatalf("list in manual mode: %d %s", status, body)
+		}
+		if status, body := c.do("POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/exchange-retry", subYK, ""); status != 409 || !strings.Contains(body, "address.exchange_manual") {
+			t.Fatalf("retry in manual mode: %d %s", status, body)
+		}
+		var commands int
+		if err := db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM exchange_commands`).Scan(&commands); err != nil || commands != 0 {
+			t.Fatalf("commands in manual mode: %d %v", commands, err)
 		}
 		// The @ as the client may encode it.
 		if status, body := c.do("POST", "/v1/addresses/kagan.kivanc%40yildizskylab.com/confirm-exchange", subYK, ""); status != 200 || !strings.Contains(body, `"state":"active"`) {
@@ -423,7 +436,7 @@ func TestAddressRoutes(t *testing.T) {
 	t.Run("the API document lists the routes", func(t *testing.T) {
 		_, body := c.do("GET", "/docs/openapi.json", "", "")
 		for _, path := range []string{`"/v1/addresses"`, `"/v1/addresses/{address}/release"`, `"/v1/addresses/exchange-plan"`, `"/v1/me/address"`,
-			`"/v1/addresses/{address}/release-question"`} {
+			`"/v1/addresses/{address}/release-question"`, `"/v1/addresses/{address}/exchange-retry"`} {
 			if !strings.Contains(body, path) {
 				t.Errorf("missing %s", path)
 			}
