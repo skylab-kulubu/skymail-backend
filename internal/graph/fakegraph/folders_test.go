@@ -30,8 +30,11 @@ func TestMailboxSize(t *testing.T) {
 	archive := fake.AddFolder(fakegraph.FolderID(graph.FolderInbox), "Eski", false, 5_000)
 	fake.AddFolder(archive, "Daha eski", false, 7_000)
 	fake.AddFolder("", "Gizli", true, 11_000)
+	// A search folder is a view of others' messages: never counted.
+	fake.AddSearchFolder("", "Okunmamışlar", 99_000)
+	const expand = "singleValueExtendedProperties($filter=id eq 'Long 0x0E08')"
 
-	t.Run("every folder, child and hidden ones too", func(t *testing.T) {
+	t.Run("every mail folder, child and hidden ones too, search folders not", func(t *testing.T) {
 		got, err := client.MailboxSize(ctx, info)
 		message := int64(len("abc") + len("<p>1234</p>") + 1000)
 		if err != nil || got.Bytes != message+5_000+7_000+11_000 || got.Folders != 10 || got.Unsized != 0 {
@@ -42,22 +45,45 @@ func TestMailboxSize(t *testing.T) {
 			switch {
 			case strings.HasSuffix(r.Path, "/mailFolders"):
 				listed++
-				if r.Query.Get("includeHiddenFolders") != "true" {
-					t.Fatalf("listed without the hidden folders: %v", r.Query)
+				if r.Query.Get("includeHiddenFolders") != "true" || r.Query.Get("$expand") != expand {
+					t.Fatalf("listed without the hidden folders or the size: %v", r.Query)
 				}
 			case strings.HasSuffix(r.Path, "/childFolders"):
 				children++
+				if r.Query.Get("$expand") != expand {
+					t.Fatalf("children without the size: %v", r.Query)
+				}
 			case strings.Contains(r.Path, "/mailFolders/"):
 				sized++
-				if r.Query.Get("$expand") != "singleValueExtendedProperties($filter=id eq 'Long 0x0E08')" {
+			}
+		}
+		// Two runs, two of this one's folders with children (Inbox, Eski);
+		// the lists carry the sizes: no folder read alone.
+		if listed != 2 || children != 2 || sized != 0 {
+			t.Fatalf("listed %d, children %d, sized %d", listed, children, sized)
+		}
+	})
+
+	t.Run("a list without the sizes: each folder's own GET", func(t *testing.T) {
+		fake.ListNoSizes(true)
+		defer fake.ListNoSizes(false)
+		before := len(fake.Requests())
+		got, err := client.MailboxSize(ctx, info)
+		message := int64(len("abc") + len("<p>1234</p>") + 1000)
+		if err != nil || got.Bytes != message+5_000+7_000+11_000 || got.Folders != 10 || got.Unsized != 0 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		sized := 0
+		for _, r := range fake.Requests()[before:] {
+			if strings.Contains(r.Path, "/mailFolders/") && !strings.HasSuffix(r.Path, "/childFolders") {
+				sized++
+				if r.Query.Get("$expand") != expand {
 					t.Fatalf("expand %q", r.Query.Get("$expand"))
 				}
 			}
 		}
-		// Two runs: the first read 7 folders, this one 10, two of them
-		// with children (Inbox, Eski).
-		if listed != 2 || children != 2 || sized != 17 {
-			t.Fatalf("listed %d, children %d, sized %d", listed, children, sized)
+		if sized != 10 {
+			t.Fatalf("%d folders read alone", sized)
 		}
 	})
 

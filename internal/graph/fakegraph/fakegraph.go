@@ -92,6 +92,9 @@ type Server struct {
 	// unsized the folders that answer no size (Unsized).
 	folders []*folder
 	unsized map[string]bool
+	// listNoSizes: folder lists do not expand the size property (each
+	// folder's own GET still does).
+	listNoSizes bool
 	// graphLikeIDs: new attachments get ids as Graph's are, base64 with
 	// "+", "/" and "=" in them.
 	graphLikeIDs bool
@@ -101,7 +104,7 @@ type Server struct {
 // whether it is hidden, and the bytes it holds beyond its messages.
 type folder struct {
 	id, name, parent string
-	hidden           bool
+	hidden, search   bool
 	extra            int64
 }
 
@@ -114,6 +117,34 @@ func (s *Server) AddFolder(parent, name string, hidden bool, extra int64) string
 	id := "fake-folder-x" + strconv.Itoa(len(s.folders)+1)
 	s.folders = append(s.folders, &folder{id: id, name: name, parent: parent, hidden: hidden, extra: extra})
 	return id
+}
+
+// AddSearchFolder adds a search folder (mailSearchFolder) under parent: a
+// view of other folders' messages, which answers a size (theirs) too.
+func (s *Server) AddSearchFolder(parent, name string, size int64) string {
+	id := s.AddFolder(parent, name, false, size)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folders[len(s.folders)-1].search = true
+	return id
+}
+
+// ListNoSizes makes folder lists answer without the size property, as a
+// Graph that expands it only on a folder's own GET would.
+func (s *Server) ListNoSizes(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listNoSizes = on
+}
+
+// sizeProperty is folder f's PidTagMessageSizeExtended as Graph answers an
+// $expand of it (the tag in lower case, no leading zero); nil when f
+// answers none or expand does not ask for it.
+func (s *Server) sizeProperty(f *folder, expand string) []map[string]string {
+	if !strings.Contains(expand, "singleValueExtendedProperties") || !strings.Contains(expand, graph.FolderSizeProperty) || s.unsized[f.id] {
+		return nil
+	}
+	return []map[string]string{{"id": "Long 0xe08", "value": strconv.FormatInt(s.folderBytes(f), 10)}}
 }
 
 // Unsized makes folder id answer without its size (PidTagMessageSizeExtended).
@@ -174,7 +205,14 @@ func (s *Server) listFolders(w http.ResponseWriter, r *http.Request, parent stri
 				children++
 			}
 		}
-		list = append(list, map[string]any{"id": f.id, "displayName": f.name, "childFolderCount": children, "isHidden": f.hidden})
+		entry := map[string]any{"id": f.id, "displayName": f.name, "childFolderCount": children, "isHidden": f.hidden}
+		if f.search {
+			entry["@odata.type"] = "#microsoft.graph.mailSearchFolder"
+		}
+		if p := s.sizeProperty(f, q.Get("$expand")); p != nil && !s.listNoSizes {
+			entry["singleValueExtendedProperties"] = p
+		}
+		list = append(list, entry)
 	}
 	skip, _ := strconv.Atoi(q.Get("$skiptoken"))
 	top, err := strconv.Atoi(q.Get("$top"))
@@ -671,10 +709,8 @@ func (s *Server) folder(w http.ResponseWriter, r *http.Request, name string) {
 			continue
 		}
 		out := map[string]any{"id": f.id, "displayName": f.name}
-		if expand := r.URL.Query().Get("$expand"); strings.Contains(expand, "singleValueExtendedProperties") &&
-			strings.Contains(expand, graph.FolderSizeProperty) && !s.unsized[f.id] {
-			// Graph answers the tag as it keeps it: lower case, no leading zero.
-			out["singleValueExtendedProperties"] = []map[string]string{{"id": "Long 0xe08", "value": strconv.FormatInt(s.folderBytes(f), 10)}}
+		if p := s.sizeProperty(f, r.URL.Query().Get("$expand")); p != nil {
+			out["singleValueExtendedProperties"] = p
 		}
 		writeJSON(w, http.StatusOK, out)
 		return

@@ -147,8 +147,12 @@ func (j *Job) Run(ctx context.Context, interval time.Duration) {
 			return
 		}
 		if err != nil {
-			j.logger.Warn().Str("event", "mailbox_size_failed").Str("error", reader.FailureClass(err)).
-				Msg("info@'s size was not measured; it is tried again")
+			class := reader.FailureClass(err)
+			if errors.Is(err, ErrNoSize) {
+				class = "no_size"
+			}
+			j.logger.Warn().Str("event", "mailbox_size_failed").Str("error", class).
+				Msg("info@'s size was not measured; the last measurement stays, it is tried again")
 		}
 		select {
 		case <-ctx.Done():
@@ -218,12 +222,20 @@ func (j *Job) Tick(ctx context.Context) (ran bool, report Report, err error) {
 	return true, report, err
 }
 
+// ErrNoSize: Graph answered no folder's size (no folder, or none with the
+// property): no measurement, the last one stays, the run failed.
+var ErrNoSize = errors.New("mailbox size: no folder answered a size")
+
 // Measure measures info@ at now, keeps it and, in a higher band than YK
-// was last told of, queues YK's notices, all in one transaction.
+// was last told of, queues YK's notices, all in one transaction. A
+// measurement without a single sized folder is none (ErrNoSize).
 func (j *Job) Measure(ctx context.Context, now time.Time) (Report, error) {
 	size, err := j.graph.MailboxSize(ctx, j.mailbox)
 	if err != nil {
 		return Report{}, err
+	}
+	if size.Folders == 0 || size.Unsized >= size.Folders {
+		return Report{Folders: size.Folders, Unsized: size.Unsized}, ErrNoSize
 	}
 	r := Report{Bytes: size.Bytes, Quota: j.cfg.QuotaBytes, Folders: size.Folders, Unsized: size.Unsized}
 	r.Percent = int(min(size.Bytes*100/j.cfg.QuotaBytes, 1000))

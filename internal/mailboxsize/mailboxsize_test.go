@@ -279,6 +279,23 @@ func TestMeasurement(t *testing.T) {
 		}
 	})
 
+	t.Run("no folder with a size: the run failed, the last measurement stays", func(t *testing.T) {
+		for i, size := range []graph.MailboxSize{{Folders: 12, Unsized: 12}, {}} {
+			day(8 + i)
+			measured.size = size
+			if ran, _, err := job.Tick(ctx); !ran || !errors.Is(err, mailboxsize.ErrNoSize) {
+				t.Fatalf("%+v: %v %v", size, ran, err)
+			}
+			var bytes int64
+			var unsized int
+			if err := db.Pool.QueryRow(ctx, `SELECT size_bytes, unsized_folders FROM mailbox_size WHERE mailbox = $1`, addresses.Mailbox).Scan(&bytes, &unsized); err != nil ||
+				bytes != 10*gb || unsized != 3 {
+				t.Fatalf("overwritten: %d %d %v", bytes, unsized, err)
+			}
+		}
+		measured.size = graph.MailboxSize{Bytes: 10 * gb, Folders: 12, Unsized: 3}
+	})
+
 	t.Run("metrics: the last measurement, from the database", func(t *testing.T) {
 		var b strings.Builder
 		mailboxsize.NewMetrics(db.Pool, addresses.Mailbox, 80).Write(ctx, &b)
@@ -292,7 +309,7 @@ func TestMeasurement(t *testing.T) {
 		}
 		b.Reset()
 		metrics.Write(ctx, &b)
-		if !strings.Contains(b.String(), `skymail_mailbox_size_runs_total{result="failed"} 1`) || !strings.Contains(b.String(), `skymail_mailbox_size_runs_total{result="ok"} 8`) {
+		if !strings.Contains(b.String(), `skymail_mailbox_size_runs_total{result="failed"} 3`) || !strings.Contains(b.String(), `skymail_mailbox_size_runs_total{result="ok"} 8`) {
 			t.Fatalf("%s", b.String())
 		}
 	})
