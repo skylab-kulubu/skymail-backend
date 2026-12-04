@@ -30,7 +30,8 @@ type coreEventsRun struct {
 // it needs CORE_URL (members): without it no person can be asked, and SkyMail
 // does not start.
 func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Pool, store *addresses.Store,
-	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics) *coreEventsRun {
+	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics,
+	more ...events.Subscription) *coreEventsRun {
 	logf := eventsLogf
 	records := events.NewPostgres(db)
 	run := &coreEventsRun{cleanup: events.NewRetention(records, logf)}
@@ -51,6 +52,13 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 	run.consumer = consumer
 	if err := run.consumer.Subscribe(run.handler.Subscription()); err != nil {
 		log.Fatal().Err(err).Msg("core's member events")
+	}
+	// The other queues on the same consumer: the Exchange worker's results
+	// (skymail.alias) in EXCHANGE_ALIAS_MODE=auto.
+	for _, s := range more {
+		if err := run.consumer.Subscribe(s); err != nil {
+			log.Fatal().Err(err).Str("queue", s.Queue).Msg("events")
+		}
 	}
 	run.stopped = append(run.stopped, run.consumer.Run(ctx))
 	log.Info().Str("events", config.String()).Str("queue", coreevents.Queue).Str("membership_check", string(membershipConfig.Mode)).

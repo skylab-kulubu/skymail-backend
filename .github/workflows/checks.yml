@@ -86,9 +86,11 @@ jobs:
                 echo "$head_sha"
                 return 0
               fi
+              # Success is filtered with jq, not the API's status= filter: that list leaves some green runs out
+              # for hours (2026-12-04: a tested main run was missing, so a production push rebuilt instead of promoting).
             done < <(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs" \
-              -f branch=main -f event=push -f status=success -f per_page=50 \
-              --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+              -f branch=main -f event=push -f per_page=50 \
+              --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | "\(.id) \(.head_sha)"')
             return 1
           }
 
@@ -162,6 +164,12 @@ jobs:
         run: |
           npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
           node scripts/asyncapi/check.cjs asyncapi.json exchange-worker/asyncapi.json
+          # The Exchange commands and results both ways (consumer-driven,
+          # e-skylab's contracts.cjs rule): the backend's commands against
+          # the worker's receive, the worker's results against the
+          # backend's receive, and each receive example against the send.
+          node scripts/asyncapi/pair.cjs asyncapi.json#sendAliasCommands exchange-worker/asyncapi.json#receiveAliasCommands
+          node scripts/asyncapi/pair.cjs exchange-worker/asyncapi.json#sendAliasResults asyncapi.json#receiveAliasResults
           node scripts/asyncapi/upstream.cjs contracts/producers.json
 
       # docs/ is generated from the code's annotations (make docs); a change to

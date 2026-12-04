@@ -196,6 +196,11 @@ type Address struct {
 	// adres başka bir hesapta"); null for the other states, and while the
 	// sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
 	AccountSync *AccountSync `json:"account_sync"`
+	// The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null
+	// in manual mode, and when it has none): on its way, done, failed for
+	// good with its reason ("Exchange'e eklenemedi: …"; POST
+	// …/exchange-retry), or expired.
+	Exchange *Exchange `json:"exchange"`
 }
 
 // ReleaseQuestion is YK's open question about an active address whose

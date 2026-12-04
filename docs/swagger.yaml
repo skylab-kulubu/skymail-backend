@@ -1,11 +1,6 @@
 components:
   schemas:
     addresses.AccountSync:
-      description: |-
-        Active: how far it is written to the owner's account as their Club
-        e-mail (the Adresler screen's "Hesaba yazılıyor", "Hesaba yazılamadı:
-        adres başka bir hesapta"); null for the other states, and while the
-        sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
       properties:
         error_class:
           description: |-
@@ -26,6 +21,11 @@ components:
       properties:
         account_sync:
           $ref: '#/components/schemas/addresses.AccountSync'
+          description: |-
+            Active: how far it is written to the owner's account as their Club
+            e-mail (the Adresler screen's "Hesaba yazılıyor", "Hesaba yazılamadı:
+            adres başka bir hesapta"); null for the other states, and while the
+            sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
         address:
           example: kagan.kivanc@yildizskylab.com
           type: string
@@ -34,6 +34,13 @@ components:
         assigned_by:
           description: The YK member who assigned it last, and when.
           type: string
+        exchange:
+          $ref: '#/components/schemas/addresses.Exchange'
+          description: |-
+            The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null
+            in manual mode, and when it has none): on its way, done, failed for
+            good with its reason ("Exchange'e eklenemedi: …"; POST
+            …/exchange-retry), or expired.
         exchange_confirmed_at:
           description: When a YK member said the alias was added in Exchange.
           type: string
@@ -61,6 +68,9 @@ components:
           type: string
         release_question:
           $ref: '#/components/schemas/addresses.ReleaseQuestion'
+          description: |-
+            The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
+            when there is none.
         released_at:
           description: When it was released, and until when nobody else may be given
             it.
@@ -82,6 +92,24 @@ components:
           - released
           - available
           - removed
+          type: string
+      type: object
+    addresses.Exchange:
+      properties:
+        reason:
+          enum:
+          - address_in_use
+          - primary_address
+          - invalid_alias
+          - rejected
+          type: string
+        state:
+          enum:
+          - pending
+          - published
+          - succeeded
+          - failed
+          - expired
           type: string
       type: object
     addresses.ExchangePlan:
@@ -124,9 +152,6 @@ components:
           type: string
       type: object
     addresses.ReleaseQuestion:
-      description: |-
-        The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
-        when there is none.
       properties:
         id:
           type: integer
@@ -294,6 +319,30 @@ components:
           example: 4
           type: integer
       type: object
+    handlers.ExchangeCommandRecord:
+      properties:
+        address:
+          description: The club address to add to info@ as an alias or to take off.
+          example: ad.soyad@yildizskylab.com
+          type: string
+        expires_at:
+          description: After this the worker does not apply it.
+          type: string
+        id:
+          description: 'The command''s id: its CloudEvents id on RabbitMQ.'
+          format: uuid
+          type: string
+        operation:
+          description: add or remove.
+          enum:
+          - add
+          - remove
+          type: string
+        version:
+          description: The address's command sequence; the result carries it back.
+          example: 3
+          type: integer
+      type: object
     handlers.MessageDetail:
       properties:
         assigned_to:
@@ -441,6 +490,7 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: Body is the sender's own text; the original goes below it.
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -860,7 +910,6 @@ components:
           type: string
       type: object
     send.Body:
-      description: Body is the sender's own text; the original goes below it.
       properties:
         content:
           example: <p>Merhaba</p>
@@ -996,9 +1045,6 @@ components:
           type: string
       type: object
     send.DraftAnswers:
-      description: |-
-        Answers (a new draft only): the draft is a reply, a reply to all or a
-        forward of a message the caller sees.
       properties:
         message_id:
           example: 42
@@ -1052,6 +1098,7 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: Body is the draft's body as saved (made safe when it was).
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1142,6 +1189,9 @@ components:
       properties:
         answers:
           $ref: '#/components/schemas/send.DraftAnswers'
+          description: |-
+            Answers (a new draft only): the draft is a reply, a reply to all or a
+            forward of a message the caller sees.
         bcc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1149,6 +1199,12 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: |-
+            Body: HTML made safe on the server (the allow-list of a sent body)
+            or text: the person's text alone. At most 1 MB when a quote goes
+            below it as it is sent (quote reply or forward); else MaxDraftBody (a
+            draft made before ticket 24 has its quote in it). Left out, or the
+            same as the one last written, the body is not saved again.
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1289,12 +1345,13 @@ components:
     OAuth2Application:
       description: 'Keycloak client credentials. The "scopes" are client roles of
         skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase
-        is core-erasure''s. The token must be a service account''s (client_id = azp);
-        a person''s token is refused.'
+        is core-erasure''s, skymail:exchange is skymail-exchange-worker''s. The token
+        must be a service account''s (client_id = azp); a person''s token is refused.'
       flows:
         clientCredentials:
           scopes:
             skymail:account:erase: ""
+            skymail:exchange: ""
           tokenUrl: https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token
       type: oauth2
 externalDocs:
@@ -1362,11 +1419,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AccountErasureCommand'
-                description: The command
-                summary: command
+              $ref: '#/components/schemas/handlers.AccountErasureCommand'
+              description: The command
+              summary: command
         description: The command
         required: true
       responses:
@@ -1507,11 +1562,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignRequest'
-                description: Address and person
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignRequest'
+              description: Address and person
+              summary: body
         description: Address and person
         required: true
       responses:
@@ -1569,8 +1622,9 @@ paths:
         (its alias was never confirmed in Exchange; a typo is not quarantined); if
         the wizard did add the alias, mail to it is unowned until the address is given
         again. An address given again from released, available or removed goes back
-        to that state as it was, quarantine and removal request included. Written
-        to the audit log. Needs skymail:manage.
+        to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto
+        an add command never sent is superseded; one that may have reached Exchange
+        is followed by a remove. Written to the audit log. Needs skymail:manage.
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1624,7 +1678,9 @@ paths:
         The owner is asked of core again: no longer a Member (or erased, being erased,
         sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment
         with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable
-        with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.'
+        with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange
+        worker''s result takes this same step by itself; confirming by hand supersedes
+        the command still on its way. Written to the audit log. Needs skymail:manage.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1690,8 +1746,10 @@ paths:
   /v1/addresses/{address}/confirm-removed:
     post:
       description: 'released or available, with removal asked for → removed: mail
-        to it bounces. A quarantine still running is kept. Written to the audit log.
-        Needs skymail:manage.'
+        to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto
+        the Exchange worker''s result takes this same step by itself; confirming by
+        hand supersedes the command still on its way. Written to the audit log. Needs
+        skymail:manage.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1740,6 +1798,66 @@ paths:
       security:
       - BearerAuth: []
       summary: Say the alias is off Exchange
+      tags:
+      - Addresses
+  /v1/addresses/{address}/exchange-retry:
+    post:
+      description: 'EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last
+        one failed for good (exchange.state failed, e.g. address_in_use once the other
+        recipient was put right) or expired: added to info@ for a pending address,
+        taken off for a released or available one whose removal was asked for. 409
+        address.exchange_manual in manual mode (use the exchange plan and confirm-exchange
+        or confirm-removed), address.exchange_in_progress while a command is on its
+        way, address.no_exchange_work when the address needs nothing in Exchange.
+        Written to the audit log. Needs skymail:manage.'
+      parameters:
+      - description: The club address
+        example: kagan.kivanc@yildizskylab.com
+        in: path
+        name: address
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/addresses.Address'
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: address.invalid
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: address.not_found
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: address.exchange_manual, address.exchange_in_progress, address.no_exchange_work
+      security:
+      - BearerAuth: []
+      summary: Send the address's Exchange command again
       tags:
       - Addresses
   /v1/addresses/{address}/release:
@@ -1823,11 +1941,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AnswerRequest'
-                description: The answer
-                summary: body
+              $ref: '#/components/schemas/handlers.AnswerRequest'
+              description: The answer
+              summary: body
         description: The answer
         required: true
       responses:
@@ -1875,8 +1991,10 @@ paths:
   /v1/addresses/{address}/request-removal:
     post:
       description: 'For a released or available address (optional; SPEC §5): the exchange
-        plan lists it for removal until confirm-removed. Asking again changes nothing.
-        Release an active address first. Written to the audit log. Needs skymail:manage.'
+        plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto
+        the Exchange worker takes the alias off and its result makes the address removed.
+        Asking again changes nothing. Release an active address first. Written to
+        the audit log. Needs skymail:manage.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1971,11 +2089,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SuggestRequest'
-                description: Names
-                summary: body
+              $ref: '#/components/schemas/handlers.SuggestRequest'
+              description: Names
+              summary: body
         description: Names
         required: true
       responses:
@@ -2008,6 +2124,78 @@ paths:
       summary: Suggest club addresses for a name
       tags:
       - Addresses
+  /v1/exchange-commands/{id}:
+    get:
+      description: 'Application permission (ADR 0101, e-skylab ADR 0104): only skymail-exchange-worker''s
+        service account token (client credentials; client_id = azp = skymail-exchange-worker)
+        issued for skymail with SkyMail''s role skymail:exchange may call it; a person''s
+        token is refused with 403 whatever roles it holds. The claim check: an Exchange
+        command on RabbitMQ carries its id, version and expiry alone, and the worker
+        reads here the address it is about. Only a live command answers (pending or
+        published, its expires_at not passed); an answered, taken back or out of date
+        one is 410, so the worker applies nothing and sends no result. Each caller
+        has 600 calls a minute (429). Errors are RFC 7807 problems with a fixed code;
+        the logs carry the id and the code, never the address.'
+      parameters:
+      - description: 'The command''s id (UUID): its cloudEvents_id'
+        in: path
+        name: id
+        required: true
+        schema:
+          type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handlers.ExchangeCommandRecord'
+          description: OK
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'exchange_command_unauthorized: no token, or one not proven'
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'exchange_command_forbidden: not skymail-exchange-worker''s
+            service account, not for skymail, or without skymail:exchange (a person''s
+            token included)'
+        "404":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'exchange_command_not_found: no such command (or the id is
+            no UUID)'
+        "410":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'exchange_command_gone: answered, taken back or out of date'
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: exchange_command_rate_limited
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: token_keys_unavailable, exchange_command_unavailable (with
+            Retry-After)
+      security:
+      - OAuth2Application:
+        - skymail:exchange
+      summary: Read an Exchange command's record (the Exchange worker)
+      tags:
+      - Service
   /v1/me:
     get:
       description: 'The caller as SkyMail sees them: Keycloak subject, name and SkyMail
@@ -2180,11 +2368,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What the draft says (revision and quote are a save's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What the draft says (revision and quote are a save's)
+              summary: body
         description: What the draft says (revision and quote are a save's)
         required: true
       responses:
@@ -2404,11 +2590,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What changes (answers is a new draft's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What changes (answers is a new draft's)
+              summary: body
         description: What changes (answers is a new draft's)
         required: true
       responses:
@@ -2502,12 +2686,15 @@ paths:
           type: integer
       requestBody:
         content:
-          application/x-www-form-urlencoded:
-            schema:
-              title: attachments
-              type: file
           multipart/form-data:
             schema:
+              properties:
+                attachments:
+                  description: The files (one part each)
+                  format: binary
+                  type: string
+              required:
+              - attachments
               type: object
         description: The files (one part each)
         required: true
@@ -2832,12 +3019,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SendRequest'
-                description: 'The message (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.SendRequest'
+              description: 'The message (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3209,12 +3394,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The forward (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The forward (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3392,12 +3575,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The reply (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The reply (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3508,12 +3689,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The reply (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The reply (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3608,11 +3787,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.BatchRequest'
-                description: The change and the messages
-                summary: body
+              $ref: '#/components/schemas/handlers.BatchRequest'
+              description: The change and the messages
+              summary: body
         description: The change and the messages
         required: true
       responses:
@@ -3693,11 +3870,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.PreferenceRequest'
-                description: The choice
-                summary: body
+              $ref: '#/components/schemas/handlers.PreferenceRequest'
+              description: The choice
+              summary: body
         description: The choice
         required: true
       responses:
@@ -3977,11 +4152,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SignatureRequest'
-                description: The signature
-                summary: body
+              $ref: '#/components/schemas/handlers.SignatureRequest'
+              description: The signature
+              summary: body
         description: The signature
         required: true
       responses:
@@ -4778,11 +4951,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What the draft says (revision and quote are a save's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What the draft says (revision and quote are a save's)
+              summary: body
         description: What the draft says (revision and quote are a save's)
         required: true
       responses:
@@ -4998,12 +5169,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What changes and the revision it changes (answers is
-                  a new draft's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What changes and the revision it changes (answers is a
+                new draft's)
+              summary: body
         description: What changes and the revision it changes (answers is a new draft's)
         required: true
       responses:
@@ -5094,12 +5263,15 @@ paths:
           type: integer
       requestBody:
         content:
-          application/x-www-form-urlencoded:
-            schema:
-              title: attachments
-              type: file
           multipart/form-data:
             schema:
+              properties:
+                attachments:
+                  description: The files (one part each)
+                  format: binary
+                  type: string
+              required:
+              - attachments
               type: object
         description: The files (one part each)
         required: true
@@ -5384,12 +5556,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SendRequest'
-                description: The message (JSON; in multipart/form-data the part message,
-                  with parts attachments)
-                summary: message
+              $ref: '#/components/schemas/handlers.SendRequest'
+              description: The message (JSON; in multipart/form-data the part message,
+                with parts attachments)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -5602,11 +5772,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignmentRequest'
-                description: The addresses
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignmentRequest'
+              description: The addresses
+              summary: body
         description: The addresses
         required: true
       responses:
@@ -5795,11 +5963,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The forward (to is required)
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The forward (to is required)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -5920,11 +6086,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -6000,11 +6164,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The reply
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The reply
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -6074,11 +6236,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignmentRequest'
-                description: The addresses
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignmentRequest'
+              description: The addresses
+              summary: body
         description: The addresses
         required: true
       responses:
@@ -6126,11 +6286,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.BatchRequest'
-                description: The change and the ids
-                summary: body
+              $ref: '#/components/schemas/handlers.BatchRequest'
+              description: The change and the ids
+              summary: body
         description: The change and the ids
         required: true
       responses:
@@ -6186,11 +6344,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReassignRequest'
-                description: The leaver and the successor
-                summary: body
+              $ref: '#/components/schemas/handlers.ReassignRequest'
+              description: The leaver and the successor
+              summary: body
         description: The leaver and the successor
         required: true
       responses:
@@ -6519,11 +6675,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SignatureRequest'
-                description: The signature
-                summary: body
+              $ref: '#/components/schemas/handlers.SignatureRequest'
+              description: The signature
+              summary: body
         description: The signature
         required: true
       responses:
