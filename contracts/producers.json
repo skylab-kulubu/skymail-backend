@@ -1,0 +1,10 @@
+{
+  "_aciklama": [
+    "Yayıncıların AsyncAPI belgelerinin kopyaları (ADR-0071 eki 2026-12-04, consumer-driven sözleşme; core-backend'in contracts/producers.json kalıbı): internal/coreevents'in TestProducerExamplesAreReadBySkyMail testi yayıncının core.events örneklerini SkyMail'in çözücüsünden ve işleyicisinden geçirir.",
+    "sha256: kopyanın özeti. PR'da scripts/asyncapi/upstream.cjs kopyayı bu özetle çevrimdışı karşılaştırır; e-skylab'ın gece işi yayıncının main'indeki dosyanın özetiyle karşılaştırır, farklıysa kırmızıdır: kopya ve özet birlikte güncellenir.",
+    "queue: örneklerin SkyMail'de düştüğü kuyruk."
+  ],
+  "producers": [
+    { "file": "core.asyncapi.json", "repo": "skylab-kulubu/core-backend", "path": "asyncapi.json", "sha256": "0b2c88bf63ed5074d91b3177b062147a283d9997b1808c98026cfa12fc5543fd", "queue": "skymail.core" }
+  ]
+}

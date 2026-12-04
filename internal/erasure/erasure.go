@@ -50,6 +50,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
@@ -161,6 +162,13 @@ func (s *Service) Erase(ctx context.Context, c Command) (Receipt, error) {
 	// them from now on, whatever the steps below do.
 	for _, f := range s.forget {
 		f.Forget(c.Subject)
+	}
+	// The person may use SkyMail no more, from before the first thing is
+	// erased (accessgate; core.account.erasure_started may have done it
+	// already): no write of theirs lands after their erasure, whatever
+	// token they still hold.
+	if err := accessgate.Block(ctx, s.db, c.Subject, accessgate.SourceErasureCommand, s.now()); err != nil {
+		return Receipt{}, err
 	}
 	if err := s.eraseDrafts(ctx, c); err != nil {
 		return Receipt{}, err

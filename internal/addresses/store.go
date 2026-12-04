@@ -119,11 +119,18 @@ type Filter struct {
 // List is every address f keeps, by address, with its open release
 // question.
 func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
+	return s.ListIn(ctx, s.db, f)
+}
+
+// ListIn is List read through q: a transaction that must not wait for a
+// second pooled connection (core's member events, read in the consumed
+// event's transaction).
+func (s *Store) ListIn(ctx context.Context, q Querier, f Filter) ([]Address, error) {
 	states := f.States
 	if len(states) == 0 {
 		states = States
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+columns+` FROM addresses a
+	rows, err := q.Query(ctx, `SELECT `+columns+` FROM addresses a
 		WHERE state = ANY($1)
 			AND ($2::boolean IS NULL OR in_yk = $2)
 			AND (NOT $3 OR EXISTS (SELECT 1 FROM release_questions q WHERE q.address = a.address AND q.answered_at IS NULL))
@@ -135,19 +142,28 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	return list, s.decorate(ctx, list)
+	return list, s.decorateIn(ctx, q, list)
 }
 
 // decorate puts on each of list its open release question and, when it is
 // active and the sync writes, how far it is written to its owner's account.
 func (s *Store) decorate(ctx context.Context, list []Address) error {
-	if err := withQuestions(ctx, s.db, list); err != nil {
+	return s.decorateIn(ctx, s.db, list)
+}
+
+func (s *Store) decorateIn(ctx context.Context, q Querier, list []Address) error {
+	if err := withQuestions(ctx, q, list); err != nil {
 		return err
+	}
+	if ExchangeAutoOn() {
+		if err := withExchange(ctx, q, list); err != nil {
+			return err
+		}
 	}
 	if !s.accountSync {
 		return nil
 	}
-	return withSync(ctx, s.db, list)
+	return withSync(ctx, q, list)
 }
 
 // withQuestions puts on each of list its open release question.
@@ -322,7 +338,7 @@ func (s *Store) assign(ctx context.Context, actor, address, owner string, m *Mem
 		if state == StateActive {
 			return becameActive(ctx, tx, address, owner, now)
 		}
-		return nil
+		return becamePending(ctx, tx, address, now)
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -353,7 +369,16 @@ func (s *Store) ConfirmMember(ctx context.Context, actor, address, owner string,
 // confirm is ConfirmMember; m nil (the tests alone) keeps no answer of
 // core's and owner "" takes the row's.
 func (s *Store) confirm(ctx context.Context, actor, address, owner string, m *Membership, now time.Time) (Address, error) {
-	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
+	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, confirmChange(ctx, address, owner, m, nil, now))
+}
+
+// confirmChange is confirm-exchange's transition, by hand or by the Exchange
+// worker's result (details names the command): the address becomes active
+// (becameActive: its stretch, the owner's notice, the club e-mail sync), and
+// the commands still on its way are settled (settleLive): the alias is in
+// Exchange.
+func confirmChange(ctx context.Context, address, owner string, m *Membership, details map[string]any, now time.Time) func(pgx.Tx, Address) (Address, map[string]any, error) {
+	return func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
 		if owner != "" && (current.OwnerSub == nil || *current.OwnerSub != owner) {
 			return Address{}, nil, wrongState(current, "owner changed")
 		}
@@ -369,8 +394,11 @@ func (s *Store) confirm(ctx context.Context, actor, address, owner string, m *Me
 		if err != nil {
 			return a, nil, err
 		}
-		return a, nil, becameActive(ctx, tx, address, *a.OwnerSub, now)
-	})
+		if err := confirmedIn(ctx, tx, address, now); err != nil {
+			return a, nil, err
+		}
+		return a, details, becameActive(ctx, tx, address, *a.OwnerSub, now)
+	}
 }
 
 // Cancel takes back a pending assignment. An address SkyMail never had
@@ -380,7 +408,7 @@ func (s *Store) confirm(ctx context.Context, actor, address, owner string, m *Me
 func (s *Store) Cancel(ctx context.Context, actor, address string) error {
 	_, err := s.step(ctx, actor, address, []string{StatePending}, ActionCancelled, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
 		details := map[string]any{"owner_sub": current.OwnerSub}
-		restored, err := cancel(ctx, tx, address)
+		restored, err := cancel(ctx, tx, address, time.Now())
 		if err == nil && restored != "" {
 			details["restored"] = restored
 		}
@@ -393,7 +421,10 @@ func (s *Store) Cancel(ctx context.Context, actor, address string) error {
 // row it was before (previous) comes back, owner and all, or the row goes.
 // It answers the state restored, "" when the row went. The restored state
 // is never pending or active, so it keeps nothing core said of an owner.
-func cancel(ctx context.Context, tx pgx.Tx, address string) (string, error) {
+func cancel(ctx context.Context, tx pgx.Tx, address string, now time.Time) (string, error) {
+	if err := pendingTakenBack(ctx, tx, address, now); err != nil {
+		return "", err
+	}
 	var restored string
 	err := tx.QueryRow(ctx, `
 		UPDATE addresses a SET (owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at,
@@ -454,22 +485,43 @@ func (s *Store) RequestRemoval(ctx context.Context, actor, address string, now t
 		a, err := scan(tx.QueryRow(ctx, `
 			UPDATE addresses SET removal_requested_at = $2, removal_requested_by = $3
 			WHERE address = $1 RETURNING `+columns, address, now, actor))
-		return a, nil, err
+		if err != nil {
+			return a, nil, err
+		}
+		return a, nil, removalAsked(ctx, tx, address, now)
 	})
 }
 
 // ConfirmRemoved marks an address whose removal was asked for removed: a YK
 // member says the alias is off Exchange. A quarantine still running is kept.
 func (s *Store) ConfirmRemoved(ctx context.Context, actor, address string, now time.Time) (Address, error) {
-	return s.step(ctx, actor, address, []string{StateReleased, StateAvailable}, ActionRemoved, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
+	return s.step(ctx, actor, address, []string{StateReleased, StateAvailable}, ActionRemoved, removedChange(ctx, address, nil, now))
+}
+
+// removedChange is confirm-removed's transition, by hand or by the Exchange
+// worker's result (details names the command): the address becomes removed,
+// and the commands still on its way are settled (settleLive): the alias is
+// off Exchange.
+func removedChange(ctx context.Context, address string, details map[string]any, now time.Time) func(pgx.Tx, Address) (Address, map[string]any, error) {
+	return func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
 		if current.RemovalRequestedAt == nil {
 			return Address{}, nil, wrongState(current, "removal not requested")
 		}
 		a, err := scan(tx.QueryRow(ctx, `
 			UPDATE addresses SET state = 'removed', removed_at = $2
 			WHERE address = $1 RETURNING `+columns, address, now))
-		return a, map[string]any{"from": current.State}, err
-	})
+		if err != nil {
+			return a, nil, err
+		}
+		if err := confirmedOff(ctx, tx, address, now); err != nil {
+			return a, nil, err
+		}
+		out := map[string]any{"from": current.State}
+		for k, v := range details {
+			out[k] = v
+		}
+		return a, out, nil
+	}
 }
 
 // EndQuarantines makes every released address whose quarantine is over at now
@@ -659,28 +711,35 @@ func (s *Store) step(ctx context.Context, actor, address string, from []string, 
 	change func(pgx.Tx, Address) (Address, map[string]any, error)) (Address, error) {
 	var out Address
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
-		current, err := lockRow(ctx, tx, address)
-		if err != nil {
-			return err
-		}
-		if !slices.Contains(from, current.State) {
-			return wrongState(current, "")
-		}
-		var details map[string]any
-		out, details, err = change(tx, current)
-		if errors.Is(err, errUnchanged) {
-			out = current
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: action, Target: address, Details: details})
+		var err error
+		out, err = stepIn(ctx, tx, actor, address, from, action, change)
+		return err
 	})
 	if err != nil {
 		return out, err
 	}
 	return s.withQuestion(ctx, out)
+}
+
+// stepIn is step in tx: the Exchange worker's results take the same steps
+// in the transaction that records the result as consumed.
+func stepIn(ctx context.Context, tx pgx.Tx, actor, address string, from []string, action string,
+	change func(pgx.Tx, Address) (Address, map[string]any, error)) (Address, error) {
+	current, err := lockRow(ctx, tx, address)
+	if err != nil {
+		return Address{}, err
+	}
+	if !slices.Contains(from, current.State) {
+		return Address{}, wrongState(current, "")
+	}
+	out, details, err := change(tx, current)
+	if errors.Is(err, errUnchanged) {
+		return current, nil
+	}
+	if err != nil {
+		return Address{}, err
+	}
+	return out, audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: action, Target: address, Details: details})
 }
 
 func wrongState(current Address, why string) error {

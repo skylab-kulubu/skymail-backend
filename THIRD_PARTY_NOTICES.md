@@ -42,18 +42,21 @@ SOFTWARE.
 | `internal/testpostgres/volume_test.go` | `internal/testpostgres/volume_test.go` | kopya |
 | `internal/middlewares/internal_route_guard.go` | `internal/middlewares/internal_route_guard.go` | kopya |
 | `db/migrations/embed.go` | `db/migrations/embed.go` | kopya |
-| `.github/workflows/release.yml` | `.github/workflows/release.yml` | kopya |
 | `internal/migrations/runner.go` | `internal/migrations/runner.go` | uyarlama |
 | `internal/migrations/config.go` | `internal/migrations/config.go` | uyarlama |
 | `internal/middlewares/auth.go` | `internal/middlewares/auth.go` | uyarlama |
+| `internal/oidc/keyset.go` (`jsonWebKey.publicKey`) | `internal/erasuretoken/verifier.go` | uyarlama |
 | `internal/config/config.go` | `internal/config/config.go` | uyarlama |
 | `pkg/validator/validator.go` | `pkg/validator/validator.go` | uyarlama |
 | `cmd/skymail-backend/serve.go` | `serve.go` | uyarlama |
 | `cmd/skymail-backend/healthcheck.go` | `healthcheck.go` | uyarlama |
 | `cmd/skymail-backend/routes.go` | `main.go` | uyarlama |
 | `.github/workflows/checks.yml` | `.github/workflows/checks.yml` | uyarlama |
+| `.github/workflows/release.yml` | `.github/workflows/release.yml` | uyarlama |
 | `Dockerfile` | `Dockerfile` | uyarlama |
 | `internal/graph/client.go` | `internal/bouncereader/graph.go` | uyarlama |
 | `internal/reader/reader.go` | `internal/bouncereader/reader.go` | uyarlama |
 | `internal/reader/config.go` | `internal/bouncereader/config.go` | uyarlama |
 | `internal/reader/lock.go` | `internal/database/bounce_reader.go` | uyarlama |
+| `internal/exchangeworker/config.go` (`decodeDER`) | `internal/msauth/msauth.go` | uyarlama |
+| `cmd/skymail-exchange-worker/main.go` (`healthcheck`) | `healthcheck.go` | uyarlama |
