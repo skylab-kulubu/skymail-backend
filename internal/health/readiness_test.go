@@ -295,3 +295,29 @@ func TestReadinessBoundsTheWaitOfACallerThatJoinsAPing(t *testing.T) {
 		t.Fatalf("the joining caller waited %s with a 200ms ping timeout", elapsed)
 	}
 }
+
+// A gate that answers an error (the token issuer check) is the answer:
+// before the database, which is not pinged for it; draining still wins.
+func TestReadinessGate(t *testing.T) {
+	db := &fakeDatabase{}
+	c := newClock()
+	var gateErr error
+	r := health.NewReadiness(db, health.Options{Now: c.Now, Logf: discard, Gate: func() error { return gateErr }})
+	if err := r.Check(context.Background()); err != nil || db.count() != 1 {
+		t.Fatalf("open gate: %v, %d pings", err, db.count())
+	}
+	gateErr = errors.New("oidc: the realm's discovery document names another issuer")
+	c.advance(time.Hour)
+	if err := r.Check(context.Background()); !errors.Is(err, gateErr) || db.count() != 1 {
+		t.Fatalf("closed gate: %v, %d pings", err, db.count())
+	}
+	gateErr = nil
+	if err := r.Check(context.Background()); err != nil {
+		t.Fatalf("open again: %v", err)
+	}
+	r.Drain()
+	gateErr = errors.New("x")
+	if err := r.Check(context.Background()); !errors.Is(err, health.ErrDraining) {
+		t.Fatalf("draining: %v", err)
+	}
+}
