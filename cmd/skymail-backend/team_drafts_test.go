@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
@@ -460,6 +461,44 @@ func TestTeamDrafts(t *testing.T) {
 		f.want(f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{"subject": "Kişisel yer var"}), 201, "")
 		if _, err := f.db.Pool.Exec(ctx, `DELETE FROM drafts WHERE graph_id LIKE 'doldurma-%'`); err != nil {
 			t.Fatal(err)
+		}
+	})
+
+	run("a send Graph throttled is tried again by the same key: one sent copy, a person's draft and the team's", func(t *testing.T) {
+		for _, c := range []struct {
+			base, sub string
+			team      bool
+		}{{"/v1/me/drafts", subYK, false}, {"/v1/team/drafts", subTeamOnly, true}} {
+			f.later()
+			subject := "Yoğun gönderim " + c.base
+			a := f.jsonRequest("POST", c.base, c.sub, map[string]any{"to": []map[string]string{{"address": sponsor}}, "subject": subject,
+				"body": map[string]string{"content": "<p>yoğun</p>"}})
+			f.want(a, 201, "")
+			d := a.draft(t)
+			sendPath := fmt.Sprintf("%s/%d/send?revision=%d", c.base, d.ID, d.Revision)
+			key := f.key()
+			t0 := f.clock
+			f.fake.FailNextOn("/send", 4, 429, "ApplicationThrottled", "1")
+			a = f.request("POST", sendPath, c.sub, map[string]string{"Idempotency-Key": key}, nil)
+			f.want(a, 503, "mail.graph_busy")
+			if !strings.Contains(a.body, `"retryable":true`) {
+				t.Fatalf("%s: %s", c.base, a.body)
+			}
+			// Still a draft (its send failed), marked by the failed send.
+			if f.count(`SELECT count(*) FROM drafts d JOIN sends s ON s.id = d.send_id WHERE d.id = $1 AND s.state = 'failed'`, d.ID) != 1 {
+				t.Fatalf("%s: not marked by the failed send", c.base)
+			}
+			f.clock = t0.Add(31 * time.Second)
+			a = f.request("POST", sendPath, c.sub, map[string]string{"Idempotency-Key": key}, nil)
+			f.want(a, 202, "")
+			s := a.send(t)
+			if s.State != send.StateSent || s.Attempts != 2 || len(f.sentCopies(subject)) != 1 ||
+				f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND send_id = $2`, d.ID, s.ID) != 1 {
+				t.Fatalf("%s: %s, %d copies", c.base, a.body, len(f.sentCopies(subject)))
+			}
+			if c.team && !strings.Contains(strings.Join(f.audits(send.AuditTeamSent), "\n"), fmt.Sprintf(`"draft_id": %d`, d.ID)) {
+				t.Fatal("the team's send is not in the audit log")
+			}
 		}
 	})
 }

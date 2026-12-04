@@ -13,6 +13,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
@@ -399,44 +400,57 @@ var ErrDraftBusy = apperrors.New("mail.draft_busy", "Taslak hâlâ kaydediliyor;
 // SkyMail's tasks (two during a rolling deploy): a session advisory lock on
 // a connection of its own, held while Graph does the change, so a save, an
 // attachment, a send and a delete of one draft never reach Graph together.
-// The next waits up to draftWait (ErrDraftBusy). The lock is released by
-// the returned func (the connection closed when the unlock fails).
+// The next waits up to draftWait (ErrDraftBusy), holding no connection
+// between its tries: one is taken from the pool for a try and kept only
+// once the lock is had. The lock is released by the returned func. A
+// connection that may still hold the lock (a try or the unlock failed, or
+// the unlock found no lock) is closed, never given back to the pool.
 func (s *Store) LockDraft(ctx context.Context, id int64) (func(), error) {
-	conn, err := s.db.Acquire(ctx)
-	if err != nil {
-		return nil, err
-	}
 	deadline := time.Now().Add(draftWait)
 	for {
+		conn, err := s.db.Acquire(ctx)
+		if err != nil {
+			return nil, err
+		}
 		var ok bool
 		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('skymail draft', $1))`, id).Scan(&ok); err != nil {
-			conn.Release()
+			closeConn(ctx, conn)
 			return nil, err
 		}
 		if ok {
-			break
+			return func() { s.unlockDraft(ctx, conn, id) }, nil
 		}
+		conn.Release()
 		if time.Now().After(deadline) {
-			conn.Release()
 			return nil, ErrDraftBusy
 		}
 		select {
 		case <-ctx.Done():
-			conn.Release()
 			return nil, ErrDraftBusy
-		case <-time.After(100 * time.Millisecond):
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
-	return func() {
-		uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
-		defer cancel()
-		if _, err := conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended('skymail draft', $1))`, id); err != nil {
-			// A connection that may still hold the lock is not given back.
-			_ = conn.Hijack().Close(uctx)
-			return
-		}
-		conn.Release()
-	}, nil
+}
+
+// unlockDraft releases LockDraft's lock of id held on conn, in time of its
+// own, and gives conn back only when the lock is known to be gone.
+func (s *Store) unlockDraft(ctx context.Context, conn *pgxpool.Conn, id int64) {
+	uctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	var released bool
+	if err := conn.QueryRow(uctx, `SELECT pg_advisory_unlock(hashtextextended('skymail draft', $1))`, id).Scan(&released); err != nil || !released {
+		closeConn(ctx, conn)
+		return
+	}
+	conn.Release()
+}
+
+// closeConn closes conn instead of giving it back to the pool (its session
+// may hold a lock).
+func closeConn(ctx context.Context, conn *pgxpool.Conn) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	defer cancel()
+	_ = conn.Hijack().Close(cctx)
 }
 
 // countDrafts is how many drafts owner (a person, or TeamOwner) has.
