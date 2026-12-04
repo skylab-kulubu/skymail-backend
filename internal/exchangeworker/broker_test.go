@@ -78,13 +78,13 @@ func TestBroker(t *testing.T) {
 	topology(t, broker)
 	config := events.Config{Enabled: true, Host: broker.Host, Port: broker.Port, Vhost: testrabbitmq.Vhost, Username: workerUser, Password: workerPassword}
 
-	key := commandKey(t, 5)
+	claims := exchangeworker.NewFakeClaims()
 	fake := exchangeworker.NewFake("info@yildizskylab.com")
 	log := &logs{}
 	publishing := amqppub.NewConnection(config, "skymail-exchange-worker-publisher")
 	t.Cleanup(publishing.Close)
 	metrics := exchangeworker.NewMetrics(fake.Up, publishing)
-	worker := exchangeworker.NewWorker(config, exchangecmd.Keyring{Current: key}, "yildizskylab.com", fake,
+	worker := exchangeworker.NewWorker(config, claims, "yildizskylab.com", fake,
 		amqppub.NewPublisher(publishing, exchangecmd.ResultExchange), amqppub.NewPublisher(publishing, exchangecmd.WorkerRetryExchange),
 		metrics, exchangeworker.Options{
 			RetryDelays: []time.Duration{10 * time.Millisecond, 10 * time.Millisecond},
@@ -102,9 +102,10 @@ func TestBroker(t *testing.T) {
 
 	send := func(op exchangecmd.Operation, address string, expires time.Time) exchangecmd.Command {
 		t.Helper()
-		c := exchangecmd.Command{ID: uuid.New(), Operation: op, Address: address, Version: 1,
+		c := exchangecmd.Command{ID: uuid.New(), Operation: op, Version: 1,
 			CreatedAt: time.Now(), ExpiresAt: expires}
-		routingKey, msg, err := exchangecmd.EncodeCommand(key, nil, c)
+		claims.Put(exchangecmd.Claim{ID: c.ID, Operation: op, Address: address, Version: 1})
+		routingKey, msg, err := exchangecmd.EncodeCommand(c)
 		if err != nil {
 			t.Fatal(err)
 		}

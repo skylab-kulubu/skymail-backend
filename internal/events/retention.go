@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/retention.go dosyasından kopyalanmıştır
+// Bu dosya skylab-kulubu/core-backend@1cf6fc74 internal/events/retention.go dosyasından kopyalanmıştır
 // (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events

@@ -17,6 +17,9 @@ const (
 	OutcomeFailed       = "failed"
 	OutcomeDelayed      = "delayed"
 	OutcomeDeadLettered = "dead_lettered"
+	// OutcomeStale: SkyMail said the command is no longer live (410);
+	// nothing applied, no result.
+	OutcomeStale = "stale"
 )
 
 // Why a delivery went to the DLQ (skymail_exchange_dead_lettered_total's).
@@ -25,12 +28,14 @@ const (
 	DLQNotACommand      = "not_a_command"
 	DLQRetriesExhausted = "retries_exhausted"
 	DLQRetryUnavailable = "retry_unavailable"
+	// DLQUnknownCommand: SkyMail has no record of the command (404).
+	DLQUnknownCommand = "unknown_command"
 )
 
 var (
 	metricTypes    = []string{"add", "remove", "unknown"}
-	metricOutcomes = []string{OutcomeDone, OutcomeAlready, OutcomeFailed, OutcomeDelayed, OutcomeDeadLettered}
-	dlqReasons     = []string{DLQInvalidEnvelope, DLQNotACommand, DLQRetriesExhausted, DLQRetryUnavailable}
+	metricOutcomes = []string{OutcomeDone, OutcomeAlready, OutcomeFailed, OutcomeDelayed, OutcomeDeadLettered, OutcomeStale}
+	dlqReasons     = []string{DLQInvalidEnvelope, DLQNotACommand, DLQRetriesExhausted, DLQRetryUnavailable, DLQUnknownCommand}
 	// durationBuckets are seconds, up to the bridge's 90 s bound.
 	durationBuckets = []float64{0.25, 0.5, 1, 2, 5, 10, 30, 60, 90}
 	publishTargets  = []string{"result", "retry"}

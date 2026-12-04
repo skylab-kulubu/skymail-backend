@@ -64,7 +64,7 @@ func fakePwsh(mode string) int {
 		say(map[string]any{"ready": false, "class": "auth", "permanent": false})
 		return 1
 	case "envcheck":
-		for _, name := range []string{"RABBITMQ_PASSWORD", exchangecmd.KeyEnv, exchangeworker.KeyEnv, exchangeworker.CertEnv} {
+		for _, name := range []string{"RABBITMQ_PASSWORD", exchangeworker.ClientSecretEnv, exchangeworker.KeyEnv, exchangeworker.CertEnv} {
 			if os.Getenv(name) != "" {
 				say(map[string]any{"ready": false, "class": "leak", "permanent": true})
 				return 1
@@ -201,7 +201,7 @@ func opClass(t *testing.T, err error) (string, bool) {
 func TestChildEnv(t *testing.T) {
 	got := exchangeworker.ChildEnv([]string{
 		"PATH=/usr/bin", "HOME=/home/app", "LANG=C.UTF-8", "POWERSHELL_TELEMETRY_OPTOUT=1", "DOTNET_gcServer=0",
-		"RABBITMQ_PASSWORD=x", "SKYMAIL_EXCHANGE_COMMAND_KEY=x", "SKYMAIL_EXCHANGE_COMMAND_KEY_PREVIOUS=x",
+		"RABBITMQ_PASSWORD=x", "KEYCLOAK_CLIENT_SECRET=x", "SKYMAIL_API_URL=x",
 		"EXO_CLIENT_KEY=x", "EXO_CLIENT_CERT=x", "EXO_APP_ID=x", "RABBITMQ_USERNAME=x",
 	})
 	want := []string{"PATH=/usr/bin", "HOME=/home/app", "LANG=C.UTF-8", "POWERSHELL_TELEMETRY_OPTOUT=1", "DOTNET_gcServer=0"}
@@ -237,7 +237,7 @@ func TestPwshBridge(t *testing.T) {
 
 	t.Run("the credentials go on the first line, no secret in the environment", func(t *testing.T) {
 		t.Setenv("RABBITMQ_PASSWORD", "broker-secret")
-		t.Setenv(exchangecmd.KeyEnv, "command-key")
+		t.Setenv(exchangeworker.ClientSecretEnv, "client-secret")
 		creds, _ := testCredentials(t)
 		p := exchangeworker.NewPwsh(exchangeworker.PwshOptions{
 			Path: os.Args[0], Args: []string{},

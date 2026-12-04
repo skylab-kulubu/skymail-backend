@@ -1,21 +1,24 @@
 // Package exchangeworker is SkyMail's Exchange worker
 // (skymail-exchange-worker; hub ticket 10, e-skylab ADR 0104): it reads the
-// backend's commands from RabbitMQ (skymail.exchange), adds a club address to
-// info@ as an alias or takes one off in Exchange Online, and publishes the
-// result on skymail.events. It has no database: the change is idempotent by
-// nature (the address is in the mailbox's set or not), the result's id is
-// the command's (exchangecmd.ResultID), and a command is acked only once its
+// backend's commands from RabbitMQ (skymail.exchange), reads each command's
+// record from SkyMail's API with its own service account (the claim check:
+// no address travels on RabbitMQ), adds the club address to info@ as an
+// alias or takes it off in Exchange Online, and publishes the result on
+// skymail.events. It has no database: the change is idempotent by nature
+// (the address is in the mailbox's set or not), the result's id is the
+// command's (exchangecmd.ResultID), and a command is acked only once its
 // result is confirmed by the broker.
 //
 // The Go process knows RabbitMQ; a long-lived pwsh child process
 // (exchange.ps1, ExchangeOnlineManagement) knows Exchange alone. Only this
 // process holds the certificate Exchange trusts: the backend cannot reach
-// Exchange, the worker cannot reach the database or Graph.
+// Exchange, the worker cannot reach the database or Graph; it reads from
+// SkyMail only the record of a live command (application permission
+// skymail:exchange).
 //
-// No log line carries a person's data: a command's id, type, version and
-// alias_fp (exchangecmd.Key.Fingerprint), the outcome or reason, how long it
-// took. pwsh's own error text never leaves pwsh: the script reduces it to a
-// class.
+// No log line carries a person's data: a command's id, type and version,
+// the outcome or reason, how long it took. pwsh's own error text never
+// leaves pwsh: the script reduces it to a class.
 package exchangeworker
 
 import (
@@ -32,13 +35,13 @@ import (
 	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
-	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
 // The worker's variables. The broker's are events' (RABBITMQ_HOST,
 // RABBITMQ_PORT, RABBITMQ_VHOST, RABBITMQ_USERNAME, RABBITMQ_PASSWORD), always
-// required: the worker has nothing to do without it. The command key is
-// exchangecmd's (SKYMAIL_EXCHANGE_COMMAND_KEY and …_PREVIOUS).
+// required: the worker has nothing to do without it. SkyMail's API and the
+// worker's Keycloak client are API's (SKYMAIL_API_URL, KEYCLOAK_REALM_URL,
+// KEYCLOAK_CLIENT_ID, KEYCLOAK_CLIENT_SECRET), required too.
 const (
 	// ModeEnv is exo (Exchange Online through pwsh) or fake (an in-memory
 	// set of aliases: the sandbox and CI). Required.
@@ -84,7 +87,7 @@ type Config struct {
 	// Domain is the mailbox's: every alias is on it.
 	Domain string
 	Broker events.Config
-	Keys   exchangecmd.Keyring
+	API    API
 	Port   int
 	EXO    EXO
 }
@@ -125,7 +128,7 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	c.Broker = broker
-	if c.Keys, err = exchangecmd.KeyringFromEnv(getenv); err != nil {
+	if c.API, err = APIFromEnv(getenv); err != nil {
 		return Config{}, err
 	}
 	c.Port = DefaultPort
@@ -176,10 +179,7 @@ func EXOFromEnv(getenv func(string) string) (EXO, error) {
 
 // String is the startup line's summary: no secret.
 func (c Config) String() string {
-	s := fmt.Sprintf("mode %s, mailbox domain %s, broker %s, key %s", c.Mode, c.Domain, c.Broker.String(), c.Keys.Current.ID())
-	if c.Keys.Previous.Valid() {
-		s += ", previous key " + c.Keys.Previous.ID()
-	}
+	s := fmt.Sprintf("mode %s, mailbox domain %s, broker %s, client %s", c.Mode, c.Domain, c.Broker.String(), c.API.ClientID)
 	if c.Mode == ModeEXO {
 		s += fmt.Sprintf(", certificate %s until %s", c.EXO.Credentials.Thumbprint, c.EXO.Credentials.NotAfter.Format(time.DateOnly))
 	}

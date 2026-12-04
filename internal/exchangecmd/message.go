@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/google/uuid"
@@ -29,14 +28,14 @@ const (
 	headerTraceParent = "cloudEvents_traceparent"
 )
 
-// Command is one command, decoded or to encode. Address is the plain club
-// address: it never goes into a log line (Key.Fingerprint does).
+// Command is one command, decoded or to encode. It names no address: the
+// worker reads it from the command's record (Claim).
 type Command struct {
-	// ID is the exchange_commands row's id: the CloudEvents id and the
-	// AMQP message-id; the same on every publish of the row.
+	// ID is the exchange_commands row's id: the CloudEvents id, the AMQP
+	// message-id and the claim check (ClaimPath); the same on every publish
+	// of the row.
 	ID        uuid.UUID
 	Operation Operation
-	Address   string
 	// Version is the address's command sequence: each command of an
 	// address has a larger one, and its result carries it back.
 	Version int64
@@ -57,26 +56,20 @@ func (c Command) Expired(now time.Time) bool { return !now.Before(c.ExpiresAt) }
 
 // commandData is a command's data, schema version 1.
 type commandData struct {
-	Alias     *SealedAlias `json:"alias"`
-	Version   int64        `json:"version"`
-	ExpiresAt string       `json:"expires_at"`
+	Version   int64  `json:"version"`
+	ExpiresAt string `json:"expires_at"`
 }
 
 // EncodeCommand is c as the backend publishes it on CommandExchange: its
-// routing key and the AMQP message, the address sealed with key (a nonce
-// from random; crypto/rand when nil).
-func EncodeCommand(key Key, random io.Reader, c Command) (string, amqp.Publishing, error) {
+// routing key and the AMQP message.
+func EncodeCommand(c Command) (string, amqp.Publishing, error) {
 	if !c.Operation.Valid() {
 		return "", amqp.Publishing{}, fmt.Errorf("exchangecmd: operation %q", c.Operation)
 	}
 	if c.ID == uuid.Nil || c.Version < 1 || c.CreatedAt.IsZero() || c.ExpiresAt.IsZero() {
 		return "", amqp.Publishing{}, errors.New("exchangecmd: a command needs an id, a version, a time and an expiry")
 	}
-	sealed, err := key.Seal(random, c.ID.String(), c.Type(), c.Address)
-	if err != nil {
-		return "", amqp.Publishing{}, fmt.Errorf("exchangecmd: seal: %w", err)
-	}
-	body, err := json.Marshal(commandData{Alias: &sealed, Version: c.Version, ExpiresAt: formatTime(c.ExpiresAt)})
+	body, err := json.Marshal(commandData{Version: c.Version, ExpiresAt: formatTime(c.ExpiresAt)})
 	if err != nil {
 		return "", amqp.Publishing{}, err
 	}
@@ -129,12 +122,12 @@ func (e *CommandError) Error() string {
 	return fmt.Sprintf("command %s: %s", e.Command.ID, e.Reason)
 }
 
-// DecodeCommand reads a command from e (events.DecodeCloudEvent's), opening
-// its address with ring; the address must be a valid alias on domain (the
-// worker's mailbox's). ErrNotACommand (wrapped) or a *CommandError when it
-// cannot be applied. Whether it expired is the caller's (Command.Expired):
-// it is asked again before each try.
-func DecodeCommand(e events.Event, ring Keyring, domain string) (Command, error) {
+// DecodeCommand reads a command from e (events.DecodeCloudEvent's).
+// ErrNotACommand (wrapped) or a *CommandError when it cannot be applied.
+// Whether it expired is the caller's (Command.Expired): it is asked again
+// before each try. Fields of the data it does not know are left alone
+// (tolerant reader).
+func DecodeCommand(e events.Event) (Command, error) {
 	if e.Source != CommandSource {
 		return Command{}, fmt.Errorf("%w: source %q", ErrNotACommand, e.Source)
 	}
@@ -160,21 +153,41 @@ func DecodeCommand(e events.Event, ring Keyring, domain string) (Command, error)
 		return fail(ReasonRejected)
 	}
 	c.ExpiresAt = expires.UTC()
-	if d.Alias == nil || d.Alias.Nonce == "" || d.Alias.Ciphertext == "" {
-		return fail(ReasonRejected)
-	}
-	if !kidFormat.MatchString(d.Alias.KID) {
-		return fail(ReasonUndecryptable)
-	}
-	address, err := ring.Open(e.ID, e.Type, *d.Alias)
-	if err != nil {
-		return fail(ReasonUndecryptable)
-	}
-	if !ValidAlias(address, domain) {
-		return fail(ReasonInvalidAlias)
-	}
-	c.Address = address
 	return c, nil
+}
+
+// Claim is a command's record as SkyMail's API gives it to the worker (GET
+// ClaimPath, while the command is live): the claim check's other half. The
+// address is the only personal datum the worker ever holds; it never goes
+// into a log line, a metric or a result.
+type Claim struct {
+	ID        uuid.UUID `json:"id"`
+	Operation Operation `json:"operation"`
+	Address   string    `json:"address"`
+	Version   int64     `json:"version"`
+}
+
+// String keeps the address out of a log line.
+func (c Claim) String() string {
+	return fmt.Sprintf("exchangecmd.Claim{%s %s v%d}", c.ID, c.Operation, c.Version)
+}
+
+// GoString keeps %#v from printing the address.
+func (c Claim) GoString() string { return c.String() }
+
+// Check says whether claim is cmd's record and its address an alias the
+// worker may set on domain (its mailbox's): a *CommandError of
+// ReasonRejected when the record is another command's, or another
+// operation or version of it, ReasonInvalidAlias when the address is not a
+// club address on domain or a reserved name. The text names no address.
+func (c Claim) Check(cmd Command, domain string) error {
+	if c.ID != cmd.ID || c.Operation != cmd.Operation || c.Version != cmd.Version {
+		return &CommandError{Command: cmd, Reason: ReasonRejected}
+	}
+	if !ValidAlias(c.Address, domain) {
+		return &CommandError{Command: cmd, Reason: ReasonInvalidAlias}
+	}
+	return nil
 }
 
 // The outcomes of a result.
