@@ -351,29 +351,40 @@ func (j *Job) Check(ctx context.Context, now time.Time) (Report, error) {
 			report.Releases++
 		}
 	}
-	if report.Releases > 0 {
-		if report.Recent, err = j.releasedWithin(ctx, ReleaseWindow); err != nil {
-			return report, err
+	// The count and the releases are made under the release lock
+	// (withReleaseLock), shared with core's events: an event's release
+	// cannot slip between them.
+	apply := func(ctx context.Context) error {
+		if report.Releases > 0 {
+			if report.Recent, err = j.releasedWithin(ctx, ReleaseWindow); err != nil {
+				return err
+			}
 		}
+		report.Held = report.Releases > 0 && report.Recent+report.Releases > report.Limit
+		for _, a := range asked {
+			m := Of(answers[*a.OwnerSub])
+			if report.Held && m.Releases() != "" {
+				report.Outcomes[OutcomeHeld]++
+				continue
+			}
+			if j.cfg.Mode != ModeOn {
+				report.Outcomes[addresses.Predict(a, m)]++
+				continue
+			}
+			outcome, err := j.store.ApplyMembership(ctx, addresses.Owner{Address: a.Address, Sub: *a.OwnerSub}, m, now)
+			if err != nil {
+				return err
+			}
+			report.Outcomes[outcome]++
+		}
+		return nil
 	}
-	report.Held = report.Releases > 0 && report.Recent+report.Releases > report.Limit
-	for _, a := range asked {
-		m := Of(answers[*a.OwnerSub])
-		if report.Held && m.Releases() != "" {
-			report.Outcomes[OutcomeHeld]++
-			continue
-		}
-		if j.cfg.Mode != ModeOn {
-			report.Outcomes[addresses.Predict(a, m)]++
-			continue
-		}
-		outcome, err := j.store.ApplyMembership(ctx, addresses.Owner{Address: a.Address, Sub: *a.OwnerSub}, m, now)
-		if err != nil {
-			return report, err
-		}
-		report.Outcomes[outcome]++
+	if report.Releases > 0 && j.cfg.Mode == ModeOn {
+		err = j.withReleaseLock(ctx, apply)
+	} else {
+		err = apply(ctx)
 	}
-	return report, nil
+	return report, err
 }
 
 // Metrics counts the check's runs for /v1/metrics: by result, and the last

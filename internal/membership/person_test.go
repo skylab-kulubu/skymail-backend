@@ -108,3 +108,58 @@ func TestPerson(t *testing.T) {
 		t.Fatalf("held %d, want 2 (5 releases in the window)", held)
 	}
 }
+
+// Events handled at once cannot pass the limit together: the count and the
+// release are made under the release lock. Eight owners (limit 5), six
+// leave the club at once: five are released, one is held.
+func TestPersonConcurrentBrake(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store := addresses.NewStore(db.Pool)
+	f := &fakeCore{said: map[string]core.Member{}}
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 8; i++ {
+		owner := person(20 + i)
+		f.set(owner, member)
+		address := "es" + string(rune('a'+i)) + "@yildizskylab.com"
+		if _, err := store.AssignMember(ctx, yk, address, owner, membership.Of(member), clock); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ConfirmMember(ctx, yk, address, owner, membership.Of(member), clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 6; i++ {
+		f.set(person(20+i), outsider)
+	}
+	job := membership.NewJob(db.Pool, store, f, func() time.Time { return clock }, zerolog.Nop(), membership.Config{Mode: membership.ModeOn}, nil)
+	start := make(chan struct{})
+	type result struct {
+		r   membership.PersonReport
+		err error
+	}
+	results := make(chan result, 6)
+	for i := 0; i < 6; i++ {
+		go func(sub string) {
+			<-start
+			r, err := job.Person(ctx, sub, clock)
+			results <- result{r, err}
+		}(person(20 + i))
+	}
+	close(start)
+	released, held := 0, 0
+	for i := 0; i < 6; i++ {
+		got := <-results
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		released += got.r.Outcomes[addresses.OutcomeNotAMember]
+		held += got.r.Outcomes[membership.OutcomeHeld]
+	}
+	if released != 5 || held != 1 {
+		t.Fatalf("released %d, held %d; want 5 and 1", released, held)
+	}
+}
