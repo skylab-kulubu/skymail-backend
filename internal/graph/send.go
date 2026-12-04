@@ -392,19 +392,38 @@ func (c *Client) SetSendID(ctx context.Context, mailbox, id, sendID string) erro
 	return err
 }
 
+// MaxJSONRequest bounds the JSON SkyMail sends Graph in one request:
+// Graph takes 4 MB a request, its headers (the token) included; a larger
+// one is refused (413).
+const MaxJSONRequest = 4_000_000 - 64<<10
+
 // SetBody sets the draft id's body, nothing else (ticket 24: a saved
 // draft's quote goes below its body just before it is sent, and comes off
 // again when the send fails). A PATCH: tried again as a GET is.
 func (c *Client) SetBody(ctx context.Context, mailbox, id string, body ItemBody) error {
+	payload, err := bodyPayload(body)
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPatch, c.user(mailbox)+"/messages/"+url.PathEscape(id), payload, discard, "", retryIdempotent)
+	return err
+}
+
+// BodyRequestSize is the size of SetBody's request for body, as Graph
+// counts it against MaxJSONRequest.
+func BodyRequestSize(body ItemBody) int {
+	payload, _ := bodyPayload(body)
+	return len(payload)
+}
+
+func bodyPayload(body ItemBody) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(map[string]ItemBody{"body": body}); err != nil {
-		return err
+		return nil, err
 	}
-	payload := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
-	_, err := c.do(ctx, http.MethodPatch, c.user(mailbox)+"/messages/"+url.PathEscape(id), payload, discard, "", retryIdempotent)
-	return err
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // UpdateDraft sets the draft id to d (a PATCH: the same again changes

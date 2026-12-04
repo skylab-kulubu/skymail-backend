@@ -2504,15 +2504,16 @@ paths:
         a quote (reply or forward, ticket 24) gets the message original_id quoted
         below its body in info@ just before the send, as the message is now (its header
         lines SkyMail''s, its body made safe): the quote counts in the message''s
-        25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes;
-        the original no longer in info@, or no longer one the caller sees, is 409
-        mail.original_gone (the text is not sent alone; PATCH the draft with quote
-        "none" to send it so). A send that fails takes the quote off again (the same
-        key''s retry quotes it once); when that cannot be done the draft''s quote
-        turns none, its body keeps the quote, and it moves one revision on. Answers
-        202 with the send''s record. A draft whose send failed stays a draft (listed,
-        last_send_id); one whose send may have gone out is no longer one (the same
-        key again answers the send).'
+        25 MB (413 mail.too_large; also the body with it past Graph''s 4 MB request,
+        params.part body: send it with quote none) and the body with it in the bytes
+        of 5 minutes; the original no longer in info@, or no longer one the caller
+        sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft
+        with quote "none" to send it so). A send that fails takes the quote off again
+        (the same key''s retry quotes it once); when that cannot be done the draft''s
+        quote turns none, its body keeps the quote, and it moves one revision on.
+        Answers 202 with the send''s record. A draft whose send failed stays a draft
+        (listed, last_send_id); one whose send may have gone out is no longer one
+        (the same key again answers the send).'
       parameters:
       - description: The draft's id
         in: path

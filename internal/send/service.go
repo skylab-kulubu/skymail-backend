@@ -174,14 +174,9 @@ func (s *Service) Send(ctx context.Context, sub, name, key string, p Prepared) (
 	return s.send(ctx, sub, name, key, p, nil, "")
 }
 
-// sendDraft is SendDraft: the saved draft's send. One that failed (not an
-// earlier answer replayed) takes its quote off the draft again.
+// sendDraft is SendDraft: the saved draft's send.
 func (s *Service) sendDraft(ctx context.Context, sub, name, key string, p Prepared, saved string) (Send, bool, error) {
-	rec, replayed, err := s.send(ctx, sub, name, key, p, nil, saved)
-	if p.quote != nil && !replayed && rec.State == StateFailed {
-		s.unquote(ctx, rec.ID, saved, *p.quote)
-	}
-	return rec, replayed, err
+	return s.send(ctx, sub, name, key, p, nil, saved)
 }
 
 // send is Send, Respond when r is a reply or a forward, and SendDraft when
@@ -216,6 +211,16 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	if rec.Attempts > 1 {
 		s.metrics.count("retried")
 	}
+	// fail stops the send. A saved draft's quote comes off its body first
+	// (ticket 24), while the record still says sending: until the failure
+	// is recorded the draft is nobody's to open or save, so no window ever
+	// sees its body with the quote in it.
+	fail := func(draftID string, cause error) (Send, bool, error) {
+		if saved != "" && p.quote != nil {
+			s.unquote(ctx, rec.ID, saved, *p.quote)
+		}
+		return s.fail(ctx, rec, draftID, cause)
+	}
 
 	// Graph's part runs to its end whatever the client does.
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
@@ -240,7 +245,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		}
 		if err == nil && p.quote != nil {
 			// The original goes below its body now (ticket 24); a failed
-			// send takes it off again (sendDraft).
+			// send takes it off again (fail).
 			err = s.graph.SetBody(gctx, s.mailbox, draftID, p.quote.quoted)
 		}
 	case r == nil:
@@ -268,13 +273,13 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		drop = ""
 	}
 	if err != nil {
-		return s.fail(ctx, rec, drop, err)
+		return fail(drop, err)
 	}
 	size := p.Size - p.AttachmentSum
 	for _, f := range p.Files {
 		size += int64(len(f.Data))
 		if err := s.attach(gctx, draftID, f); err != nil {
-			return s.fail(ctx, rec, drop, err)
+			return fail(drop, err)
 		}
 	}
 	if r != nil {
@@ -283,17 +288,17 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		for _, a := range r.Carried {
 			f, err := s.carried(gctx, r.Original, a, MaxMessageSize-size)
 			if err != nil {
-				return s.fail(ctx, rec, drop, err)
+				return fail(drop, err)
 			}
 			size += int64(len(f.Data))
 			if err := s.attach(gctx, draftID, f); err != nil {
-				return s.fail(ctx, rec, drop, err)
+				return fail(drop, err)
 			}
 		}
 		// Only the sender's attachments go: one Graph put on the draft
 		// that is still there is never sent.
 		if err := s.onlyOwn(gctx, draftID, len(p.Files)+len(r.Carried)); err != nil {
-			return s.fail(ctx, rec, draftID, err)
+			return fail(draftID, err)
 		}
 	}
 
@@ -307,11 +312,11 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 			active, err = s.store.StillActive(ctx, rec.ID, p.From)
 			return err
 		}); err != nil {
-			return s.fail(ctx, rec, drop, err)
+			return fail(drop, err)
 		}
 	}
 	if !active {
-		return s.fail(ctx, rec, drop, errAddressGone)
+		return fail(drop, errAddressGone)
 	}
 
 	err = s.graph.SendDraft(gctx, s.mailbox, draftID)
@@ -323,7 +328,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		s.metrics.count("sent")
 		return rec, false, nil
 	case graph.Refused(err):
-		return s.fail(ctx, rec, drop, err)
+		return fail(drop, err)
 	}
 	// It may have gone: never sent again, never reported failed.
 	class := reader.FailureClass(err)
@@ -573,6 +578,11 @@ func Outcome(rec Send, now time.Time) error {
 		return ErrTooLarge.WithParams(params)
 	case rec.Error == errDraftMoved.Error():
 		return ErrDraftChanged.WithParams(params)
+	case strings.HasPrefix(rec.Error, "graph: 413"):
+		// Graph's own limit of a request (a saved draft's body with its
+		// quote, ticket 24): too large to send so.
+		params["limit_bytes"] = graph.MaxJSONRequest
+		return ErrTooLarge.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
 		e = ErrGraphBusy.WithParams(params)
 	default:

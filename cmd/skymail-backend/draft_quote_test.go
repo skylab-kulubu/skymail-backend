@@ -6,11 +6,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gofiber/fiber/v3"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
@@ -152,9 +156,41 @@ func TestDraftQuoteAtSend(t *testing.T) {
 			d := reply(c.base, c.sub, c.message(), nil)
 			key := f.key()
 			t0 := f.clock
+			// While the quote is taken off info@'s body the failure is not
+			// recorded yet: the draft is nobody's to open (or save).
+			token := bearer(t, c.sub)
+			var app *fiber.App
+			var during []string
+			sent := false
+			restore := f.with(f.hooked(func(r *http.Request) error {
+				switch {
+				case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/send"):
+					sent = true
+				case sent && r.Method == "PATCH":
+					req := httptest.NewRequest("GET", fmt.Sprintf("%s/%d", c.base, d.ID), nil)
+					req.Header.Set("Authorization", token)
+					resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+					if err != nil {
+						return err
+					}
+					raw, _ := io.ReadAll(resp.Body)
+					during = append(during, fmt.Sprintf("%d %s", resp.StatusCode, raw))
+				}
+				return nil
+			}))
+			app = f.app
 			f.fake.FailNextOn("/send", 4, 429, "ApplicationThrottled", "1")
 			a := f.request("POST", sendPath(c.base, d.Draft, d.Revision), c.sub, map[string]string{"Idempotency-Key": key}, nil)
+			restore()
 			f.want(a, 503, "mail.graph_busy")
+			if len(during) == 0 {
+				t.Fatalf("%s: the quote was not taken off", c.base)
+			}
+			for _, got := range during {
+				if !strings.HasPrefix(got, "404 ") || !strings.Contains(got, "mail.draft_not_found") {
+					t.Fatalf("%s: the draft opened while its quote was taken off: %s", c.base, got)
+				}
+			}
 			// Still a draft, its quote taken off info@'s body and said again.
 			got := opened(c.base, c.sub, d.ID)
 			if got.Quote != send.QuoteReply || got.Revision != d.Revision || got.LastSendID == nil || quotes(got.Body.Content) != 0 {
@@ -173,7 +209,7 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		}
 	})
 
-	run("a quote that could not be taken off: the draft says none, one revision on; it is sent as it is, quoted once", func(t *testing.T) {
+	run("a quote that could not be taken off: the draft says none, one revision on, its body's hash forgotten; a save of the text sends it alone", func(t *testing.T) {
 		f.later()
 		d := reply("/v1/me/drafts", subYK, original("Geri alınamayan"), nil)
 		key := f.key()
@@ -200,9 +236,59 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		f.clock = t0.Add(31 * time.Second)
 		f.want(f.request("POST", sendPath("/v1/me/drafts", d.Draft, d.Revision), subYK, map[string]string{"Idempotency-Key": key}, nil), 409, "mail.draft_changed")
 		f.want(f.jsonRequest("PATCH", fmt.Sprintf("/v1/me/drafts/%d", d.ID), subYK, map[string]any{"revision": d.Revision, "subject": "x"}), 409, "mail.draft_changed")
-		f.want(f.request("POST", sendPath("/v1/me/drafts", d.Draft, got.Revision), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 202, "")
-		if copies := f.sentCopies("RE: Geri alınamayan"); len(copies) != 1 || quotes(copies[0].Body.Content) != 1 {
+		// The same text saved again is written: what the window shows (no
+		// quote) is what goes.
+		if f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND body_hash IS NULL`, d.ID) != 1 {
+			t.Fatal("the body's hash kept")
+		}
+		f.want(f.jsonRequest("PATCH", fmt.Sprintf("/v1/me/drafts/%d", d.ID), subYK, map[string]any{"revision": got.Revision,
+			"body": map[string]string{"content": "<p>Yanıtım</p>"}}), 200, "")
+		var patch map[string]json.RawMessage
+		_ = json.Unmarshal(f.lastBody("PATCH", "/"+graphIDOf("drafts", d.ID)), &patch)
+		if _, ok := patch["body"]; !ok {
+			t.Fatalf("the body not written: %v", patch)
+		}
+		f.want(f.request("POST", sendPath("/v1/me/drafts", d.Draft, got.Revision+1), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 202, "")
+		if copies := f.sentCopies("RE: Geri alınamayan"); len(copies) != 1 || quotes(copies[0].Body.Content) != 0 || copies[0].Body.Content != "<p>Yanıtım</p>" {
 			t.Fatalf("%+v", copies)
+		}
+	})
+
+	run("a quote too large for one Graph request: 413 mail.too_large before anything is recorded; Graph's own 413 too; then sent without it", func(t *testing.T) {
+		f.later()
+		sends := f.count(`SELECT count(*) FROM sends`)
+		// Tabs: each is two bytes in the JSON of the request.
+		id := f.deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: []graph.EmailAddress{{Address: kagan}},
+			Subject: "Sekmeli", HTML: "<p>" + strings.Repeat("\t", 2_040_000) + "</p>"})
+		d := reply("/v1/me/drafts", subYK, id, nil)
+		a := f.request("POST", sendPath("/v1/me/drafts", d.Draft, 1), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		f.want(a, 413, "mail.too_large")
+		if !strings.Contains(a.body, `"part":"body"`) || f.count(`SELECT count(*) FROM sends`) != sends || quotedPatches(d.ID) != 0 {
+			t.Fatalf("%s", a.body)
+		}
+		f.want(f.jsonRequest("PATCH", fmt.Sprintf("/v1/me/drafts/%d", d.ID), subYK, map[string]any{"revision": 1, "quote": "none"}), 200, "")
+		f.want(f.request("POST", sendPath("/v1/me/drafts", d.Draft, 2), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 202, "")
+		if copies := f.sentCopies("RE: Sekmeli"); len(copies) != 1 || quotes(copies[0].Body.Content) != 0 {
+			t.Fatalf("%d copies", len(copies))
+		}
+
+		// Graph refusing the body with the quote itself (413): the same
+		// answer, the quote taken off again, the failure not retried.
+		f.later()
+		d = reply("/v1/me/drafts", subYK, original("Graph reddeder"), nil)
+		restore := f.with(graph.NewClient(fakegraph.BaseURL, graph.StaticToken("fake"), &http.Client{Transport: refusing{f.fake.Client().Transport}},
+			graph.WithSleep(func(context.Context, time.Duration) error { return nil })))
+		a = f.request("POST", sendPath("/v1/me/drafts", d.Draft, 1), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		restore()
+		f.want(a, 413, "mail.too_large")
+		if strings.Contains(a.body, `"retryable":true`) {
+			t.Fatal(a.body)
+		}
+		if got := opened("/v1/me/drafts", subYK, d.ID); got.Quote != send.QuoteReply || got.LastSendID == nil || quotes(got.Body.Content) != 0 {
+			t.Fatalf("%+v", got)
+		}
+		if len(f.sentCopies("RE: Graph reddeder")) != 0 {
+			t.Fatal("sent")
 		}
 	})
 
@@ -352,4 +438,24 @@ func TestDraftQuoteAtSend(t *testing.T) {
 			}
 		}
 	})
+}
+
+// refusing answers a PATCH that puts a quote in a draft's body with 413, as
+// Graph answers a request over its 4 MB; every other request goes to base.
+type refusing struct{ base http.RoundTripper }
+
+func (r refusing) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == "PATCH" && req.Body != nil {
+		raw, err := io.ReadAll(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		req.Body = io.NopCloser(bytes.NewReader(raw))
+		if strings.Contains(string(raw), "Konu:") {
+			return &http.Response{StatusCode: http.StatusRequestEntityTooLarge, Header: http.Header{"Content-Type": {"application/json"}},
+				Body:    io.NopCloser(strings.NewReader(`{"error":{"code":"ErrorRequestEntityTooLarge","message":"The request is too large."}}`)),
+				Request: req}, nil
+		}
+	}
+	return r.base.RoundTrip(req)
 }

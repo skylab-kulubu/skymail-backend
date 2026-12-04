@@ -562,10 +562,12 @@ func (s *Store) unquoted(ctx context.Context, graphID string, send uuid.UUID, qu
 // quoteLeft records that the failed send's quote could not be taken off
 // the saved draft graphID's body: it says none (sent as info@ has it, never
 // quoted twice), one revision on (a window that has the text alone reads
-// it again before a save: 409 mail.draft_changed).
+// it again before a save: 409 mail.draft_changed), and its body's hash is
+// forgotten (the next save's body is written, whatever it is: a body saved
+// without the quote is never sent with it).
 func (s *Store) quoteLeft(ctx context.Context, graphID string, send uuid.UUID, now time.Time) error {
-	_, err := s.db.Exec(ctx, `UPDATE drafts SET revision = revision + 1, updated_at = $3 WHERE graph_id = $1 AND send_id = $2 AND quote = 'none'`,
-		graphID, send, now)
+	_, err := s.db.Exec(ctx, `UPDATE drafts SET revision = revision + 1, updated_at = $3, body_hash = NULL
+		WHERE graph_id = $1 AND send_id = $2 AND quote = 'none'`, graphID, send, now)
 	return err
 }
 
@@ -611,6 +613,10 @@ func (s *Service) draftFailed(err error) error {
 	var refused *graph.Error
 	if errors.As(err, &refused) && refused.Status == 429 {
 		return ErrGraphBusy.WithRetryAfter(5)
+	}
+	if errors.As(err, &refused) && refused.Status == 413 {
+		// Graph's own limit of a request.
+		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest})
 	}
 	if errors.Is(err, graph.ErrGone) {
 		return ErrDraftNotFound
@@ -1027,7 +1033,8 @@ func (p Prepared) quoteMode() string {
 // (ticket 24): d's body read from info@ as it is now, the quote as a
 // reply's is written (QuoteOf: its header lines SkyMail's, its body made
 // safe). The quote counts in the message's size (413 mail.too_large past 25
-// MB), and the body with it in what goes to Graph (the person's and the
+// MB; the body with it past Graph's 4 MB request too, params.part body),
+// and the body with it in what goes to Graph (the person's and the
 // mailbox's bytes of 5 minutes). ErrOriginalGone when info@ no longer has
 // the original: the text is not sent alone.
 func (s *Service) QuoteDraft(ctx context.Context, d Draft, p Prepared, original string) (Prepared, error) {
@@ -1048,15 +1055,21 @@ func (s *Service) QuoteDraft(ctx context.Context, d Draft, p Prepared, original 
 		return p, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 	}
 	quoted := Quoted(text, quote)
+	// One request writes it (SetBody): over Graph's 4 MB it would be
+	// refused (413). The text alone still goes (quote none).
+	if graph.BodyRequestSize(quoted) > graph.MaxJSONRequest {
+		return p, ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest, "part": "body"})
+	}
 	p.Outgoing += int64(len(quoted.Content))
 	p.quote = &draftQuote{mode: d.Quote, text: text, quoted: quoted}
 	return p, nil
 }
 
-// unquote takes the quote off the saved draft graphID's body after its send
-// failed (ticket 24): only when that send marked it (markDraftSending; the
-// draft says none since), the body written back as it was, and the draft's
-// quote said again. A body that could not be written back may keep the
+// unquote takes the quote off the saved draft graphID's body as its send
+// fails (ticket 24), before the failure is recorded (the draft is still the
+// send's then: nobody opens or saves it meanwhile): only when that send
+// marked it (markDraftSending; the draft says none since), the body written
+// back as it was, and the draft's quote said again. A body that could not be written back may keep the
 // quote: the draft stays none (sent as info@ has it, the same key's retry
 // too: never quoted twice) and moves one revision on, so a window that has
 // the text alone reads it again before a save. In time of its own.
