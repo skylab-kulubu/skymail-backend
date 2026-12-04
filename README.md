@@ -1,12 +1,289 @@
-# skymail-backend
+<div align="center">
+  <a href="https://yildizskylab.com">
+    <img src="https://raw.githubusercontent.com/skylab-kulubu/skylab-assets/main/logos/skylab/skylab-colored.svg" alt="SKY LAB Logosu" width="120" />
+  </a>
 
-SkyMail'in arka ucu: kulüp üyelerinin (Member) kulüp adresleri (`ad.soyad@yildizskylab.com`) ve ortak `info@` kutusu, `mail.yildizskylab.com` (sandbox `sandbox-mail.`). Karar: e-skylab ADR-0100. Ön yüz: [skymail-frontend](https://github.com/skylab-kulubu/skymail-frontend).
+  <h1>SkyMail API</h1>
 
-SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
+  <p>
+    SKY LAB'ın Kulüp adresleri ve ortak <code>info@</code> kutusu için<br />
+    posta okuma, gönderme ve adres yönetimi arka ucu.
+  </p>
 
-Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür), "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur) ve kişinin kendi kulüp adresinden yeni posta göndermesi (ekler, sınırlar, gönderim sonrası `from` denetimi). Yanıt, tümünü yanıtla ve ilet (bilet 16), taslak ve imza (bilet 17) de var. Ekip kutusu "info@ / Sahipsiz" (bilet 18): okuma, ekip için tek durum, kişiye atama, `info@` adına gönderim ve yanıt, denetim kaydı. Ekip taslakları (`/v1/team/drafts`, bilet 41): bütün YK'nın, revizyon çakışması 409, DK salt okur. Kulüp e-postası kararı (bilet 35): adres her Member'a verilir, "Benim postalarım"ı rol değil etkin adres açar, üyelik denetimi (bilet 20'den beri saatlik), YK'dan çıkış sorusu, atama/bırakma bildirimi (SkyNotify), hesap silmenin adres kısmı. Kulüp e-postası eşitlemesi (bilet 32): etkin adres sahibinin Keycloak hesabına "Kulüp e-postası" (`clubEmail`) olarak yazılır, bırakılınca silinir; çıkış kutusu, işçi, gece uzlaştırması, bayrak. Hesap silme (bilet 20): core'un silme komutu (`PUT /v1/account-erasures/{request_id}`, uygulama izni).
+  <p>
+    <a href="https://github.com/skylab-kulubu/skymail-backend/actions/workflows/checks.yml"><img src="https://img.shields.io/github/actions/workflow/status/skylab-kulubu/skymail-backend/checks.yml?branch=main&style=flat-square&label=checks" alt="Checks" /></a>
+    <img src="https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.25" />
+    <img src="https://img.shields.io/badge/Fiber-v3-00ACD7?style=flat-square" alt="Fiber v3" />
+    <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17" />
+    <img src="https://img.shields.io/badge/Microsoft%20Graph-v1.0-0078D4?style=flat-square&logo=microsoft&logoColor=white" alt="Microsoft Graph v1.0" />
+    <img src="https://img.shields.io/badge/OpenAPI-3.1-6BA539?style=flat-square&logo=openapiinitiative&logoColor=white" alt="OpenAPI 3.1" />
+    <a href="https://github.com/skylab-kulubu/skymail-backend/pkgs/container/skymail-backend"><img src="https://img.shields.io/badge/GHCR-skymail--backend-2496ED?style=flat-square&logo=docker&logoColor=white" alt="GHCR" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/Lisans-MIT-green?style=flat-square" alt="MIT" /></a>
+  </p>
+</div>
 
-## Uçlar
+> SkyMail'in arka ucu: Member'ların Kulüp adresleri (`ad.soyad@yildizskylab.com`) ve ortak Kulüp kutusu `info@`. Ürün `mail.yildizskylab.com`'da (sandbox `sandbox-mail.`), ön yüzü [skymail-frontend](https://github.com/skylab-kulubu/skymail-frontend). Karar: [e-skylab ADR-0100](https://github.com/skylab-kulubu/e-skylab/blob/main/docs/adr/0100-skymail-gives-yk-members-a-club-address-as-an-alias-of-info-and-runs-as-its-own-product.md). Bütün platformun birlikte kurulumu: [e-skylab](https://github.com/skylab-kulubu/e-skylab).
+
+## İçindekiler
+
+1. [Hızlı başlangıç](#hızlı-başlangıç)
+2. [Amaç](#amaç)
+3. [Platformdaki yeri](#platformdaki-yeri)
+4. [Teknoloji](#teknoloji)
+5. [Mimari](#mimari)
+6. [Ana kavramlar](#ana-kavramlar)
+7. [API](#api)
+8. [Olaylar](#olaylar)
+9. [Ayrıntılı işleyiş](#ayrıntılı-işleyiş)
+10. [Yerel geliştirme](#yerel-geliştirme)
+11. [Test](#test)
+12. [CI](#ci)
+13. [Dağıtım](#dağıtım)
+14. [Güvenlik ve kişisel veri ilkeleri](#güvenlik-ve-kişisel-veri-ilkeleri)
+15. [Katkı](#katkı)
+16. [Ayrıntılı belgeler](#ayrıntılı-belgeler)
+
+## Hızlı başlangıç
+
+Hazır imaj GHCR'de ve herkese açık (giriş gerekmez): `ghcr.io/skylab-kulubu/skymail-backend`.
+
+| Etiket | Ne |
+|---|---|
+| `latest`, `sandbox` | main'in son commit'i; sandbox bunu koşar |
+| `sha-<7>` | belirli bir commit'in imajı (sürümü sabitlemek için) |
+| `production` | production dalının imajı: main'de test edilmiş aynı ağacın imajı yeniden derlenmeden bu etiketi alır (ADR-0089). İlk production yayınından sonra görünür |
+| `<sürüm>`, `<büyük>.<küçük>` | `v*.*.*` etiketi ya da GitHub release'i yayınlanınca (henüz yok) |
+
+**Posta sunucusu:** SkyMail SMTP ya da IMAP sunucusu kullanmaz. Posta kutusu Microsoft 365'teki tek Exchange Online kutusu `info@`'dur ve yalnız Microsoft Graph (v1.0) ile okunur ve yazılır. Denemek için `SKYMAIL_GRAPH=fake`: süreç içinde bellek içi sahte bir `info@` kutusu açılır, Graph'ın HTTP dilini konuşur, dışarıya hiçbir posta gitmez ("Sahte Graph"). Gerçek kutu yalnız production'da: `SKYMAIL_GRAPH=graph` ve `GRAPH_*` sertifikası.
+
+En kolayı repodaki örnek compose: [`examples/docker-compose.yml`](examples/docker-compose.yml) (PostgreSQL 17 + imaj, sahte Graph).
+
+```bash
+POSTGRES_PASSWORD=yalnizharfverakam docker compose -f examples/docker-compose.yml up -d
+curl -i http://127.0.0.1:3000/readyz      # 204: hazır
+# API belgesi: http://127.0.0.1:3000/docs
+```
+
+```yaml
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: skymail
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}
+      POSTGRES_DB: skymail
+    volumes:
+      - skymail-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skymail -d skymail"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  skymail-backend:
+    image: ghcr.io/skylab-kulubu/skymail-backend:${SKYMAIL_TAG:-latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://skymail:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}@postgres:5432/skymail?sslmode=disable
+      DATABASE_MIGRATIONS_MODE: apply
+      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://keycloak.example/realms/<realm>}
+      SKYMAIL_GRAPH: fake
+      SKYMAIL_READER: "on"
+    ports:
+      - "127.0.0.1:3000:3000"
+    stop_grace_period: 30s
+
+volumes:
+  skymail-db:
+```
+
+Kendi PostgreSQL'in varsa tek `docker run` yeter:
+
+```bash
+docker run --rm -p 127.0.0.1:3000:3000 \
+  -e DATABASE_URL='postgres://user:pass@db.example.com:5432/skymail?sslmode=disable' \
+  -e DATABASE_MIGRATIONS_MODE=apply \
+  -e KEYCLOAK_REALM_URL=https://keycloak.example.com/realms/ornek \
+  -e SKYMAIL_GRAPH=fake \
+  ghcr.io/skylab-kulubu/skymail-backend:latest
+```
+
+**Zorunlu ortam değişkenleri** (gerisi isteğe bağlı; tam liste "Ortam değişkenleri"nde):
+
+| Değişken | Anlamı | Örnek |
+|---|---|---|
+| `DATABASE_URL` | PostgreSQL bağlantısı (boş bir veritabanı yeter) | `postgres://user:pass@localhost:5432/skymail?sslmode=disable` |
+| `DATABASE_MIGRATIONS_MODE` | İlk kurulumda `apply`: gömülü göçler port açılmadan uygulanır. Varsayılan `off` şemayı kurmaz | `apply` |
+| `KEYCLOAK_REALM_URL` | `/v1` token'larını doğrulayan realm (issuer ve JWKS); token'ların `iss`'iyle aynı genel adres | `https://keycloak.example.com/realms/ornek` |
+| `SKYMAIL_GRAPH` | `fake` (bellek içi kutu) ya da `graph` (gerçek `info@`, yalnız production). Varsayılanı yok | `fake` |
+
+**Sağlık uçları:**
+
+| Uç | Yanıt |
+|---|---|
+| `GET /healthz` | Canlılık: süreç cevap verdikçe 204 |
+| `GET /readyz` | Hazırlık: görev kapanmıyor, `KEYCLOAK_REALM_URL` realm'in issuer'ı (realm cevap verdiyse) ve veritabanı cevap veriyorsa 204, değilse 503. İmajın `HEALTHCHECK`'i (`skymail-backend healthcheck`) bunu sorar; curl gerekmez |
+| `GET /docs`, `GET /docs/openapi.json` | API belgesi (Scalar) ve OpenAPI 3.1 dosyası |
+| `GET /v1/metrics` | Prometheus metni; yalnız iç ağdan (vekilden geçen istek 404) |
+
+**İlk kullanım:**
+
+1. Keycloak realm'inde `skymail` istemcisi olmalı: token'ın `aud`'u `skymail`'i adlandırmalı ve `azp`'si `skymail` olmalı (yoksa 401). Rolleri `skymail:use` ve `skymail:manage` (YK), `skymail:read` (DK). SKY LAB realm'inde bunları e-skylab-keycloak'ın uzlaştırıcısı kurar.
+2. Rolsüz bir Member token'ıyla `GET /v1/me` çalışır; `GET /v1/me/address` adres atanana dek 404 `address.not_assigned` döner.
+3. Kulüp adresi atamak (`POST /v1/addresses`, `skymail:manage`) sahibin Member olduğunu core'a sorar: `CORE_URL` ve servis hesabı (`KEYCLOAK_SERVICE_CLIENT_ID`/`_SECRET`, core'un `members:read`'i) yoksa 503 `address.membership_unavailable`. Yani tek başına imajla sağlık, belge ve `/v1/me` denenir; adres ve posta akışı core, Keycloak ve SkyNotify ile birlikte çalışır: tüm platform kurulumu [e-skylab](https://github.com/skylab-kulubu/e-skylab)'da.
+
+## Amaç
+
+SkyMail kulübün ortak posta ürünüdür. Bir Member'a verilen Kulüp adresi (`ad.soyad@yildizskylab.com`) ayrı bir kutu ya da lisans değil, tek Kulüp kutusu `info@`'nun Exchange takma adıdır. Bu servis o kutuyu Microsoft Graph ile okuyup dizine alır, her iletinin kimin görünümüne düştüğüne karar verir ("Benim postalarım", YK'nın ekip kutusu "info@ / Sahipsiz", DK'nın salt okur görünümü), kişinin kendi Kulüp adresinden ya da `info@` adına gönderimi yapar ve hangi adresin kimde olduğunu (atama, karantina, Exchange'e ekleme ve kaldırma planı, Keycloak'taki Kulüp e-postası) tutar. Hiçbir iletiyi silmez.
+
+SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. 24 Kasım 2026'ya kadar "SkyMail" SkyNotify'ın adıydı (ADR-0091): eski ADR'lerde SkyMail ya da `skymail` SkyNotify demektir. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
+
+Bu sürümde:
+
+- Sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`.
+- Adres eşlemesi: kim hangi Kulüp adresini kullanıyor; adres her Member'a verilir, "Benim postalarım"ı rol değil etkin adres açar (bilet 35).
+- Saatlik üyelik denetimi, YK'dan çıkış sorusu, atama/bırakma bildirimi (SkyNotify).
+- core'un üyelik olayları (RabbitMQ `skymail.core`, `EVENTS_ENABLED`): değişen kişide aynı kural hemen uygulanır.
+- Kulüp e-postası eşitlemesi: etkin adres sahibinin Keycloak hesabına "Kulüp e-postası" (`clubEmail`) olarak yazılır, bırakılınca silinir; çıkış kutusu, işçi, gece uzlaştırması, bayrak (bilet 32).
+- `info@`'yu dizine alan okuyucu: sınıflama, konuşma, kim neyi görür.
+- "Benim postalarım"ın okuma uçları: liste, konuşma, ileti, ek, durumlar, arama; DK salt okur.
+- Kişinin kendi Kulüp adresinden yeni posta: ekler, sınırlar, gönderim sonrası `from` denetimi. Yanıt, tümünü yanıtla ve ilet (bilet 16), taslak ve imza (bilet 17).
+- Ekip kutusu "info@ / Sahipsiz" (bilet 18): okuma, ekip için tek durum, kişiye atama, `info@` adına gönderim ve yanıt, denetim kaydı. Ekip taslakları (`/v1/team/drafts`, bilet 41): bütün YK'nın, revizyon çakışması 409, DK salt okur.
+- Yeni posta bildirimi (bilet 19) ve `info@`'nun boyut alarmı (bilet 20).
+- Hesap silme (bilet 20): core'un silme komutu (`PUT /v1/account-erasures/{request_id}`, uygulama izni).
+
+## Platformdaki yeri
+
+SkyMail, [e-skylab](https://github.com/skylab-kulubu/e-skylab) platformunun bir ürünüdür ([mimari](https://github.com/skylab-kulubu/e-skylab/blob/main/docs/architecture.md), [repolar](https://github.com/skylab-kulubu/e-skylab/blob/main/docs/repositories.md)). Bu arka uç **dışarıya açık değil**: genel bir alan adı ya da Traefik yönlendirmesi yoktur. Onu yalnız iç ağdan, skymail-frontend'in sunucu tarafı (BFF, kişinin token'ıyla) ve core (hesap silme komutu, kendi servis hesabıyla) çağırır.
+
+```mermaid
+flowchart LR
+  FE["skymail-frontend (BFF)<br/>mail.yildizskylab.com"] -->|"/v1, kişinin token'ı"| BE["skymail-backend"]
+  CORE["core-backend"] -->|"PUT /v1/account-erasures"| BE
+  BE -->|"JWKS, servis token'ı"| KC["Keycloak<br/>e-skylab realm"]
+  BE -->|"sky-club-email: Kulüp e-postası"| KC
+  BE -->|"POST /v1/members/resolve"| CORE
+  BE -->|"POST /v1/notifications"| SN["skynotify-backend"]
+  MQ[("RabbitMQ<br/>skymail.core")] -->|"core'un üyelik olayları"| BE
+  BE -->|"Microsoft Graph v1.0"| EXO[("Kulüp kutusu info@<br/>Exchange Online")]
+  BE --> PG[("PostgreSQL")]
+```
+
+| Karşı taraf | Yön | Ne için |
+|---|---|---|
+| skymail-frontend | gelen | Bütün `/v1` uçları; kişinin `skymail` istemcisine verilmiş token'ıyla |
+| Keycloak | giden | Token doğrulaması için realm anahtarları (JWKS, önbellekte; istek başına çağrı yok); `skymail-service` servis hesabının token'ı; Kulüp e-postası için e-skylab-keycloak'ın `sky-club-email` ucu (`club-email:write`) |
+| core-backend | giden | `POST /v1/members/resolve` (core'un `members:read`'i): atamada ve saatlik denetimde sahip Member mı, DK listesindeki adlar |
+| core-backend | gelen | Hesap silme komutu `PUT /v1/account-erasures/{request_id}` (`core-erasure` servis hesabı, `skymail:account:erase`) |
+| skynotify-backend | giden | `POST /v1/notifications` (`skynotify:notifications:send`): adres eklendi/kaldırıldı, yeni posta, ekip özeti, kutu boyutu |
+| Microsoft Graph | giden | `info@`'nun okunması, gövde ve ekler, taslak ve gönderim, klasör boyutları; `skylab-skymail` uygulama kaydının sertifikasıyla |
+| RabbitMQ | gelen | core'un üyelik olayları (`skymail.core`, `EVENTS_ENABLED`), yeniden deneme kopyaları `skymail.retry`'a |
+| PostgreSQL | giden | Dizin, adresler, durumlar, taslak kayıtları, denetim kaydı, çıkış kutuları |
+
+## Teknoloji
+
+| Katman | Teknoloji |
+|---|---|
+| Dil | Go 1.25 (`go.mod`: `go 1.25.0`; imaj `golang:1.25-alpine` ile derlenir, `alpine` üstünde koşar) |
+| HTTP | Fiber v3.5.0 (fasthttp 1.73.0) |
+| Veritabanı | PostgreSQL 17 (yerel ve CI `postgres:17-alpine`), pgx v5.9.2 |
+| Göçler | golang-migrate v4.19.1; SQL göçleri ikiliye gömülü |
+| Posta | Microsoft Graph v1.0, Exchange Online `info@`; sertifikalı client credentials (Entra ID, `internal/msauth`); MIME yok |
+| Kimlik | Keycloak: token yerelde doğrulanır (`internal/oidc`, JWKS önbelleği; hesap silme komutunda `internal/erasuretoken`), golang-jwt v5 |
+| HTML | `golang.org/x/net/html` (gövde süzgeci), `golang.org/x/net/idna` (ana makine adları) |
+| API belgesi | swag v2 (OpenAPI 3.1, `go tool swag`), Scalar arayüzü (`/docs`) |
+| Ayar, günlük | viper 1.21, zerolog 1.34 (JSON satırları) |
+| Olaylar | RabbitMQ (`amqp091-go`), CloudEvents 1.0, AsyncAPI 3.0; tüketici core-backend'in `internal/events` kopyası |
+| Metrik | Prometheus metin biçimi (`/v1/metrics`) |
+| Kapsayıcı | Docker (çok aşamalı), GHCR, Dokploy |
+
+## Mimari
+
+Tek ikili, tek süreç: HTTP sunucusu ve arka plan işleri (okuyucu, karantina süpürmesi, üyelik denetimi, core olaylarının tüketicisi, bildirim işçisi, Kulüp e-postası işçisi ve gece uzlaştırması, yeni posta işi, kutu boyutu) aynı süreçte goroutine olarak koşar. Birden çok görev koşabilir: dizine ya da dışarıya yazan işler danışma kilidiyle (PostgreSQL advisory lock) tek görevde koşar; ayrıntı her işin bölümünde.
+
+```text
+skymail-backend/
+├── cmd/skymail-backend/   main.go (ayar, işler), routes.go (rotalar, gövde sınırları, hata işleyici),
+│                          serve.go (kapanış), healthcheck.go (kapsayıcının sağlık komutu); uçtan uca testler
+├── internal/
+│   ├── config/            ortam değişkenleri (viper; çalışma dizininde .env varsa onun üstüne)
+│   ├── middlewares/       token'dan kimlik, rol kapıları, /v1/metrics'in iç ağ koruması
+│   ├── handlers/          /v1 uçları
+│   ├── apperrors/         application/problem+json hataları
+│   ├── health/            /readyz, kapanışta trafikten çıkma
+│   ├── addresses/         Kulüp adresi eşlemesi, durum geçişleri, karantina, hesap silmenin adres kısmı
+│   ├── membership/        core'a üyelik sorusu, saatlik denetim
+│   ├── core/              core istemcisi (skymail-service), adların kısa bellek önbelleği
+│   ├── clubemail/         Kulüp e-postası eşitlemesi: istemci, işçi, gece uzlaştırması, metrik
+│   ├── notices/           SkyNotify bildirim kuyruğu (address_notices) ve işçisi
+│   ├── mailnotify/        yeni posta bildirimi: tercih, günlük özet, anlık, ekip özeti
+│   ├── reader/            info@'yu dizine alan okuyucu ve sınıflama
+│   ├── graph/             Microsoft Graph istemcisi; fakegraph/ bellek içi sahte info@
+│   ├── msauth/            Entra ID sertifikalı token (skynotify-backend'den kopya)
+│   ├── mail/              görünümler, durumlar, arama, atama
+│   ├── mailhtml/          HTML gövde süzgeci (okuma ve gönderim)
+│   ├── imageproxy/        uzak görsel vekili
+│   ├── hosts/             ana makine adlarını DNS'in okuduğu biçimde karşılaştırma
+│   ├── send/              gönderim, yanıt/ilet, taslaklar, kişi ve kutu sınırları
+│   ├── signature/         kişi ve ekip imzası
+│   ├── mailboxsize/       info@'nun boyutu, alarm, metrik
+│   ├── erasure/           hesap silme komutunun işi
+│   ├── erasuretoken/      hesap silme komutunun token denetimi (realm anahtarları)
+│   ├── oidc/              /v1 token'ının yerel doğrulaması: JWKS önbelleği, issuer denetimi (skynotify-backend'le aynı)
+│   ├── audit/             denetim kaydı (değişiklikle aynı işlemde)
+│   ├── events/            RabbitMQ tüketicisi (core-backend'in kopyası, UPSTREAM'de kaynak commit)
+│   ├── coreevents/        core'un üyelik olaylarının işleyicisi
+│   ├── migrations/        gömülü göç koşucusu
+│   ├── testpostgres/      testler için geçici PostgreSQL konteyneri
+│   └── testrabbitmq/      testler için geçici RabbitMQ konteyneri
+├── pkg/validator/         yapı doğrulayıcı (go-playground/validator)
+├── db/migrations/         YYYYMMDDHHMMSS_ad.up.sql / .down.sql, ikiliye gömülü
+├── docs/                  OpenAPI 3.1 (swagger.json, swagger.yaml, docs.go): make docs üretir, elle değişmez
+├── asyncapi.json          tüketilen olayların sözleşmesi; contracts/ core'un belgesinin kopyası ve sha256'sı
+├── scripts/               asyncapi denetimi, events-copy.sh (tüketici kopyasının denetimi)
+├── examples/              docker-compose.yml: hazır imajla deneme
+├── compose.dev.yml        yerel PostgreSQL (make db)
+└── Dockerfile, Makefile, .env.example, THIRD_PARTY_NOTICES.md
+```
+
+**Katmanlar ve bağımlılık yönü:** `cmd` her şeyi kurar ve bağlar → `handlers` (HTTP: gövde, rol ve adres kapısı, yanıt) → alan paketleri (`addresses`, `mail`, `send`, `signature`, `mailnotify`, `erasure` …; kuralları ve PostgreSQL sorguları) → dış istemciler (`graph`, `core`, `clubemail`, `notices`, `msauth`). Alan paketleri HTTP bilmez; dış servise giden her yazma ya aynı işlemde bir çıkış kutusuna (`address_notices`, `club_email_sync`) yazılıp işçiyle gider ya da (Graph gönderimi) önce kaydı yazılır, sonra yapılır.
+
+**Ana kalıplar:**
+
+- **Çıkış kutusu (outbox):** SkyNotify bildirimleri ve Kulüp e-postası, adres geçişiyle aynı veritabanı işleminde yazılır; işçi 30 sn'de bir gönderir, büyüyen aralıkla yeniden dener.
+- **Kuru koşu bayrakları:** riskli her iş `off` / `dry-run` / `on` ile açılır (`SKYMAIL_READER`, `SKYMAIL_MEMBERSHIP_CHECK`, `SKYMAIL_CLUB_EMAIL_SYNC`); `dry-run` sayar, hiçbir şeyi değiştirmez.
+- **Toplu değişiklik freni:** üyelik denetimi ve gece uzlaştırması, uygulamadan önce değişiklikleri sayar; `max(5, %10)`'u aşarsa hiçbirini uygulamaz (Microsoft Entra Connect Sync "prevent accidental deletes").
+- **Çift gönderim yok:** her gönderim `Idempotency-Key` ister; kayıt Graph'a gitmeden yazılır, sonuç belirsizse yeniden gönderilmez, okuyucu gönderilmiş kopyayı bulup kapatır.
+- **Görünüm satırı:** iletiyi kimin gördüğü `access (message_id, view, via)` tablosundadır; satırı olmayan görünüm iletiyi hiçbir yerde görmez.
+- **Sahte Graph:** sandbox, testler ve yerel geliştirme aynı `internal/graph` istemcisini bellek içi kutuya karşı koşar.
+
+## Ana kavramlar
+
+Terimler e-skylab [CONTEXT.md](https://github.com/skylab-kulubu/e-skylab/blob/main/CONTEXT.md)'dekiyle aynıdır.
+
+| Terim | Anlamı |
+|---|---|
+| Member | `UYELER` ağacındaki kullanıcı. Kulüp adresi yalnız Member'a verilir; YK üyeliği koşul değil |
+| YK, DK | YK bütün ekip kutusunu ve adresleri yönetir (`skymail:manage`); DK her şeyi salt okur, hiçbir şey yazmaz (`skymail:read`, ADR-0077), her açışı denetim kaydına yazılır |
+| Kulüp kutusu (Club mailbox) | Tek Exchange kutusu `info@yildizskylab.com`: bütün Kulüp adreslerinin ve `info@`'nun kendi postası. SkyMail hiçbir iletiyi silmez; "çöp" yalnız görünümden gizler |
+| Kulüp adresi (Club address) | Kişinin `ad.soyad@yildizskylab.com` adresi: Kulüp kutusunun takma adı, ayrı kutu ya da hesap değil. Durumları `pending`, `active`, `released` (12 ay karantina), `available`, `removed`. Kişi başına en çok bir etkin adres |
+| Kulüp e-postası (Club e-mail) | Etkin Kulüp adresinin kişinin Keycloak hesabındaki karşılığı (`clubEmail` özniteliği). Yalnız SkyMail yazar, yalnız adres etkinken durur; girişte kullanılır ama asla Primary e-posta olmaz ve ona hesap postası gitmez |
+| Primary e-posta | Kişinin seçtiği okul ya da kişisel e-postası; SkyMail'in kişiye bildirimleri SkyNotify üzerinden buraya gider |
+| Benim postalarım | Etkin Kulüp adresi olan herkesin, rolü olsun olmasın, kendi görünümü: o adrese gelen ve ondan giden posta |
+| Ekip kutusu ("info@ / Sahipsiz", Team inbox) | YK'nın ortak görünümü: `info@`'ya gelen ve Sahipsiz iletiler. Okundu, yıldız, arşiv ve çöp bütün ekip için tektir; ileti bir ya da birkaç etkin Kulüp adresine atanabilir; yanıt varsayılan olarak `info@` adına gider |
+| Sahipsiz ileti (Unowned message) | Etkin bir Kulüp adresine bağlanamayan ileti: Bcc ile gelen, bırakılmış adrese gelen ya da hiçbir kurala uymayan; ekip kutusuna ipucuyla düşer |
+| Uygulama izni (Application permission) | Bir servisin servis hesabının doğrudan tuttuğu istemci rolü; uç kişi token'ını, rolü taşısa da reddeder (ADR-0101) |
+| Hesap silme, Erasure command | core'un yönettiği hesap silmesinde SkyMail'e gelen komut (ADR-0051). Kişiyi anan satırlar Silinmiş kullanıcıya çevrilir, ileti silinmez |
+| Silinmiş kullanıcı | Silinen kişinin yerine yazılan yer tutucu `sub` (`00000000-0000-4000-8000-000000000000`) |
+| Bildirim (Notification) | SkyNotify'ın teslim ettiği ileti; SkyMail tür ve değişkenleri verir, şablon SkyNotify'ındır |
+
+## API
+
+Bütün iş uçları `/v1` altında. Uçların kaynağı koddaki açıklamalardan üretilen OpenAPI 3.1 belgesidir: çalışan serviste `GET /docs` (Scalar) ve `GET /docs/openapi.json`, repoda [`docs/swagger.yaml`](docs/swagger.yaml) ve [`docs/swagger.json`](docs/swagger.json). Platformun ortak API belge sayfası (Scalar, `api.yildizskylab.com` kökünde) hazırlanıyor; henüz canlı değil. Servis dışarıya açık olmadığı için bu uçları tarayıcıdan değil, skymail-frontend'in sunucusu ve core çağırır.
+
+### Uçlar
 
 | Uç | Ne yapar |
 |---|---|
@@ -54,7 +331,7 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 | `GET /v1/people/{sub}/threads`, `…/threads/{id}`, `…/messages/{id}`, `…/messages/{id}/attachments/{aid}`, `…/messages/{id}/remote-images/{n}`, `…/search` | DK: bir kişinin "Benim postalarım"ı, salt okur; açış denetim kaydına. `skymail:read`. |
 | `GET /docs`, `GET /docs/openapi.json` | API belgesi (OpenAPI 3.1, `docs/` koddaki açıklamalardan üretilir). |
 
-### Kimlik
+### Kimlik ve yetki
 
 Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token yerelde doğrulanır (`internal/oidc`, core'un kuralları; istek başına Keycloak'a çağrı yok): imza realm'in anahtarlarıyla (JWKS, önbellekte; RS256 ya da ES256), `iss` = `KEYCLOAK_REALM_URL`, `exp` (varsa `nbf`), `typ` = `Bearer`, `sub` UUID; `aud`'u `skymail` istemcisini adlandırmalı (yoksa 401) ve token'ın `azp`'si `skymail` olmalı (başka istemcinin token'ı 401). Ad ve roller token'ın claim'lerinden okunur (`name`, yoksa `given_name` + `family_name`; `resource_access.skymail.roles`). Anahtarlar 10 dakikada bir, token bilinmeyen bir `kid` taşıyınca hemen (10 saniyede en çok bir kez) yeniden okunur; Keycloak'a ulaşılamazsa elde olan anahtarlarla, son okumadan sonra en çok 1 saat, devam edilir; sonra ya da anahtarı elde olmayan token 503 alır. Açılışta realm'in keşif belgesindeki (`/.well-known/openid-configuration`) `issuer` `KEYCLOAK_REALM_URL` ile birebir karşılaştırılır (OpenID Connect Discovery §4.3): farklıysa `v1_token_issuer_mismatch` hata satırı ve `/readyz` 503; realm o an cevap vermiyorsa açılış beklemez, arka planda yeniden sorulur. Oturumu kapatılan kişinin token'ı süresi dolana dek (en çok 300 sn) geçer. SkyMail rolü gerekmez (bilet 35: her Member adres alabilir; `skymail` istemcisinin audience'ı herkesin token'ında): rolsüz token girer, ama yalnız kendisine ait olanı görür. Her uç kendi koşulunu ayrıca sorar:
 
@@ -66,6 +343,30 @@ Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token yerelde doğrul
 | `skymail:use` | YK | tek başına bir şey açmaz (bilet 35'ten beri); `/v1/me`'de listelenir |
 
 `/v1/me` ve `/v1/me/address` dışındaki her uç rol ya da etkin adres ister; rolsüz ve adressiz token bunların hepsinde 403 alır (`TestEveryRouteNeedsARoleOrAnAddress` bütün rotaları dener).
+
+Servisten servise tek uç hesap silme komutudur (`PUT /v1/account-erasures/{request_id}`): uygulama izni (ADR-0101), yalnız `core-erasure` servis hesabının `skymail:account:erase` rollü token'ı; kişinin token'ı rolü taşısa da 403. OpenAPI belgesinde `Service` etiketiyle ve `OAuth2Application` güvenlik şemasıyla listelenir.
+
+### Hatalar
+
+Hatalar `application/problem+json` (RFC 9457, ADR-0010): `type`, `title`, `status`, `detail`, `instance` ve uzantı olarak `code`, `message`, `params`.
+
+## Olaylar
+
+SkyMail core'un üyelik olaylarını RabbitMQ'dan **tüketir** (`EVENTS_ENABLED=true` iken; varsayılan kapalı): kuyruk `skymail.core`, sözleşme [`asyncapi.json`](asyncapi.json) (AsyncAPI 3.0, alıcı gözüyle), core'un yayıncı belgesinin kopyası `contracts/core.asyncapi.json` (sha256'sı `contracts/producers.json`'da). Olay yayımlamaz. Öteki servisler arası iş HTTP iledir ve dışa giden her yazma bir çıkış kutusundan geçer:
+
+| Yön | Ne | Nasıl |
+|---|---|---|
+| SkyMail → SkyNotify | Adres eklendi/kaldırıldı (`skymail.club-address-added`, `skymail.club-address-removed`), yeni posta (`skymail.digest`, `skymail.new`), ekip özeti (`skymail.team-digest`), kutu boyutu (`skymail.mailbox-size`) | `address_notices` çıkış kutusu, geçişle aynı işlemde; işçi `POST /v1/notifications`, `Idempotency-Key` ile ("Yeni posta bildirimi", "Üyelik, YK'dan çıkış sorusu, bildirim, hesap silme") |
+| SkyMail → Keycloak | Kulüp e-postası yazma ve silme | `club_email_sync` çıkış kutusu, işçi, gece uzlaştırması ("Kulüp e-postası eşitlemesi") |
+| SkyMail → core | Sahip Member mı, YK'da mı | Atamada ve saatlik denetimde `POST /v1/members/resolve` |
+| core → SkyMail | Üyelik değişti (`core.member.joined|left`, `core.yk.joined|left`, `core.account.erasure_started`) | RabbitMQ `skymail.core`; SkyMail kişiyi core'a sorup saatlik denetimin kuralını yalnız onun adreslerine uygular ("core'un üyelik olayları (RabbitMQ)") |
+| core → SkyMail | Hesap silme | HTTP komutu `PUT /v1/account-erasures/{request_id}`: silme her servisin sonucunu beklediği için olay değil komuttur (ADR-0071) |
+
+Olaylar kapalıyken ya da bir olay kaçarsa saatlik üyelik denetimi aynı sonucu yakalar ("Üyelik, YK'dan çıkış sorusu, bildirim, hesap silme").
+
+## Ayrıntılı işleyiş
+
+Davranışın ayrıntısı; her bölümün başında karar, bilet ve kodun yeri yazar.
 
 ### Adres eşlemesi
 
@@ -91,7 +392,7 @@ Kulüp e-postası kararı (ADR-0100'ün 2026-12-03 eki; tasarım K1, K2, K12, K1
 - **Üyelik denetimi (saatlik):** `SKYMAIL_MEMBERSHIP_CHECK=off|dry-run|on`, varsayılan `dry-run`: core'a sorar, ne yapacağını sayıp günlüğe yazar (`membership_check`, `mode: dry-run`), hiçbir şeyi değiştirmez; açılışta ilk koşuların sayıları görülüp `on`'a geçilir. Her görev 15 dakikada bir bakar; saatte bir kez, saatin ilk fırsatında (`job_runs`; kuru koşunun satırı ayrı, aynı saatte `on`'a geçince yine koşar; danışma kilidiyle tek görev) bütün `active` sahipler core'a 100'erli sorulur (her koşu tam tur; birkaç yüz sahip saatte birkaç çağrı, core'un dakikada 60'lık bütçesinin çok altında). Önce herkesin cevabı alınır; core bir sayfada bile yanıt vermezse hiçbir şey değişmez ve 15 dakika sonra yeniden denenir. Saatlik çünkü üyelik değişikliği SkyMail'e olayla gelmiyor (RabbitMQ denetimi 2026-12-04, S3; Entra'nın eşitleme döngüsüne yakın): kişi üyelikten çıkınca adres en geç bir saatte bırakılır. Değişiklik artık core'un olayıyla da gelir (aşağıda, "core'un üyelik olayları"); saatlik tur güvenlik ağı olarak kalır. Sonra her adres, satırı kilitlenerek (karar tek yerde: `addresses.Predict`): hesap yok (`found:false`) → `released` (bildirim yok); silinmekte (`erasing`) → dokunulmaz, `owner_erasing` işaretlenir (Erasure bırakır); girişi kapalı (`enabled:false`) → hiçbir şeye dokunulmaz, `in_yk` da güncellenmez; Member değil → `released` ve bildirim; Member → `in_yk` güncellenir. Günlük satırı yalnız sayılar; metrik `skymail_membership_check_*` (`runs_total{result="ok|dry_run|held|failed"}`, son koşunun bırakma sayısı ve sınırı).
 - **Toplu bırakma freni:** cevaplar toplandıktan sonra, uygulamadan önce bırakmalar sayılır; SkyMail'in son 24 saatte kendisinin yaptığı bırakmalarla (üyelikten çıkış, hesap yok; denetim kaydından, veritabanı saatiyle; YK'nın ve hesap silmenin bırakmaları sayılmaz) birlikte `max(5, sorulan sahiplerin %10'u)`'nu aşarsa hiçbir bırakma uygulanmaz (sınır bir günün: saatlik koşular her saat sınırı yeniden kullanamaz; `skymail_membership_check_recent_releases`) (her biri `release_held` sayılır), öbür sonuçlar (soru, işaret, `in_yk`) uygulanır, saat koşmuş sayılır (her 15 dakikada yeniden denenmez; sonraki saat yine sorar, sınır kalkana ya da core'un cevabı değişene dek yine tutar ve yine hata satırı yazar) ve yalnız sayıları taşıyan `membership_check_held` hata satırı yazılır. YK'nın bilerek yaptığı toplu temizlik için `SKYMAIL_MEMBERSHIP_MAX_RELEASES` (tam sayı) sınırın yerine geçer; iş bitince kaldırılır. Sektör karşılaştırması: Microsoft Entra Connect Sync'in "prevent accidental deletes" özelliği (Microsoft Learn, "Microsoft Entra Connect Sync: Prevent accidental deletes") bir eşitlemede silinecek nesne sayısı eşiği (varsayılan 500) aşınca dışa aktarımı durdurur, yöneticiye bildirir; yönetici eşiği bilerek yükseltir ya da o koşu için kapatır. Uyan: sayım uygulamadan önce, eşik aşılınca hiçbir silme uygulanmaz, bilinçli durum için ayar. Sapmalar: (1) eşik mutlak 500 değil, yüzde + taban (`max(5, %10)`): kulübün birkaç yüz adresinde 500 hiç tetiklenmez; (2) yalnız bırakmalar durur, yıkıcı olmayan değişiklikler (soru açma, işaret) sürer; (3) bildirim e-posta değil, hata satırı ve metrik (alarm yolu).
 - **YK'dan çıkış sorusu:** `in_yk` true iken core false derse (kişi YK'dan çıktı) YK'ya soru açılır (`release_questions`; kişi ve adres başına tek açık soru). Adresler listesinde `release_question` (`id`, `opened_at`), süzgeç `release_question=open`; `in_yk=false` "YK'da değil". Yanıt `POST /v1/addresses/{address}/release-question` (`skymail:manage`): `release` → `released` (12 ay, bildirim); `keep` → soru kapanır, adres etkin kalır; kişi YK'ya dönüp yeniden çıkana dek yeniden sorulmaz. Yanıtsız soru açık kalır, adres etkin kalır (süre sınırı yok). Kişi YK'ya dönerse SkyMail kapatır (`returned_to_yk`); adres başka yoldan bırakılırsa (YK, üyelikten çıkış, hesap silme) kapanır (`address_released`). Bu sürümden önce adres yalnız YK üyesine verildiği için göç var olan `pending`/`active` satırlara `in_yk = true` yazar; bilinmeyen `in_yk` (null) çıkış sayılmaz. Açılış, yanıt ve kapanış denetim kaydına. YK'nın günlük özetindeki sayı bilet 19'la.
-- **Bildirim:** adres `active` olunca (confirm-exchange ya da `released`/`available`'dan doğrudan) ve `released` olunca kişinin Primary'sine SkyNotify Bildirimi (`POST /v1/notifications`, `skymail-service` ve `skynotify:notifications:send`; tür `skymail.club-address-added` / `skymail.club-address-removed`, değişken yalnız `ClubAddress`, şablonları SkyNotify'ın Template seed'i yazar). Geçişle aynı işlemde `address_notices`'a yazılır, işçi 30 sn'de bir gönderir. `SkyMail'in kendi anahtarı `skymail:<adres>:<geçiş>:<dönem>` (dönem: açılan/kapanan `address_periods` satırı; yalnız SkyMail'de): geçiş başına tek bildirim; SkyNotify'a `Idempotency-Key` ve kaynak olarak bildirimin rastgele kimliği gider (`skymail:<wire_key>`, yeniden denemede aynı): çift gönderim yok, SkyNotify'ın sakladığı anahtar kişiyi anmaz (bilet 20). Başarısızsa (SkyNotify ya da Keycloak düşük, tür henüz tohumlanmamış, rol yok) 1 dk'dan 1 saate büyüyen aralıkla yeniden denenir; 400 ya da başka istekle kullanılmış anahtar bırakılır; 72 saatte gitmeyen bırakılır. Bir kişinin bildirimleri sırayla gider. Bildirim ne olursa olsun adres işlemi geri alınmaz. Hesabı olmayan, silinen ya da core'un silmekte olduğunu söylediği (`owner_erasing`) kişiye gönderilmez; işçi göndermeden hemen önce satırın hâlâ durduğunu yeniden okur (hesap silme arada silmişse gitmez). Gönderilmiş ya da bırakılmış bildirim satırları 30 gün sonra saatlik süpürmede silinir (`PruneNotices`).
+- **Bildirim:** adres `active` olunca (confirm-exchange ya da `released`/`available`'dan doğrudan) ve `released` olunca kişinin Primary'sine SkyNotify Bildirimi (`POST /v1/notifications`, `skymail-service` ve `skynotify:notifications:send`; tür `skymail.club-address-added` / `skymail.club-address-removed`, değişken yalnız `ClubAddress`, şablonları SkyNotify'ın Template seed'i yazar). Geçişle aynı işlemde `address_notices`'a yazılır, işçi 30 sn'de bir gönderir. SkyMail'in kendi anahtarı `skymail:<adres>:<geçiş>:<dönem>` (dönem: açılan/kapanan `address_periods` satırı; yalnız SkyMail'de): geçiş başına tek bildirim; SkyNotify'a `Idempotency-Key` ve kaynak olarak bildirimin rastgele kimliği gider (`skymail:<wire_key>`, yeniden denemede aynı): çift gönderim yok, SkyNotify'ın sakladığı anahtar kişiyi anmaz (bilet 20). Başarısızsa (SkyNotify ya da Keycloak düşük, tür henüz tohumlanmamış, rol yok) 1 dk'dan 1 saate büyüyen aralıkla yeniden denenir; 400 ya da başka istekle kullanılmış anahtar bırakılır; 72 saatte gitmeyen bırakılır. Bir kişinin bildirimleri sırayla gider. Bildirim ne olursa olsun adres işlemi geri alınmaz. Hesabı olmayan, silinen ya da core'un silmekte olduğunu söylediği (`owner_erasing`) kişiye gönderilmez; işçi göndermeden hemen önce satırın hâlâ durduğunu yeniden okur (hesap silme arada silmişse gitmez). Gönderilmiş ya da bırakılmış bildirim satırları 30 gün sonra saatlik süpürmede silinir (`PruneNotices`).
 - **Bildirim kuyruğunun metriği** (RabbitMQ uyum denetimi S8): core'un `skylab_outbox_*` aileleri, aynı adla (ortak ölçüye tek ad; servis kazıma hedefinden ayrılır, `service` etiketi yok; core-backend `docs/outbox-metrics.md`). Adres ve posta bildirimleri tek kuyrukta, `kind` ayırır: `skylab_outbox_pending{outbox="address_notices",kind}` (gönderilmemiş, bırakılmamış), `skylab_outbox_oldest_pending_seconds{outbox,kind}` (en eskisinin kuyruğa girdiğinden beri; yalnız `SKYNOTIFY_URL` varken, yoksa kuyruk bilerek bekler), `skylab_outbox_given_up_total{outbox,kind,reason}` (bu görevin bıraktıkları: `expired` 72 / 12 saatte gitmedi, `refused` SkyNotify kesin reddetti; her tür ve neden açılışta 0). Göstergelerin okunamadığı her kazıma `skylab_outbox_read_errors_total`'ı artırır; son iyi okuma `skylab_outbox_last_read_timestamp_seconds`. Tasarım gereği bırakılanlar (`superseded`, `preference_off`, `notices_off`) sayılmaz. Bekçi eşiği: en eski bekleyen 3600 sn'yi aşarsa uyarı (bırakılmadan çok önce), `given_up_total`'ın her artışı uyarı. Etiketlerde kişi ve adres yok. İşçi bir partide aldığı bildirimleri sıralı (en eski önce) gönderir.
 - **Hesap silme (adres kısmı):** `addresses.Store.EraseOwner` / `EraseOwnerTx` (bilet 20'nin Erasure komutu çağırır): `active` adres `released` (bildirimsiz, açık soru kapanır), `pending` adres geri alınır (DELETE gibi), kişiyi sahip olarak anan her satır (ve bekleyen satırın `previous`'u, soruları) Silinmiş kullanıcı yer tutucusuna çevrilir: kişi karantinadaki adresi geri alamaz. Bildirim satırları silinir. Yazdığı denetim satırları kişiyi anmaz. Kulüp e-postası eşitlemesinin isteği aynı işlemde boşalır (`want = null`) ve satır "silindi" diye işaretlenir (bilet 32); onay Keycloak eşitlemesini beklemez. Hesabın geri kalanı "Hesap silme (bilet 20)"de.
 - **Taslaklar (karar bekliyor, varsayılan):** taslak adrese değil kişiye bağlıdır (`drafts.owner_sub`). Adres bırakılınca kişinin taslakları **silinmez**; etkin adresi yokken göremez ve gönderemez, kişiye **herhangi bir** adres (aynısı ya da başkası) atanınca yeniden görünür; bırakılan adres karantinadan sonra başkasına verilirse yeni sahip o taslakları hiç görmez; hesap silmede silinir (bilet 20). Karar tek yerde: `internal/addresses/transitions.go` `releaseDrafts`. "Bırakmada sil" kararı o fonksiyonun değişikliğidir (kişinin taslak satırları ve Graph kopyaları, gitmiş olabilecekler hariç).
@@ -123,8 +424,6 @@ Tasarım K6, K11, §5 (ADR-0100'ün 2026-12-03 eki): adres hesapta yalnız `acti
 - **Adresler ekranı:** `GET /v1/addresses` (ve adres uçlarının yanıtları) etkin adreste `account_sync` taşır: `synced`, `pending` ("Hesaba yazılıyor"), `failed` + `error_class` ("Hesaba yazılamadı: adres başka bir hesapta" `address_taken`). `GET /v1/me/address` aynı durumu `error_class`'sız verir (nedeni YK'nın). Öbür durumlarda ve bayrak `on` değilken (`off`, `dry-run`: hiçbir şey yazılmaz) `null`.
 - **Denetim kaydı:** `club_email.written`, `club_email.deleted` (Keycloak yazımı ya da silmeyi aldı), `club_email.reconciled`; hedef kişinin `sub`'ı (silinmişse yer tutucu), ayrıntıda sürüm ya da tür. Adres yok.
 - **Metrik** (`/v1/metrics`): `skymail_club_email_sync_mode`, `skymail_club_email_sync_pending` (bekleyen kişi), `skymail_club_email_sync_oldest_pending_seconds` (en eskisi; 3600'ü aşınca alarm; yalnız `on`'da, `off`/`dry-run`'da kuyruk bilerek bekler), `skymail_club_email_sync_failing{class}`, `skymail_club_email_sync_requests_total{op,result}`, `skymail_club_email_sync_errors_total{op,class}`, `skymail_club_email_reconcile_runs_total{result}`, son koşunun `…_reconcile_diff`, `…_reconcile_changes`, `…_reconcile_change_limit`. İşçi, bekleyen biri bir saati geçince saatte en çok bir kez `club_email_sync_stuck` hata satırı yazar. Günlük, metrik ve denetim kaydı adres taşımaz (`sub` ve sınıf).
-
-Hatalar `application/problem+json` (RFC 9457, ADR-0010): `type`, `title`, `status`, `detail`, `instance` ve uzantı olarak `code`, `message`, `params`.
 
 ### Hesap silme (bilet 20)
 
@@ -299,7 +598,23 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 
 `SKYMAIL_GRAPH=fake` (`internal/graph/fakegraph`): bellek içi `info@` kutusu, Graph'ın HTTP dilini süreç içinde konuşur; gerçek `internal/graph` istemcisi ona karşı çalışır. Liste sorgusu (`$filter`, `$orderby`, `$select`, `$expand`, `$top`, `$skip`), taslak, `sendMail`, `send`, `createReply`/`createReplyAll`/`createForward` (ilet asıl iletinin eklerini, yanıt satır içi görsellerini taslağa koyar, Exchange gibi), taslaktan ek silme, ek (doğrudan en çok 3 MB, 3–150 MB upload session), ileti en çok 25 MB. Testler için: belirli yola hata (`FailNextOn`), gönderimi `from`'a bakmadan kutudan çıkarma (`IgnoreFrom`: gönderim sonrası denetimin yakaladığı durum), gelen iletiye sahte özellik (`Inbound.Properties`). Kiracı denemesinin bulguları: takma ad gönderebilir, başka adres `ErrorSendAsDenied`; `from` yazılmayan yanıt `info@`'dan, yeni `conversationId` ile (D2); kutuya Bcc ile gelen kopyada takma ad yok, yalnız `X-MS-Exchange-Organization-Recipient-P2-Type: Bcc` (D3); gönderim UUID'si yalnız gönderilmiş kopyada. Sandbox'ta takma ad sihirbazı koşmadığı için alan adındaki her adres takma addır. Kutu bellektedir: görev yeniden başlayınca boşalır, dizin kalır.
 
-## Ortam değişkenleri
+## Yerel geliştirme
+
+Araçlar: Go 1.25, Docker (yerel PostgreSQL 17 ve veritabanı testleri), `make`. API belgesi için ayrı kurulum gerekmez (`go tool swag`, `go.mod`'daki `tool` satırı); yeni göç dosyası için [golang-migrate CLI](https://github.com/golang-migrate/migrate/tree/master/cmd/migrate).
+
+```bash
+cp .env.example .env    # SKYMAIL_GRAPH=fake: gerçek kutuya hiç gidilmez
+make db                 # compose.dev.yml: 127.0.0.1:5433'te PostgreSQL
+make run                # http://localhost:3000/docs
+```
+
+Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` için o realm'den `skymail` istemcisine verilmiş bir token gerekir.
+
+- API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
+- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular.
+- Ayar ortamdan okunur; çalışma dizininde `.env` varsa ortamda olmayan değerler ondan gelir (`.env` git'e girmez; örnek `.env.example`).
+
+### Ortam değişkenleri
 
 | Değişken | Zorunlu | Varsayılan | Açıklama |
 |---|---|---|---|
@@ -310,7 +625,6 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 | `SKYMAIL_GRAPH` | evet | | `fake`: bellek içi sahte Graph (sandbox, e2e, yerel). `graph`: Microsoft Graph ve gerçek `info@`, yalnız production. Varsayılanı yok: production yanlışlıkla sahte Graph'la açılmaz. |
 | `APP_PORT` | | `3000` | Dinlenen port. |
 | `TRUSTED_PROXY_RANGES` | | özel ve loopback aralıkları | `X-Forwarded-For`'una inanılan vekil aralıkları (virgülle CIDR ya da adres). |
-
 | `SKYMAIL_READER` | | `off` | Okuyucu: `off`, `dry-run` (okur ve sınıflar, yalnız kendi yerini yazar; sayaçlar ne dizine gireceğini söyler) ya da `on`. Başka değer başlatmayı durdurur. |
 | `SKYMAIL_SEND_MESSAGES_PER_MINUTE` | | `10` | Kişinin dakikadaki ileti sınırı (1–30). |
 | `SKYMAIL_SEND_RECIPIENTS_PER_DAY` | | `300` | Kişinin herhangi 24 saatteki alıcı sınırı (1–10 000, kutunun günlüğünden büyük olamaz). |
@@ -320,9 +634,9 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 | `SKYMAIL_SEND_MAILBOX_RECIPIENTS_PER_DAY` | | `8000` | Kutudan herhangi 24 saatte alıcı, kulüp içi dahil (1–10 000; Exchange'in kutu başına alıcı oranı sınırı 10 000, Outlook'tan info@ gönderimi de oraya sayılır). Dış alıcı sınırı bundan büyük olamaz. |
 | `SKYMAIL_SEND_MAILBOX_EXTERNAL_RECIPIENTS_PER_DAY` | | `800` | Kutudan herhangi 24 saatte `yildizskylab.com` dışı alıcı (1–10 000). Kiracının TERRL'i 10 000 ve SkyNotify'la ortak (`SKYNOTIFY_DAILY_RECIPIENT_BUDGET` 9 000): ikisinin toplamı 10 000'in altında kalmalı. |
 | `SKYMAIL_SEND_MAILBOX_MB_PER_5_MINUTES` | | `120` | Kutudan herhangi 5 dakikada Graph'a giden gövde ve ek, MB (3 MB altı ek base64: ×4/3; 34–140; Graph kutu başına 150, sayılmayan JSON ve Outlook için 10 MB pay). |
-| `CORE_URL` | adres atamak ve hesap silmek için | | core'un Docker ağındaki adresi: core'un Dokploy Swarm servis adı ve `PORT`'u (varsayılan 8080), `http://<core Swarm servis adı>:8080` (production `sky-lab-production-core-8qn0in`, sandbox `sky-lab-sandbox-core-ljnbrl`). core'a `POST /v1/members/resolve` sorulur (core'un `members:read`'i; core `docs/club-members.md`): atamada sahip Member mı (önbelleksiz), saatlik üyelik denetimi ve DK'nın Kişiler listesindeki adlar (10 dk bellekte, core yanıt vermezse ya da 429/503'te `Retry-After` kadar core'a gidilmez, liste adsız gelir). Yoksa adres atanmaz (503), üyelik denetimi koşmaz, adlar sorulmaz. Hesap silme komutu da kişinin silinmekte olduğunu core'a sorar; yoksa 503. |
+| `CORE_URL` | adres atamak ve hesap silmek için | | core'un Docker ağındaki adresi: core'un Dokploy Swarm servis adı ve `PORT`'u (varsayılan 8080), `http://<core Swarm servis adı>:8080`. core'a `POST /v1/members/resolve` sorulur (core'un `members:read`'i; core `docs/club-members.md`): atamada sahip Member mı (önbelleksiz), saatlik üyelik denetimi ve DK'nın Kişiler listesindeki adlar (10 dk bellekte, core yanıt vermezse ya da 429/503'te `Retry-After` kadar core'a gidilmez, liste adsız gelir). Yoksa adres atanmaz (503), üyelik denetimi koşmaz, adlar sorulmaz. Hesap silme komutu da kişinin silinmekte olduğunu core'a sorar; yoksa 503. |
 | `EVENTS_ENABLED` | | `false` | core'un üyelik olaylarının tüketicisi (`skymail.core`). `true` ya da `false`; başka değer başlatmayı durdurur. Açıkken `RABBITMQ_HOST`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` ve `CORE_URL` gerekir. |
-| `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_VHOST`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | `EVENTS_ENABLED=true` ise | port `5672`, vhost `skylab` | Ortamın olay ağındaki broker ve SkyMail'in kullanıcısı (`skymail_a`/`skymail_b`, gece döner); dağıtımda OpenBao referansları. Parola URL'ye, günlüğe ya da metriğe yazılmaz. |
+| `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_VHOST`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | `EVENTS_ENABLED=true` ise | port `5672`, vhost `skylab` | Ortamın olay ağındaki broker ve SkyMail'in kullanıcısı; dağıtımda OpenBao referansları. Parola URL'ye, günlüğe ya da metriğe yazılmaz. |
 | `SKYMAIL_MEMBERSHIP_CHECK` | | `dry-run` | Saatlik üyelik denetimi: `off`, `dry-run` (sorar, sayar, günlüğe yazar, değiştirmez) ya da `on`. Başka değer başlatmayı durdurur. |
 | `SKYMAIL_MEMBERSHIP_MAX_RELEASES` | | | Üyelik denetiminin bir koşuda en çok kaç adres bırakacağı; boşken `max(5, sahiplerin %10'u)`. Yalnız YK'nın bilerek yaptığı toplu temizlikte; sonra kaldırılır. |
 | `SKYMAIL_CLUB_EMAIL_SYNC` | | `off` | Kulüp e-postası eşitlemesi (bilet 32): `off` (Keycloak'a gidilmez, çıkış kutusu birikir), `dry-run` (gece listeyi okur, sayar, `PUT ?check=true` ile denetler, yazmaz) ya da `on`. Başka değer başlatmayı durdurur. `off` dışında `KEYCLOAK_INTERNAL_URL` ve `KEYCLOAK_SERVICE_CLIENT_SECRET` ister. |
@@ -337,38 +651,59 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 | `KEYCLOAK_SERVICE_CLIENT_SECRET` | `CORE_URL`, `SKYNOTIFY_URL` varken ya da `SKYMAIL_CLUB_EMAIL_SYNC` `off` değilken | | Servis hesabının sırrı (Dokploy'da OpenBao referansı). Ortam değişkeni deploy'da gelir: rotator `skymail-service`'in sırrını döndürünce skymail-backend yeniden deploy edilmeli (ADR-0050). Hata iletisi değeri anmaz. |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri ve gönderim de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 
-## Yerelde çalıştırma
+## Test
 
-Go 1.25 ve Docker gerekir.
+- `make test` (`go test -p 2 -count=1 ./...`). Veritabanı testleri kendi geçici PostgreSQL konteynerlerini açar (`internal/testpostgres`, `postgres:17-alpine`); Docker yoksa atlanır, CI'da atlanan test kırmızıdır.
+- Bütün testler Sahte Graph'a karşı koşar (`internal/graph/fakegraph`): gerçek `info@`'ya hiçbir test gitmez. Uçtan uca testler `cmd/skymail-backend/*_test.go`'da; `TestEveryRouteNeedsARoleOrAnAddress` her rotanın rol ya da etkin adres istediğini denetler.
 
-```bash
-cp .env.example .env    # SKYMAIL_GRAPH=fake: gerçek kutuya hiç gidilmez
-make db                 # compose.dev.yml: 127.0.0.1:5433'te PostgreSQL
-make run                # http://localhost:3000/docs
-```
+## CI
 
-Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` için o realm'den `skymail` istemcisine verilmiş bir token gerekir.
+- `checks.yml`: `gofmt`, `go vet`, olay sözleşmesi (`asyncapi.json`, core kopyasının sha256'sı), tüketici kopyası (`scripts/events-copy.sh check`), swagger farkı, `go build`, `go test` (PostgreSQL ve RabbitMQ ile; atlanan test kırmızı), imajın itilmeden derlenmesi. Zorunlu tek denetim `gate`.
+- Kip: main'e PR'da yalnız Markdown (ya da `LICENSE`) değiştiyse işler koşmaz; `full-ci` etiketi her işi koşturur. main'e push, elle koşu (`gh workflow run checks.yml --ref <dal>`) ve main dışına PR'lar tam koşar. Production PR'ı ve push'u, main'de yeşil olmuş aynı ağacı yeniden test etmez.
+- `docs/` altındaki her dosya derlemeye girer sayılır: oraya Markdown konmaz (yol süzgecinin denetimi CI'ı kırar).
 
-## Geliştirme
+## Dağıtım
 
-- Test: `make test` (`go test -p 2 ./...`). Veritabanı testleri kendi geçici PostgreSQL konteynerlerini açar (`internal/testpostgres`); Docker yoksa atlanır, CI'da atlanan test kırmızıdır.
-- API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
-- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür.
-
-## CI ve yayın
-
-- `checks.yml`: `gofmt`, `go vet`, swagger farkı, `go build`, `go test` (PostgreSQL ve RabbitMQ ile; Exchange betiği koşucunun `pwsh`'ıyla sahte modül üstünde), iki imajın itilmeden derlenmesi. Zorunlu tek denetim `gate`. Main'e PR'da yalnız Markdown değiştiyse işler koşmaz; production PR'ı main'de yeşil olmuş aynı ağacı yeniden test etmez.
-- `release.yml`: main'e push → `ghcr.io/skylab-kulubu/skymail-backend:latest`, `:sandbox`, `:sha-<7>` ve sandbox Dokploy kancası. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de test edilmiş aynı ağacın imajı yeniden derlenmeden `:production` olur. Kanca sırları (`DOKPLOY_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_DEPLOY_HOOK`) yoksa adım atlanır. Exchange işçisinin imajı (`ghcr.io/skylab-kulubu/skymail-exchange-worker`) aynı ağaçtan ayrı işle aynı kalıpla derlenir, etiketlenir ve terfi eder; kancaları `DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_EXCHANGE_WORKER_DEPLOY_HOOK`. İlk itişte paket görünürlüğü **public** yapılmalı (Dokploy anonim çeker).
-
-## Dağıtım (bilet 06 için)
-
-- Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır (`http://<uygulama-adı>:3000`). Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
-- Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı.
+- `release.yml`: main'e push → `ghcr.io/skylab-kulubu/skymail-backend:latest`, `:sandbox`, `:sha-<7>` ve sandbox Dokploy kancası. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de test edilmiş aynı ağacın imajı yeniden derlenmeden `:production` ve `:sha-<7>` olur; öyle bir imaj yoksa (production'a doğrudan düzeltme) yeniden derlenir. `v*.*.*` etiketi semver etiketleri de basar.
+- Dal modeli: iş main'e PR'la girer, main sandbox'a gider; production'a geçiş main'in ağacının tek squash commit'idir (ADR-0089).
+- Paket görünürlüğü **public**: Dokploy GHCR'dan anonim çeker.
+- Kanca sırları (`DOKPLOY_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_DEPLOY_HOOK`) yokken release imajı iter, dağıtmaz ve uyarı basar.
+- Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır. Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
+- Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı (ADR-0049). Sırlar ortamda OpenBao referansıdır; döndürülen sır yeniden deploy'la gelir (ADR-0050).
 - Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir.
 - `KEYCLOAK_REALM_URL` token'ların `iss`'iyle aynı genel adres olmalı (`https://e.yildizskylab.com/realms/e-skylab`, sandbox `.../realms/e-skylab-sandbox`); token'ları doğrulayan anahtarlar bu adresin `/protocol/openid-connect/certs`'inden okunur.
 - Stop grace period 30 sn (kapanış 25 sn'de biter).
-- İlk imaj GHCR'a çıkınca paket görünürlüğü **public** yapılmalı: Dokploy GHCR'dan anonim çeker.
-- Kanca sırları (`DOKPLOY_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_DEPLOY_HOOK`) yokken release imajı iter, dağıtmaz ve uyarı basar.
+
+## Güvenlik ve kişisel veri ilkeleri
+
+- **İleti silinmez:** SkyMail `info@`'dan hiçbir iletiyi silmez (ADR-0100 karar 9). "Çöpü boşalt" yalnız o görünümden gizler. `info@`'dan gerçekten silinen yalnız taslaklardır (sahibi ya da YK silince, hesap silmede).
+- **Ne saklanır:** dizinde başlık alanları (konu, gönderen, alıcılar; Bcc yalnız gönderilmiş kopyada), ön izleme ve aramaya en çok 100 KB düz metin. HTML gövde ve ekler saklanmaz: her açışta Graph'tan, önbelleksiz okunur.
+- **Günlük ve metrik:** okuyucunun günlüğü, `last_error`, gönderim kaydı (`sends`), bildirim ve eşitleme satırları adres, konu, ad, gövde ya da dosya adı taşımaz: sayılar, durum ve hata kodları. 5xx günlüğü somut yolu değil rota kalıbını yazar. IP adresi günlüğe yazılmaz (yalnız istemcinin türü); `X-Forwarded-For` yalnız güvenilen vekil aralıklarından okunur.
+- **Token:** her `/v1` token'ı yerelde doğrulanır (imza, `iss`, `exp`); token saklanmaz. Bu servis çerez kullanmaz; tarayıcı token'ı görmez (BFF sunucuda tutar). Servis hesabı token'ı yalnız bellekte, süresinden 30 sn önceye dek.
+- **Görünürlük:** iletiyi yalnız `access` satırı olan görünüm görür; görülmeyen ileti 404, başkasının iletisinden ayırt edilmez. DK'nın her liste, arama ve açışı içerik verilmeden önce denetim kaydına yazılır; yazılamazsa içerik verilmez.
+- **İçerik güvenliği:** HTML gövde izin listesiyle süzülür; uzak görseller SkyMail'in vekiliyle, varsayılan kapalı (okurun adresi göndericiye gitmez); ekler `nosniff`, `no-store`, gerekirse `Content-Security-Policy: sandbox` ile.
+- **Saklama süreleri:** denetim kaydı 3 yıl (SPEC §10); gönderilmiş ya da bırakılmış bildirim satırları 30 gün; gönderilen bildirimin değişkenleri hemen silinir; bırakılan Kulüp adresi 12 ay karantinada.
+- **Hesap silme:** core'un komutuyla kişiyi anan her satır Silinmiş kullanıcıya çevrilir ya da silinir; ayrıntı "Hesap silme (bilet 20)".
+- **Sırlar:** Graph'a istemci sırrı değil sertifika ile girilir; bütün sırlar Dokploy'da OpenBao referansıdır; hata iletileri değer anmaz.
+- **Güvenlik açığı bildirimi:** açığı herkese açık issue olarak yazma; kulübe `info@yildizskylab.com` adresinden e-postayla bildir.
+
+## Katkı
+
+- Her değişiklik main'e PR'la girer; doğrudan push yok. Zorunlu denetim `gate`; kod sahibi `.github/CODEOWNERS`'ta. PR'lar squash ile birleşir.
+- Dal adları işe göre: `bilet-<no>-<konu>`, `feat/<konu>`, `fix/<konu>`.
+- Commit ve PR başlıkları Türkçe, kısa, bileti anar (ör. "Kutu boyutu: günlük ölçüm, %80 alarmı, YK'ya posta (bilet 20)"). Kod yorumları İngilizce.
+- skynotify-backend'den kopyalanan ya da uyarlanan dosyanın başındaki kaynak commit ve telif satırı korunur; yeni kopyada `THIRD_PARTY_NOTICES.md`'ye eklenir.
+- API açıklaması değişince `make docs`; yeni ayar `.env.example`'a ve bu README'nin ortam değişkenleri tablosuna yazılır.
+
+## Ayrıntılı belgeler
+
+- [`docs/swagger.yaml`](docs/swagger.yaml), [`docs/swagger.json`](docs/swagger.json): OpenAPI 3.1 (`make docs` üretir).
+- [`examples/docker-compose.yml`](examples/docker-compose.yml): hazır imajla deneme.
+- [`.env.example`](.env.example): yerel ayar örneği.
+- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md): skynotify-backend'den gelen dosyalar ve lisansı.
+- e-skylab: [CONTEXT.md](https://github.com/skylab-kulubu/e-skylab/blob/main/CONTEXT.md), [ADR'ler](https://github.com/skylab-kulubu/e-skylab/tree/main/docs/adr) (SkyMail: 0100; uygulama izni 0101; hesap silme 0051; hatalar 0010; iç ağ 0016; yayın modeli 0089; ad değişikliği 0091; DK 0077).
+- core-backend: [`docs/club-members.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/club-members.md) (`POST /v1/members/resolve`), [`docs/account-erasure-command.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/account-erasure-command.md) (hesap silme komutu), [`docs/outbox-metrics.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/outbox-metrics.md) (`skylab_outbox_*`).
+- e-skylab-keycloak: [`docs/sky-club-email-api.md`](https://github.com/skylab-kulubu/e-skylab-keycloak/blob/main/docs/sky-club-email-api.md) (Kulüp e-postası ucu).
 
 ## Exchange işçisi (`skymail-exchange-worker`, bilet 10)
 
@@ -409,4 +744,4 @@ cat sertifika.pem anahtar.pem | docker run --rm -i \
 
 ## Lisans
 
-MIT, Yusuf Açmacı (`LICENSE`). skynotify-backend'den kopyalanan ya da uyarlanan dosyalar Enes Genç'in MIT lisansı altındadır; liste ve tam metin `THIRD_PARTY_NOTICES.md`'de, her dosyanın başında da kaynak commit ve telif satırı var.
+MIT — bkz. [LICENSE](LICENSE). skynotify-backend'den kopyalanan ya da uyarlanan dosyalar kendi MIT lisansıyla gelir; liste ve tam metin [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)'de, her dosyanın başında da kaynak commit ve telif satırı var.
