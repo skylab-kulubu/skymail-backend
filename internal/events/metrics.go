@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/metrics.go dosyasından kopyalanmıştır
+// Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/metrics.go dosyasından kopyalanmıştır
 // (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
@@ -25,6 +25,9 @@ type metrics struct {
 	waits  []string
 	delays map[[2]string]int64
 	dlq    map[[2]string]int64
+	// legacies counts deliveries in a legacy envelope, by queue (ADR-0071,
+	// 2026-12-04 addendum: the migration's last step waits for none).
+	legacies map[string]int64
 }
 
 func newMetrics(waits []string) *metrics {
@@ -36,6 +39,7 @@ func newMetrics(waits []string) *metrics {
 		waits:         waits,
 		delays:        map[[2]string]int64{},
 		dlq:           map[[2]string]int64{},
+		legacies:      map[string]int64{},
 	}
 }
 
@@ -81,6 +85,12 @@ func (m *metrics) redelivered(queue string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.redelivers[queue]++
+}
+
+func (m *metrics) legacy(queue string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.legacies[queue]++
 }
 
 func (m *metrics) retried(queue string) {
@@ -134,6 +144,10 @@ func (c *Consumer) Prometheus() string {
 		for _, w := range m.waits {
 			fmt.Fprintf(&out, "skymail_events_delayed_retries_total{queue=%q,wait=%q} %d\n", q, w, m.delays[[2]string{q, w}])
 		}
+	}
+	out.WriteString("# TYPE skymail_events_legacy_envelope_total counter\n")
+	for _, q := range m.queues {
+		fmt.Fprintf(&out, "skymail_events_legacy_envelope_total{queue=%q} %d\n", q, m.legacies[q])
 	}
 	out.WriteString("# TYPE skymail_events_dlq_total counter\n")
 	for _, q := range m.queues {

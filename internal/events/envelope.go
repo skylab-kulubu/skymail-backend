@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/envelope.go dosyasından kopyalanmıştır
+// Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/envelope.go dosyasından kopyalanmıştır
 // (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
@@ -61,6 +61,12 @@ type Event struct {
 	// Queue it arrived on, and whether the broker delivered it before.
 	Queue       string
 	Redelivered bool
+	// Legacy is an event in a name or format the ADR-0071 2026-12-04
+	// addendum retires (Keycloak's body without CloudEvents headers, Forms'
+	// /forms and forms.* names): still read, counted
+	// (skymail_events_legacy_envelope_total) and logged until the migration's
+	// last step drops it.
+	Legacy bool
 }
 
 // TraceID is TraceParent's trace id, 32 hex digits; empty without one, or
@@ -146,21 +152,38 @@ type cloudEvent struct {
 	TraceParent json.RawMessage `json:"traceparent"`
 }
 
-// DecodeCloudEvent reads a CloudEvents 1.0 event in structured JSON mode
-// (ADR-0071 §5): specversion 1.0 and a non-empty id, source and type are
-// required, time when present is RFC 3339, the data is JSON. A valid
-// traceparent extension is read, an invalid one ignored. Attributes it
-// does not know are left alone. The AMQP content-type, when set, must be
-// application/cloudevents+json.
+// DecodeCloudEvent reads a CloudEvents 1.0 event (ADR-0071 §5 and its
+// 2026-12-04 addendum) in either content mode of the CloudEvents AMQP
+// binding, which the receiver tells apart by the AMQP content-type:
+//   - structured: the content-type is application/cloudevents+json (or
+//     absent and the message has no CloudEvents headers), the body is the
+//     JSON event format;
+//   - binary: any other content-type, the attributes are application headers
+//     named cloudEvents_<attribute> (or cloudEvents:<attribute>), the body is
+//     the data and the content-type its datacontenttype, which must be
+//     application/json.
+//
+// In both, specversion 1.0 and a non-empty id, source and type are required,
+// time when present is RFC 3339, the data is JSON. A valid traceparent
+// extension is read, an invalid one ignored. Attributes it does not know are
+// left alone.
 func DecodeCloudEvent(m Message) (Event, error) {
 	if len(m.Body) > MaxBody {
 		return Event{}, invalid("body of %d bytes is over %d", len(m.Body), MaxBody)
 	}
 	if m.ContentType != "" {
 		media, _, err := mime.ParseMediaType(m.ContentType)
-		if err != nil || media != CloudEventsContentType {
+		if err != nil {
+			return Event{}, invalid("content-type is not a media type")
+		}
+		if !strings.HasPrefix(media, "application/cloudevents") {
+			return decodeBinary(m)
+		}
+		if media != CloudEventsContentType {
 			return Event{}, invalid("content-type is not %s", CloudEventsContentType)
 		}
+	} else if hasBinaryAttributes(m.Headers) {
+		return decodeBinary(m)
 	}
 	var ce cloudEvent
 	decoder := json.NewDecoder(bytes.NewReader(m.Body))
@@ -203,6 +226,98 @@ func DecodeCloudEvent(m Message) (Event, error) {
 	}
 	if len(bytes.TrimSpace(event.Data)) == 0 || bytes.Equal(bytes.TrimSpace(event.Data), []byte("null")) {
 		event.Data = nil
+	}
+	return event, nil
+}
+
+// The prefixes of a CloudEvents attribute's application property in the AMQP
+// binding's binary mode; "_" is preferred, ":" is read as well.
+const (
+	binaryPrefix      = "cloudEvents_"
+	binaryPrefixColon = "cloudEvents:"
+)
+
+// hasBinaryAttributes: the headers carry a CloudEvent in binary mode.
+func hasBinaryAttributes(headers map[string]any) bool {
+	_, underscore := headers[binaryPrefix+"specversion"]
+	_, colon := headers[binaryPrefixColon+"specversion"]
+	return underscore || colon
+}
+
+// binaryAttribute is a CloudEvents attribute's header as a string: an AMQP
+// string, or a timestamp (the binding's native form of time) in RFC 3339;
+// false when the header is absent. Another type is an error.
+func binaryAttribute(headers map[string]any, name string) (string, bool, error) {
+	value, ok := headers[binaryPrefix+name]
+	if !ok {
+		value, ok = headers[binaryPrefixColon+name]
+	}
+	if !ok {
+		return "", false, nil
+	}
+	switch v := value.(type) {
+	case string:
+		return v, true, nil
+	case []byte:
+		return string(v), true, nil
+	case time.Time:
+		return v.UTC().Format(time.RFC3339Nano), true, nil
+	default:
+		return "", true, invalid("header %s%s is not a string", binaryPrefix, name)
+	}
+}
+
+// decodeBinary reads a CloudEvent in the AMQP binding's binary mode: the
+// attributes from the headers, the body as the data.
+func decodeBinary(m Message) (Event, error) {
+	if m.ContentType != "" {
+		media, _, err := mime.ParseMediaType(m.ContentType)
+		if err != nil || media != "application/json" {
+			return Event{}, invalid("content-type (datacontenttype) is not application/json")
+		}
+	}
+	attr := map[string]string{}
+	for _, name := range []string{"specversion", "id", "source", "type", "subject", "time", "dataschema", "traceparent"} {
+		value, ok, err := binaryAttribute(m.Headers, name)
+		if err != nil {
+			return Event{}, err
+		}
+		if ok {
+			attr[name] = value
+		}
+	}
+	if attr["specversion"] != "1.0" {
+		return Event{}, invalid("specversion is not 1.0")
+	}
+	for _, name := range []string{"id", "source", "type"} {
+		if attr[name] == "" {
+			return Event{}, invalid("%s is missing", name)
+		}
+		if len(attr[name]) > maxAttribute {
+			return Event{}, invalid("%s is longer than %d bytes", name, maxAttribute)
+		}
+	}
+	event := Event{
+		ID: attr["id"], Source: attr["source"], Type: attr["type"], Subject: attr["subject"],
+		DataSchema: attr["dataschema"],
+	}
+	if raw, err := json.Marshal(attr["traceparent"]); err == nil {
+		event.TraceParent = traceParent(raw)
+	}
+	if attr["time"] != "" {
+		at, err := time.Parse(time.RFC3339Nano, attr["time"])
+		if err != nil {
+			return Event{}, invalid("time is not RFC 3339")
+		}
+		event.Time = at.UTC()
+	}
+	if body := bytes.TrimSpace(m.Body); len(body) > 0 {
+		if !json.Valid(body) {
+			return Event{}, invalid("data is not JSON")
+		}
+		if !bytes.Equal(body, []byte("null")) {
+			event.Data = json.RawMessage(body)
+		}
 	}
 	return event, nil
 }

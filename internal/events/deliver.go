@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/deliver.go dosyasından kopyalanmıştır
+// Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/deliver.go dosyasından kopyalanmıştır
 // (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
@@ -84,6 +84,10 @@ func (c *Consumer) deliver(ctx context.Context, s *subscription, d amqp.Delivery
 		return
 	}
 	event.Queue, event.Redelivered = s.Queue, d.Redelivered
+	if event.Legacy {
+		c.metrics.legacy(s.Queue)
+		c.logf(`{"event":"events_legacy_envelope","queue":%q,"type":%q,"id":%q}`, s.Queue, event.Type, event.ID)
+	}
 
 	for attempt := 0; ; attempt++ {
 		duplicate, err := c.attempt(ctx, s, event)

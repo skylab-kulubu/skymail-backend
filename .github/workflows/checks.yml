@@ -145,6 +145,20 @@ jobs:
       - name: go vet
         run: go vet ./...
 
+      # The RabbitMQ event catalog (ADR-0071, 2026-12-04 addenda): what
+      # SkyMail reads (skymail.core) and the copies it sends; the document,
+      # every example against its schemas and the CloudEvents rule.
+      # internal/coreevents' test reads every example through SkyMail's
+      # decoder and handler.
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22.22.1
+
+      - name: Event contract (asyncapi.json)
+        run: |
+          npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
+          node scripts/asyncapi/check.cjs asyncapi.json
+
       # internal/events is core-backend's consumer, copied: it must be what
       # core has at the commit internal/events/UPSTREAM names (until a
       # shared module exists).

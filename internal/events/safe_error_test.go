@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/safe_error_test.go dosyasından uyarlanmıştır
+// Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/safe_error_test.go dosyasından uyarlanmıştır
 // (core'un tüketicisinin testleri; Keycloak'a özgü olanlar çıkarıldı, SkyMail'in göçleri).
 
 package events

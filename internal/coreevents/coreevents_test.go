@@ -2,8 +2,10 @@ package coreevents_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -100,5 +102,59 @@ func TestHandle(t *testing.T) {
 		if !strings.Contains(metrics, want) {
 			t.Fatalf("metrics lack %s:\n%s", want, metrics)
 		}
+	}
+}
+
+// Every example of SkyMail's asyncapi.json on skymail.core goes through the
+// queue's decoder, as the broker would hand it over, and is checked by the
+// handler: the catalog says what SkyMail reads, and SkyMail reads it.
+func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
+	raw, err := os.ReadFile("../../asyncapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		DefaultContentType string `json:"defaultContentType"`
+		Channels           map[string]struct {
+			Address  string `json:"address"`
+			Messages map[string]struct {
+				Ref string `json:"$ref"`
+			} `json:"messages"`
+		} `json:"channels"`
+		Components struct {
+			Messages map[string]struct {
+				ContentType string `json:"contentType"`
+				Examples    []struct {
+					Name    string          `json:"name"`
+					Payload json.RawMessage `json:"payload"`
+				} `json:"examples"`
+			} `json:"messages"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, channel := range doc.Channels {
+		if channel.Address != coreevents.Queue {
+			continue
+		}
+		for _, ref := range channel.Messages {
+			m := doc.Components.Messages[strings.TrimPrefix(ref.Ref, "#/components/messages/")]
+			for _, ex := range m.Examples {
+				e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: m.ContentType})
+				if err != nil {
+					t.Fatalf("%s: %v", ex.Name, err)
+				}
+				p := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
+				if err := coreevents.NewHandler(p, nil, nil).Handle(context.Background(), nil, e); err != nil || len(p.asked) != 1 {
+					t.Fatalf("%s: %v, asked %v", ex.Name, err, p.asked)
+				}
+				read++
+			}
+		}
+	}
+	if read != len(coreevents.Types) {
+		t.Fatalf("read %d examples for %d types", read, len(coreevents.Types))
 	}
 }
