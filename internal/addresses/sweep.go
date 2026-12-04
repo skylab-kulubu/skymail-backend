@@ -5,10 +5,10 @@ import (
 	"time"
 )
 
-// SweepInterval is how often EndQuarantines (and PruneNotices) runs. A quarantine is 12 months:
-// ending it within the hour is the nightly job's job done more often, and the
-// update is a no-op on every other run. Every task may run it; the row
-// update happens once.
+// SweepInterval is how often EndQuarantines (and PruneNotices,
+// PruneClubEmail) runs. A quarantine is 12 months: ending it within the hour
+// is the nightly job's job done more often, and the update is a no-op on
+// every other run. Every task may run it; the row update happens once.
 const SweepInterval = time.Hour
 
 // NoticesKept is how long a notice to a person is kept once it was sent or
@@ -25,8 +25,8 @@ func (s *Store) PruneNotices(ctx context.Context, now time.Time) (int64, error) 
 	return tag.RowsAffected(), err
 }
 
-// Sweep runs EndQuarantines and PruneNotices now and every interval until
-// ctx ends. report gets each run's result.
+// Sweep runs EndQuarantines, PruneNotices and PruneClubEmail now and every
+// interval until ctx ends. report gets each run's result.
 func Sweep(ctx context.Context, store *Store, interval time.Duration, now func() time.Time, report func(ended []string, err error)) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -35,6 +35,9 @@ func Sweep(ctx context.Context, store *Store, interval time.Duration, now func()
 		ended, err := store.EndQuarantines(ctx, at)
 		if err == nil {
 			_, err = store.PruneNotices(ctx, at)
+		}
+		if err == nil {
+			_, err = store.PruneClubEmail(ctx)
 		}
 		if ctx.Err() != nil {
 			return

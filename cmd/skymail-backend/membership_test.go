@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
@@ -57,6 +58,8 @@ func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, 
 		Mail:           handlers.NewMail(mailStore, nil, addresses.Mailbox, imageproxy.New(), now),
 		Send:           handlers.NewSend(send.NewService(send.NewStore(db.Pool), nil, addresses.Mailbox, send.DefaultLimits(), now), mailStore),
 		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
+		// SKYMAIL_CLUB_EMAIL_SYNC=off: the outbox fills, nothing is called.
+		ClubEmailMetrics: clubemail.NewMetrics(clubemail.ModeOff, db.Pool, now),
 	})
 	return client{t: t, app: app}, store, db
 }
@@ -250,5 +253,36 @@ func TestDraftsStayWithThePerson(t *testing.T) {
 	give(other, subPlain)
 	if status, body := c.do("GET", "/v1/me/drafts", subPlain, ""); status != 200 || !strings.Contains(body, "Yarım kalan") {
 		t.Fatalf("back with another address: %d %s", status, body)
+	}
+}
+
+// The club e-mail sync (ticket 32) on the Adresler list: an active address
+// says how far it is written to its owner's account; with the sync off it
+// waits ("Hesaba yazılıyor"), and the metrics count it.
+func TestTheAddressListSaysHowFarTheAccountIs(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	c, _, db := fullAppWith(t, func() time.Time { return now })
+	const addr = "hesap.durum@yildizskylab.com"
+	if status, body := c.do("POST", "/v1/addresses", subYK, `{"address": "`+addr+`", "owner_sub": "`+subPlain+`"}`); status != 201 || !strings.Contains(body, `"account_sync":null`) {
+		t.Fatalf("assign: %d %s", status, body)
+	}
+	if status, body := c.do("POST", "/v1/addresses/"+addr+"/confirm-exchange", subYK, ""); status != 200 ||
+		!strings.Contains(body, `"account_sync":{"state":"pending","error_class":null}`) {
+		t.Fatalf("confirm: %d %s", status, body)
+	}
+	if _, err := db.Pool.Exec(context.Background(), `UPDATE club_email_sync SET last_error_class = 'address_taken' WHERE owner_sub = $1`, subPlain); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := c.do("GET", "/v1/addresses?state=active", subYK, ""); status != 200 ||
+		!strings.Contains(body, `"account_sync":{"state":"failed","error_class":"address_taken"}`) {
+		t.Fatalf("list: %d %s", status, body)
+	}
+	if status, body := c.do("GET", "/v1/me/address", subPlain, ""); status != 200 || !strings.Contains(body, `"account_sync":{"state":"failed"`) {
+		t.Fatalf("mine: %d %s", status, body)
+	}
+	status, body := c.do("GET", "/v1/metrics", "", "")
+	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_mode{mode="off"} 1`) || !strings.Contains(body, "skymail_club_email_sync_pending 1\n") ||
+		!strings.Contains(body, `skymail_club_email_sync_failing{class="address_taken"} 1`) || strings.Contains(body, addr) {
+		t.Fatalf("metrics: %d %s", status, body)
 	}
 }

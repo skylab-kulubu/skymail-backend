@@ -83,7 +83,7 @@ func noStore(c fiber.Ctx) {
 // List godoc
 //
 //	@Summary		List the club addresses
-//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night) and its open release question. state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

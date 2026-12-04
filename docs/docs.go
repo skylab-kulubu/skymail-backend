@@ -8,8 +8,30 @@ const docTemplate = `{
     "schemes": {{ marshal .Schemes }},
     "components": {
         "schemas": {
+            "addresses.AccountSync": {
+                "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states.",
+                "properties": {
+                    "error_class": {
+                        "description": "failed: the class of the last failure: Keycloak's problem code\n(address_taken, address_is_primary, address_is_personal,\ninvalid_address, user_not_found, forbidden, …) or network, timeout,\nserver_error, token. Null otherwise.",
+                        "example": "address_taken",
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "synced",
+                            "pending",
+                            "failed"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "addresses.Address": {
                 "properties": {
+                    "account_sync": {
+                        "$ref": "#/components/schemas/addresses.AccountSync"
+                    },
                     "address": {
                         "example": "kagan.kivanc@yildizskylab.com",
                         "type": "string"
@@ -1540,7 +1562,7 @@ const docTemplate = `{
         },
         "/v1/addresses": {
             "get": {
-                "description": "Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night) and its open release question. state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "description": "Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, \"Hesaba yazılıyor\"; failed with error_class, e.g. address_taken, \"Hesaba yazılamadı: adres başka bir hesapta\"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
                 "parameters": [
                     {
                         "description": "Comma-separated states",

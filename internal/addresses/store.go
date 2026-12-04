@@ -122,7 +122,16 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	return list, withQuestions(ctx, s.db, list)
+	return list, decorate(ctx, s.db, list)
+}
+
+// decorate puts on each of list its open release question and, when it is
+// active, how far it is written to its owner's account.
+func decorate(ctx context.Context, q Querier, list []Address) error {
+	if err := withQuestions(ctx, q, list); err != nil {
+		return err
+	}
+	return withSync(ctx, q, list)
 }
 
 // withQuestions puts on each of list its open release question.
@@ -159,10 +168,10 @@ func withQuestions(ctx context.Context, q Querier, list []Address) error {
 	return nil
 }
 
-// withQuestion is a with its open release question.
+// withQuestion is a with its open release question and its account sync.
 func (s *Store) withQuestion(ctx context.Context, a Address) (Address, error) {
 	list := []Address{a}
-	err := withQuestions(ctx, s.db, list)
+	err := decorate(ctx, s.db, list)
 	return list[0], err
 }
 
@@ -192,7 +201,12 @@ func (s *Store) Mine(ctx context.Context, owner string) (Address, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Address{}, ErrNotAssigned
 	}
-	return a, err
+	if err != nil {
+		return a, err
+	}
+	list := []Address{a}
+	err = withSync(ctx, s.db, list)
+	return list[0], err
 }
 
 // Availability is whether address may be given to owner at now: nil, or the
