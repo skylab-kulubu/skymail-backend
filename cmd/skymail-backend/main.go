@@ -239,6 +239,10 @@ func main() {
 	// erasing the person is asked of core (CORE_URL; without it nothing is
 	// erased: 503). The bearer is checked against the realm's keys.
 	eraser := erasure.NewService(db, members, sendService, time.Now, log.Logger)
+	if names != nil {
+		// The person's name kept for the lists goes with the erasure.
+		eraser.WithForget(names)
+	}
 	erasureTokens := erasuretoken.NewVerifier(erasuretoken.Config{
 		Issuer:         cfg.KeycloakRealmURL,
 		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -28,7 +29,49 @@ const (
 	// defaultSearchRetry is the Retry-After of a search core did not
 	// answer and gave none of its own.
 	defaultSearchRetry = 30
+	// SearchesPerMinute is each YK member's searches a minute, in each
+	// task: core's budget (60 a minute for all of SkyMail's questions)
+	// stays for the assignments and the hourly check.
+	SearchesPerMinute = 20
 )
+
+// searchBudget counts each person's searches in the minute they started:
+// a fixed window per person, in memory.
+type searchBudget struct {
+	mu      sync.Mutex
+	windows map[string]searchWindow
+}
+
+type searchWindow struct {
+	start time.Time
+	count int
+}
+
+// take spends one of sub's searches at now: 0 when there was one left,
+// else the seconds until the window ends (the Retry-After).
+func (b *searchBudget) take(sub string, now time.Time) int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.windows == nil {
+		b.windows = map[string]searchWindow{}
+	}
+	for who, w := range b.windows {
+		if now.Sub(w.start) >= time.Minute {
+			delete(b.windows, who)
+		}
+	}
+	w, ok := b.windows[sub]
+	if !ok {
+		w = searchWindow{start: now}
+	}
+	if w.count >= SearchesPerMinute {
+		wait := time.Minute - now.Sub(w.start)
+		return max(1, int((wait+time.Second-1)/time.Second))
+	}
+	w.count++
+	b.windows[sub] = w
+	return 0
+}
 
 var (
 	errBadMemberSearch = apperrors.New("members.bad_query",
@@ -96,7 +139,7 @@ func memberQueryOK(q string) bool {
 // Members godoc
 //
 //	@Summary		Search the Members by name
-//	@Description	For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters ("kivanc" finds "Kıvanç"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After. The search is not logged, only how many were found. Needs skymail:manage.
+//	@Description	For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters ("kivanc" finds "Kıvanç"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each YK member 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -121,6 +164,13 @@ func (h *Addresses) Members(c fiber.Ctx) error {
 	}
 	if !memberQueryOK(q) {
 		return errBadMemberSearch
+	}
+	who, err := actor(c)
+	if err != nil {
+		return err
+	}
+	if wait := h.searches.take(who, h.now()); wait > 0 {
+		return errMembersRateLimited.WithRetryAfter(wait)
 	}
 	if h.search == nil {
 		return errMembersUnavailable.WithRetryAfter(defaultSearchRetry)

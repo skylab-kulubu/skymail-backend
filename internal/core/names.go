@@ -174,6 +174,9 @@ func (n *Names) lookup(subs []string, out map[string]string) []string {
 	now := n.now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	// A name is kept NamesTTL and no longer, whether it is asked again or
+	// not.
+	n.dropExpired(now)
 	var missing []string
 	seen := map[string]bool{}
 	for _, sub := range subs {
@@ -220,14 +223,30 @@ func (n *Names) failed(err error) {
 		Msg("core: names not read; lists go without them")
 }
 
-// prune drops what has expired, and everything when that is not enough;
-// n.mu is held.
-func (n *Names) prune(now time.Time) {
+// Forget drops what is kept of sub: their account is being erased (the
+// Erasure command), so their name is not shown again from memory.
+func (n *Names) Forget(sub string) {
+	if n == nil {
+		return
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	delete(n.kept, sub)
+}
+
+// dropExpired drops what has expired; n.mu is held.
+func (n *Names) dropExpired(now time.Time) {
 	for sub, k := range n.kept {
 		if !now.Before(k.until) {
 			delete(n.kept, sub)
 		}
 	}
+}
+
+// prune drops what has expired, and everything when that is not enough;
+// n.mu is held.
+func (n *Names) prune(now time.Time) {
+	n.dropExpired(now)
 	if len(n.kept) >= maxKept {
 		n.kept = map[string]kept{}
 	}

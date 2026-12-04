@@ -66,13 +66,19 @@ func withRetryAfter(c client, path, sub string) (int, string, string) {
 
 func membersApp(t *testing.T, search handlers.MemberSearcher, names handlers.NameSource) (client, *addresses.Store) {
 	t.Helper()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	return membersAppAt(t, search, names, &now)
+}
+
+// membersAppAt is membersApp on the clock *now.
+func membersAppAt(t *testing.T, search handlers.MemberSearcher, names handlers.NameSource, now *time.Time) (client, *addresses.Store) {
+	t.Helper()
 	db := testpostgres.StartDatabase(t)
 	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
 		t.Fatal(err)
 	}
 	store := addresses.NewStore(db.Pool)
-	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
-	h := handlers.NewAddresses(store, func() time.Time { return now }).
+	h := handlers.NewAddresses(store, func() time.Time { return *now }).
 		WithMembers(&fakeMembers{said: map[string]core.Member{subMember: coreMember, subUse: coreYK}})
 	if search != nil {
 		h.WithSearch(search)
@@ -272,5 +278,35 @@ func TestReassignmentList(t *testing.T) {
 		if status, _ := c.do("GET", "/v1/team/reassignments", sub, ""); status != want {
 			t.Errorf("as %q: %d, want %d", sub, status, want)
 		}
+	}
+}
+
+// Each YK member has 20 searches a minute (core's budget stays for the
+// assignments): the 21st is 429 members.rate_limited with the seconds left
+// in the minute, without asking core; another member searches on; the next
+// minute the budget is whole again.
+func TestMemberSearchBudget(t *testing.T) {
+	search := &fakeMemberSearch{found: []core.Found{}}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	c, _ := membersAppAt(t, search, nil, &now)
+	for i := 0; i < handlers.SearchesPerMinute; i++ {
+		if status, body := c.do("GET", "/v1/members?q=Ay%C5%9Fe", subYK, ""); status != 200 {
+			t.Fatalf("search %d: %d %s", i, status, body)
+		}
+		now = now.Add(time.Second)
+	}
+	status, retry, body := withRetryAfter(c, "/v1/members?q=Ay%C5%9Fe", subYK)
+	if status != 429 || !strings.Contains(body, "members.rate_limited") || retry != "40" {
+		t.Fatalf("over the budget: %d %q %s", status, retry, body)
+	}
+	if len(search.asked) != handlers.SearchesPerMinute {
+		t.Fatalf("core asked %d times", len(search.asked))
+	}
+	if status, body := c.do("GET", "/v1/members?q=Ay%C5%9Fe", subMember, ""); status != 200 {
+		t.Fatalf("another YK member: %d %s", status, body)
+	}
+	now = now.Add(41 * time.Second)
+	if status, body := c.do("GET", "/v1/members?q=Ay%C5%9Fe", subYK, ""); status != 200 {
+		t.Fatalf("the next minute: %d %s", status, body)
 	}
 }

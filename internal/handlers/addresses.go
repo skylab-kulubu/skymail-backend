@@ -41,6 +41,8 @@ type Addresses struct {
 	members membership.Resolver
 	search  MemberSearcher
 	names   NameSource
+	// searches is each YK member's search budget (GET /v1/members).
+	searches searchBudget
 }
 
 // NewAddresses serves store; now is the clock (time.Now outside tests).
