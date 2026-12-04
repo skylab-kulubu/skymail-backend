@@ -172,7 +172,7 @@ func readDraftRequest(c fiber.Ctx) (send.DraftRequest, error) {
 //	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision is a save's)"
+//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision and quote are a save's)"
 //	@Success		201		{object}	send.DraftDetail
 //	@Failure		400		{object}	apperrors.Problem	"mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.attachment_blocked, mail.bad_attachment"
 //	@Failure		401		{object}	apperrors.Problem
@@ -205,7 +205,7 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if r.Revision != nil {
+	if r.Revision != nil || r.Quote != nil {
 		return send.ErrBadMessage
 	}
 	if !h.service.Available() {
@@ -373,7 +373,7 @@ func (h *Send) Draft(c fiber.Ctx) error {
 // SaveDraft godoc
 //
 //	@Summary		Save a draft
-//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
+//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come; quote "none" takes the quote off, ticket 24, as "Alıntısız gönder" after 409 mail.original_gone; another value is 400 mail.bad_message); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
 //	@Tags			Drafts
 //	@Accept			json
 //	@Produce		json
@@ -416,7 +416,8 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if r.Answers != nil {
+	// The quote only comes off (ticket 24): none.
+	if r.Answers != nil || (r.Quote != nil && *r.Quote != send.QuoteNone) {
 		return send.ErrBadMessage
 	}
 	// The team's draft may be open in another YK member's window: a save
@@ -448,12 +449,16 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 			own = d.From
 		}
 	}
+	quote := d.Quote
+	if r.Quote != nil {
+		quote = send.QuoteNone
+	}
 	message, body := r.Merge(d)
-	p, err := h.prepareDraft(scope, message, own, d.Quote != send.QuoteNone)
+	p, err := h.prepareDraft(scope, message, own, quote != send.QuoteNone)
 	if err != nil {
 		return err
 	}
-	saved, err := h.service.SaveDraft(c.Context(), d, sub, p, body)
+	saved, err := h.service.SaveDraft(c.Context(), d, sub, p, body, quote)
 	if errors.Is(err, send.ErrDraftChanged) {
 		if now, err := h.service.Draft(c.Context(), owner, id, false); err == nil {
 			return send.ErrDraftChanged.WithParams(map[string]any{"revision": now.Revision})
@@ -619,7 +624,7 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 // SendDraft godoc
 //
 //	@Summary		Send a draft
-//	@Description	Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
+//	@Description	Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft with quote "none" to send it so). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth

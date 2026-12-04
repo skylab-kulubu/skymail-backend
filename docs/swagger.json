@@ -1384,6 +1384,13 @@
                         ],
                         "type": "string"
                     },
+                    "quote": {
+                        "description": "Quote (a save only): \"none\" takes the quote off a reply's or a\nforward's draft (ticket 24: \"Alıntısız gönder\", as when its original\nis gone, 409 mail.original_gone); it is sent with the text alone. Only\nnone: a quote is never put back.",
+                        "enum": [
+                            "none"
+                        ],
+                        "type": "string"
+                    },
                     "revision": {
                         "description": "Revision (a save only): the revision the window changes; another one\n(it was saved meanwhile from another window) is 409\nmail.draft_changed, params.revision the draft's. Left out, the save\nis taken whatever the draft's revision.",
                         "type": "integer"
@@ -2694,13 +2701,13 @@
                                     {
                                         "$ref": "#/components/schemas/send.DraftRequest",
                                         "summary": "body",
-                                        "description": "What the draft says (revision is a save's)"
+                                        "description": "What the draft says (revision and quote are a save's)"
                                     }
                                 ]
                             }
                         }
                     },
-                    "description": "What the draft says (revision is a save's)",
+                    "description": "What the draft says (revision and quote are a save's)",
                     "required": true
                 },
                 "responses": {
@@ -3009,7 +3016,7 @@
                 ]
             },
             "patch": {
-                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
+                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come; quote \"none\" takes the quote off, ticket 24, as \"Alıntısız gönder\" after 409 mail.original_gone; another value is 400 mail.bad_message); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -3436,7 +3443,7 @@
         },
         "/v1/me/drafts/{id}/send": {
             "post": {
-                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
+                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft with quote \"none\" to send it so). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -6410,13 +6417,13 @@
                                     {
                                         "$ref": "#/components/schemas/send.DraftRequest",
                                         "summary": "body",
-                                        "description": "What the draft says (revision is a save's)"
+                                        "description": "What the draft says (revision and quote are a save's)"
                                     }
                                 ]
                             }
                         }
                     },
-                    "description": "What the draft says (revision is a save's)",
+                    "description": "What the draft says (revision and quote are a save's)",
                     "required": true
                 },
                 "responses": {

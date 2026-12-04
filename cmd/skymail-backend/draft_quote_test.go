@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -233,6 +234,48 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		// Still drafts, with their quote.
 		if got := opened("/v1/me/drafts", subYK, d.ID); got.Quote != send.QuoteReply || got.LastSendID != nil {
 			t.Fatalf("%+v", got)
+		}
+	})
+
+	run("Alıntısız gönder: a save takes the quote off (none only), then the text goes alone; a person's draft and the team's", func(t *testing.T) {
+		for _, c := range []struct {
+			base, sub, subject string
+			to                 []graph.EmailAddress
+		}{
+			{"/v1/me/drafts", subYK, "Alıntısız gönder", []graph.EmailAddress{{Address: kagan}}},
+			{"/v1/team/drafts", subTeamOnly, "Ekip alıntısız gönder", []graph.EmailAddress{{Address: addresses.Mailbox}}},
+		} {
+			f.later()
+			id := f.deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: c.to, Subject: c.subject})
+			d := reply(c.base, c.sub, id, nil)
+			if err := f.fake.Graph().DeleteMessage(ctx, addresses.Mailbox, graphIDOf("messages", id)); err != nil {
+				t.Fatal(err)
+			}
+			path := fmt.Sprintf("%s/%d", c.base, d.ID)
+			f.want(f.request("POST", sendPath(c.base, d.Draft, 1), c.sub, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.original_gone")
+			// Only none; never put back; not a new draft's field.
+			f.want(f.jsonRequest("PATCH", path, c.sub, map[string]any{"revision": 1, "quote": "reply"}), 400, "mail.bad_message")
+			f.want(f.jsonRequest("PATCH", path, c.sub, map[string]any{"revision": 1, "quote": "bogus"}), 400, "mail.bad_message")
+			f.want(f.jsonRequest("POST", c.base, c.sub, map[string]any{"quote": "none"}), 400, "mail.bad_message")
+			if c.base == "/v1/team/drafts" {
+				f.want(f.jsonRequest("PATCH", path, c.sub, map[string]any{"quote": "none"}), 400, "mail.revision_required")
+			}
+			patches := f.requests("PATCH", "/"+graphIDOf("drafts", d.ID))
+			a := f.jsonRequest("PATCH", path, c.sub, map[string]any{"revision": 1, "quote": "none"})
+			f.want(a, 200, "")
+			var saved send.Draft
+			_ = json.Unmarshal([]byte(a.body), &saved)
+			// SkyMail's record alone: info@'s draft is not written.
+			if saved.Quote != send.QuoteNone || saved.Revision != 2 || f.requests("PATCH", "/"+graphIDOf("drafts", d.ID)) != patches {
+				t.Fatalf("%s: %s", c.base, a.body)
+			}
+			if got := opened(c.base, c.sub, d.ID); got.Quote != send.QuoteNone || got.Body.Content != "<p>Yanıtım</p>" {
+				t.Fatalf("%s: %+v", c.base, got)
+			}
+			f.want(f.request("POST", sendPath(c.base, d.Draft, 2), c.sub, map[string]string{"Idempotency-Key": f.key()}, nil), 202, "")
+			if copies := f.sentCopies("RE: " + c.subject); len(copies) != 1 || quotes(copies[0].Body.Content) != 0 || copies[0].Body.Content != "<p>Yanıtım</p>" {
+				t.Fatalf("%s: %+v", c.base, copies)
+			}
 		}
 	})
 

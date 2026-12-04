@@ -191,6 +191,11 @@ type DraftRequest struct {
 	// same as the one last written, the body is not saved again.
 	Body       *Body   `json:"body,omitempty"`
 	Importance *string `json:"importance,omitempty" enums:"low,normal,high"`
+	// Quote (a save only): "none" takes the quote off a reply's or a
+	// forward's draft (ticket 24: "Alıntısız gönder", as when its original
+	// is gone, 409 mail.original_gone); it is sent with the text alone. Only
+	// none: a quote is never put back.
+	Quote *string `json:"quote,omitempty" enums:"none"`
 	// Revision (a save only): the revision the window changes; another one
 	// (it was saved meanwhile from another window) is 409
 	// mail.draft_changed, params.revision the draft's. Left out, the save
@@ -491,14 +496,15 @@ func (s *Store) countDrafts(ctx context.Context, owner string) (int, error) {
 }
 
 // saveDraft records d saved by by as p (size its size now, body its body's
-// hash), one revision on; ErrDraftChanged when it was saved meanwhile.
-func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
+// hash, quote its quote), one revision on; ErrDraftChanged when it was
+// saved meanwhile.
+func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, quote string, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE drafts SET subject = $3, to_recipients = $4, cc_recipients = $5, bcc_recipients = $6, importance = $7,
-			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11, updated_by = $12
+			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11, updated_by = $12, quote = $13
 		WHERE id = $1 AND revision = $2 AND `+notSending,
 		d.ID, d.Revision, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc), recipientsJSON(p.Bcc), p.Importance,
-		attachments, size, body, now, by)
+		attachments, size, body, now, by, quote)
 	if err != nil {
 		return d, err
 	}
@@ -731,13 +737,14 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 }
 
 // SaveDraft saves d as p, by by (ticket 17: every few seconds as the person
-// writes): its recipients, subject and importance, and its body when body.
+// writes): its recipients, subject and importance, its body when body, and
+// its quote (ticket 24: none takes it off; only SkyMail's record changes).
 // A body the same as the one last written (its hash) is not written again
-// nor counted; a save that changes nothing is not written at all. What it
-// uploads counts against by's bytes of 5 minutes and the mailbox's; d's
-// revision is the one changed (ErrDraftChanged when it was saved
-// meanwhile).
-func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared, body bool) (Draft, error) {
+// nor counted; a save that changes nothing is not written at all, one that
+// changes only the quote not in info@. What it uploads counts against by's
+// bytes of 5 minutes and the mailbox's; d's revision is the one changed
+// (ErrDraftChanged when it was saved meanwhile).
+func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared, body bool, quote string) (Draft, error) {
 	if s.graph == nil {
 		return d, apperrors.ErrServiceUnavailable
 	}
@@ -745,9 +752,13 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 	if body && bytes.Equal(bodyHash(p.Body.Content), d.bodyHash) {
 		body = false
 	}
-	if !body && p.Subject == d.Subject && p.Importance == d.Importance && bytes.Equal(recipientsJSON(p.To), recipientsOf(d.To)) &&
-		bytes.Equal(recipientsJSON(p.Cc), recipientsOf(d.Cc)) && bytes.Equal(recipientsJSON(p.Bcc), recipientsOf(d.Bcc)) {
+	same := !body && p.Subject == d.Subject && p.Importance == d.Importance && bytes.Equal(recipientsJSON(p.To), recipientsOf(d.To)) &&
+		bytes.Equal(recipientsJSON(p.Cc), recipientsOf(d.Cc)) && bytes.Equal(recipientsJSON(p.Bcc), recipientsOf(d.Bcc))
+	switch {
+	case same && quote == d.Quote:
 		return d, nil
+	case same:
+		return s.store.saveDraft(ctx, d, by, p, quote, d.AttachmentCount, d.SizeBytes, hash, s.now())
 	}
 	size := d.SizeBytes
 	change := graph.DraftChange{ToRecipients: p.To, CcRecipients: p.Cc, BccRecipients: p.Bcc, Subject: p.Subject, Importance: p.Importance}
@@ -769,7 +780,7 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 	if err := s.graph.UpdateDraft(ctx, s.mailbox, d.graphID, change); err != nil {
 		return d, s.draftFailed(err)
 	}
-	return s.store.saveDraft(ctx, d, by, p, d.AttachmentCount, size, hash, s.now())
+	return s.store.saveDraft(ctx, d, by, p, quote, d.AttachmentCount, size, hash, s.now())
 }
 
 // recipientsOf is a draft's list as recipientsJSON writes it.
@@ -929,7 +940,7 @@ func (s *Service) attachmentsChanged(ctx context.Context, d Draft, by string, be
 	}
 	size := max(d.SizeBytes-attachmentsSize(before), 0) + attachmentsSize(list)
 	p := Prepared{From: d.From, Subject: d.Subject, Importance: d.Importance, To: graphRecipients(d.To), Cc: graphRecipients(d.Cc), Bcc: graphRecipients(d.Bcc)}
-	saved, err := s.store.saveDraft(ctx, d, by, p, len(list), size, d.bodyHash, s.now())
+	saved, err := s.store.saveDraft(ctx, d, by, p, d.Quote, len(list), size, d.bodyHash, s.now())
 	if err != nil {
 		return DraftDetail{}, err
 	}

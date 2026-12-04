@@ -21,7 +21,7 @@ import "github.com/gofiber/fiber/v3"
 //	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision is a save's)"
+//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision and quote are a save's)"
 //	@Success		201		{object}	send.DraftDetail
 //	@Failure		400		{object}	apperrors.Problem	"mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.attachment_blocked, mail.bad_attachment"
 //	@Failure		401		{object}	apperrors.Problem
