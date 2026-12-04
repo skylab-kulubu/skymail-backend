@@ -1,5 +1,5 @@
-// Bu dosya skylab-kulubu/core-backend@0fce921f internal/events/retry.go dosyasından kopyalanmıştır
-// (core'un tüketicisi, gecikmeli yeniden deneme dalı; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Bu dosya skylab-kulubu/core-backend@20a67ed7 internal/events/retry.go dosyasından kopyalanmıştır
+// (core'un tüketicisi, gecikmeli yeniden deneme ve tek yayın bağlantısı; ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
 
@@ -166,19 +166,20 @@ type retryPublisher interface {
 	close()
 }
 
-// brokerRetry publishes on a connection of its own ("skymail-backend-retry"),
-// opened when the first copy needs it and again after it is lost:
-// RabbitMQ blocks a connection that publishes when a resource alarm goes
-// off, and the consumer's connection must keep acking then. Each copy gets a
-// channel of its own in confirm mode, mandatory: a wait queue that is
-// missing comes back as a return, a full one as a nack, a refused
-// permission as the channel's close, and every one of them is an error.
+// brokerRetry publishes on core's publishing connection (PublishConnection,
+// "skymail-backend-publisher"), opened when the first copy needs it and again
+// after it is lost: RabbitMQ blocks a connection that publishes when a
+// resource alarm goes off, and the consumer's connection must keep acking
+// then. Each copy gets a channel of its own in confirm mode, mandatory: a
+// wait queue that is missing comes back as a return, a full one as a nack, a
+// refused permission as the channel's close, and every one of them is an
+// error. owned: the consumer made the connection and closes it when it
+// stops; a connection shared with core's own events is its owner's.
 type brokerRetry struct {
-	config Config
-	dial   func(Config) (*amqp.Connection, error)
+	conn  *PublishConnection
+	owned bool
 
-	mu   sync.Mutex
-	conn *amqp.Connection
+	mu sync.Mutex
 }
 
 func (r *brokerRetry) publish(ctx context.Context, waitQueue string, msg amqp.Publishing) error {
@@ -186,18 +187,9 @@ func (r *brokerRetry) publish(ctx context.Context, waitQueue string, msg amqp.Pu
 	defer r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, retryPublishTimeout)
 	defer cancel()
-	if r.conn == nil || r.conn.IsClosed() {
-		conn, err := r.dial(r.config)
-		if err != nil {
-			return fmt.Errorf("retry connection: %w", err)
-		}
-		r.conn = conn
-	}
 	ch, err := r.conn.Channel()
 	if err != nil {
-		_ = r.conn.Close()
-		r.conn = nil
-		return fmt.Errorf("retry channel: %w", err)
+		return fmt.Errorf("retry: %w", err)
 	}
 	defer func() { _ = ch.Close() }()
 	closed := ch.NotifyClose(make(chan *amqp.Error, 1))
@@ -237,10 +229,7 @@ func (r *brokerRetry) publish(ctx context.Context, waitQueue string, msg amqp.Pu
 }
 
 func (r *brokerRetry) close() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.conn != nil {
-		_ = r.conn.Close()
-		r.conn = nil
+	if r.owned {
+		r.conn.Close()
 	}
 }
