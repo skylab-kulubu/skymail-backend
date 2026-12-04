@@ -50,7 +50,9 @@ func (j *Job) Person(ctx context.Context, tx pgx.Tx, sub string, now time.Time) 
 	if j.cfg.Mode == ModeOff {
 		return report, ErrOff
 	}
-	active, err := j.store.List(ctx, addresses.Filter{States: []string{addresses.StateActive}})
+	// Read through tx: the handler holds the event's connection already,
+	// and a second one could wait for a pool its peers hold.
+	active, err := j.store.ListIn(ctx, tx, addresses.Filter{States: []string{addresses.StateActive}})
 	if err != nil {
 		return report, err
 	}

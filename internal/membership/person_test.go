@@ -150,7 +150,20 @@ func TestPersonConcurrentBrake(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		f.set(person(20+i), outsider)
 	}
-	job := membership.NewJob(db.Pool, store, f, func() time.Time { return clock }, zerolog.Nop(), membership.Config{Mode: membership.ModeOn}, nil)
+	// A pool smaller than the events at once (as on a small task): each
+	// check uses only its event's connection, so none waits for another.
+	cfg, err := pgxpool.ParseConfig(db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.MaxConns = 3
+	small, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(small.Close)
+	store = addresses.NewStore(small)
+	job := membership.NewJob(small, store, f, func() time.Time { return clock }, zerolog.Nop(), membership.Config{Mode: membership.ModeOn}, nil)
 	start := make(chan struct{})
 	type result struct {
 		r   membership.PersonReport
@@ -160,7 +173,7 @@ func TestPersonConcurrentBrake(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		go func(sub string) {
 			<-start
-			r, err := personInTx(t, db.Pool, job, sub, clock)
+			r, err := personInTx(t, small, job, sub, clock)
 			results <- result{r, err}
 		}(person(20 + i))
 	}
