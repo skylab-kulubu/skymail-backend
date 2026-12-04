@@ -1,10 +1,10 @@
 // Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/publish_conn.go ve
 // internal/events/publisher.go dosyalarından uyarlanmıştır (bağlantı, onay kanalı ve
-// yayıncı aynı; SkyMail'in internal/events kopyası bunları dışa açmadığı için ayrı paket,
-// bağlantı adı ve exchange çağıranın; ADR-0071 eki 2026-12-04: aynı kalıp).
+// yayıncı aynı; bağlantı adı ve exchange çağıranın; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Aynı kod artık skykit-go/events'te (PublishConnection, Publisher); oraya geçiş ayrı iş.
 
-// Package amqppub publishes to RabbitMQ the way core's events package does
-// (internal/events keeps its own copy unexported): one publishing
+// Package amqppub publishes to RabbitMQ the way skykit-go's events package
+// does: one publishing
 // connection of its own, a long-lived confirm channel per publisher, one
 // message at a time, mandatory, each waited for until the broker confirms it.
 // SkyMail's Exchange commands (the backend's relay) and the Exchange worker's
