@@ -35,7 +35,7 @@ services:
       DATABASE_MIGRATIONS_MODE: apply
       # /v1 token'larını denetleyen realm (userinfo). Kendi Keycloak'ını
       # kullanıyorsan onun realm adresini ver.
-      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://e.yildizskylab.com/realms/e-skylab-sandbox}
+      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://keycloak.example/realms/<realm>}
       SKYMAIL_GRAPH: fake
       SKYMAIL_READER: "on"
     ports:

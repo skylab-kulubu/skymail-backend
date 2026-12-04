@@ -88,7 +88,7 @@ services:
     environment:
       DATABASE_URL: postgres://skymail:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}@postgres:5432/skymail?sslmode=disable
       DATABASE_MIGRATIONS_MODE: apply
-      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://e.yildizskylab.com/realms/e-skylab-sandbox}
+      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://keycloak.example/realms/<realm>}
       SKYMAIL_GRAPH: fake
       SKYMAIL_READER: "on"
     ports:
@@ -682,4 +682,4 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## Lisans
 
-MIT, Yusuf Açmacı (`LICENSE`). skynotify-backend'den kopyalanan ya da uyarlanan dosyalar Enes Genç'in MIT lisansı altındadır; liste ve tam metin `THIRD_PARTY_NOTICES.md`'de, her dosyanın başında da kaynak commit ve telif satırı var.
+MIT — bkz. [LICENSE](LICENSE). skynotify-backend'den kopyalanan ya da uyarlanan dosyalar kendi MIT lisansıyla gelir; liste ve tam metin [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)'de, her dosyanın başında da kaynak commit ve telif satırı var.
