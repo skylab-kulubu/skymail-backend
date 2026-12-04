@@ -254,6 +254,32 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		}
 	})
 
+	run("the write-back running out of time does not take the record's write with it: none, one revision on, the hash forgotten", func(t *testing.T) {
+		f.later()
+		d := reply("/v1/me/drafts", subYK, original("Zaman aşımı"), nil)
+		sent := false
+		restore := f.with(f.hooked(func(r *http.Request) error {
+			switch {
+			case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/send"):
+				sent = true
+			case sent && r.Method == "PATCH":
+				// Graph does not answer until the write-back's time is up.
+				<-r.Context().Done()
+				return r.Context().Err()
+			}
+			return nil
+		}), send.WithRecordTimeout(time.Second))
+		f.fake.FailNextOn("/send", 4, 429, "ApplicationThrottled", "1")
+		a := f.request("POST", sendPath("/v1/me/drafts", d.Draft, d.Revision), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
+		restore()
+		f.want(a, 503, "mail.graph_busy")
+		got := opened("/v1/me/drafts", subYK, d.ID)
+		if got.Quote != send.QuoteNone || got.Revision != d.Revision+1 || quotes(got.Body.Content) != 1 ||
+			f.count(`SELECT count(*) FROM drafts WHERE id = $1 AND body_hash IS NULL`, d.ID) != 1 {
+			t.Fatalf("%+v", got)
+		}
+	})
+
 	run("a quote too large for one Graph request: 413 mail.too_large before anything is recorded; Graph's own 413 too; then sent without it", func(t *testing.T) {
 		f.later()
 		sends := f.count(`SELECT count(*) FROM sends`)
@@ -281,7 +307,7 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		a = f.request("POST", sendPath("/v1/me/drafts", d.Draft, 1), subYK, map[string]string{"Idempotency-Key": f.key()}, nil)
 		restore()
 		f.want(a, 413, "mail.too_large")
-		if strings.Contains(a.body, `"retryable":true`) {
+		if strings.Contains(a.body, `"retryable":true`) || !strings.Contains(a.body, `"part":"body"`) {
 			t.Fatal(a.body)
 		}
 		if got := opened("/v1/me/drafts", subYK, d.ID); got.Quote != send.QuoteReply || got.LastSendID == nil || quotes(got.Body.Content) != 0 {

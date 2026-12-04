@@ -67,6 +67,8 @@ type Service struct {
 	logger  zerolog.Logger
 	// timeout bounds Graph's part of one send (sendTimeout).
 	timeout time.Duration
+	// recordTime bounds one write of a send's record (recordTimeout).
+	recordTime time.Duration
 
 	// near are the mailbox's limits whose use was at least NearLimit at
 	// the last send: the warning is given once as it gets there.
@@ -92,11 +94,15 @@ func WithLogger(logger zerolog.Logger) Option { return func(s *Service) { s.logg
 // sendTimeout (tests).
 func WithSendTimeout(d time.Duration) Option { return func(s *Service) { s.timeout = d } }
 
+// WithRecordTimeout bounds one write of a send's record (record) by d
+// instead of recordTimeout (tests).
+func WithRecordTimeout(d time.Duration) Option { return func(s *Service) { s.recordTime = d } }
+
 // NewService sends from mailbox through client (nil: no Graph, every send
 // is refused before it is recorded) within limits.
 func NewService(store *Store, client *graph.Client, mailbox string, limits Limits, now func() time.Time, opts ...Option) *Service {
 	s := &Service{store: store, graph: client, mailbox: strings.ToLower(mailbox), limits: limits, now: now, logger: zerolog.Nop(),
-		timeout: sendTimeout, near: map[string]bool{}}
+		timeout: sendTimeout, recordTime: recordTimeout, near: map[string]bool{}}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -480,7 +486,7 @@ func (s *Service) carried(ctx context.Context, original string, a graph.Attachme
 // (recordTimeout), whatever the client did and whatever is left of
 // Graph's time.
 func (s *Service) record(ctx context.Context, write func(context.Context) error) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.recordTime)
 	defer cancel()
 	return write(rctx)
 }
@@ -581,7 +587,7 @@ func Outcome(rec Send, now time.Time) error {
 	case strings.HasPrefix(rec.Error, "graph: 413"):
 		// Graph's own limit of a request (a saved draft's body with its
 		// quote, ticket 24): too large to send so.
-		params["limit_bytes"] = graph.MaxJSONRequest
+		params["limit_bytes"], params["part"] = graph.MaxJSONRequest, "body"
 		return ErrTooLarge.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
 		e = ErrGraphBusy.WithParams(params)

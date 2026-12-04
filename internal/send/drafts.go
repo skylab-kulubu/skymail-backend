@@ -616,7 +616,7 @@ func (s *Service) draftFailed(err error) error {
 	}
 	if errors.As(err, &refused) && refused.Status == 413 {
 		// Graph's own limit of a request.
-		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest})
+		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest, "part": "body"})
 	}
 	if errors.Is(err, graph.ErrGone) {
 		return ErrDraftNotFound
@@ -1069,23 +1069,32 @@ func (s *Service) QuoteDraft(ctx context.Context, d Draft, p Prepared, original 
 // fails (ticket 24), before the failure is recorded (the draft is still the
 // send's then: nobody opens or saves it meanwhile): only when that send
 // marked it (markDraftSending; the draft says none since), the body written
-// back as it was, and the draft's quote said again. A body that could not be written back may keep the
-// quote: the draft stays none (sent as info@ has it, the same key's retry
-// too: never quoted twice) and moves one revision on, so a window that has
-// the text alone reads it again before a save. In time of its own.
+// back as it was, and the draft's quote said again. A body that could not
+// be written back may keep the quote: the draft stays none (sent as info@
+// has it, the same key's retry too: never quoted twice) and moves one
+// revision on, so a window that has the text alone reads it again before a
+// save. Each step in time of its own: Graph's running out of time never
+// takes the record's write with it.
 func (s *Service) unquote(ctx context.Context, send uuid.UUID, graphID string, q draftQuote) {
+	var marked bool
 	err := s.record(ctx, func(ctx context.Context) error {
-		marked, err := s.store.quoting(ctx, graphID, send)
-		if err != nil || !marked {
-			return err
-		}
-		if err := s.graph.SetBody(ctx, s.mailbox, graphID, q.text); err != nil {
-			s.logger.Warn().Str("event", "draft_quote_left").Str("send_id", send.String()).Str("error", reader.FailureClass(err)).
-				Msg("a failed send's quote was not taken off its draft; the draft is sent as info@ has it")
-			return s.store.quoteLeft(ctx, graphID, send, s.now())
-		}
-		return s.store.unquoted(ctx, graphID, send, q.mode)
+		var err error
+		marked, err = s.store.quoting(ctx, graphID, send)
+		return err
 	})
+	if err == nil && marked {
+		written := s.record(ctx, func(ctx context.Context) error { return s.graph.SetBody(ctx, s.mailbox, graphID, q.text) })
+		if written != nil {
+			s.logger.Warn().Str("event", "draft_quote_left").Str("send_id", send.String()).Str("error", reader.FailureClass(written)).
+				Msg("a failed send's quote was not taken off its draft; the draft is sent as info@ has it")
+		}
+		err = s.record(ctx, func(ctx context.Context) error {
+			if written != nil {
+				return s.store.quoteLeft(ctx, graphID, send, s.now())
+			}
+			return s.store.unquoted(ctx, graphID, send, q.mode)
+		})
+	}
 	if err != nil {
 		s.logger.Warn().Str("event", "draft_quote_unrecorded").Str("send_id", send.String()).Str("error", reader.FailureClass(err)).
 			Msg("a failed send's draft was not said quoted again; it is sent as info@ has it")
