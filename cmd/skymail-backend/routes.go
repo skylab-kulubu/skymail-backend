@@ -20,6 +20,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
@@ -50,6 +51,9 @@ type appDeps struct {
 	// SendMetrics are the sends' counts on /v1/metrics; nil leaves them
 	// out.
 	SendMetrics *send.Metrics
+	// MailboxSizeMetrics are info@'s last measured size on /v1/metrics
+	// (ticket 20); nil leaves them out.
+	MailboxSizeMetrics *mailboxsize.Metrics
 	// Signatures serves the signatures (with Mail); nil leaves their
 	// routes out.
 	Signatures *handlers.Signatures
@@ -105,7 +109,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -349,7 +353,7 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 // whether its database answers, what the reader did, how sends ended, what
 // the hourly membership check did and how the club e-mail sync stands.
 func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics,
-	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics) fiber.Handler {
+	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics, mailboxSizeMetrics *mailboxsize.Metrics) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
@@ -365,6 +369,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 		sendMetrics.WriteMailbox(c.Context(), &body)
 		_, _ = membershipMetrics.WriteTo(&body)
 		clubEmailMetrics.Write(c.Context(), &body)
+		mailboxSizeMetrics.Write(c.Context(), &body)
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
 		return c.SendString(body.String())

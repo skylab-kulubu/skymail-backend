@@ -28,6 +28,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
@@ -105,6 +106,10 @@ func main() {
 	mailNoticesConfig, err := mailnotify.ConfigFromEnv(config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid new mail notices configuration")
+	}
+	mailboxSizeConfig, err := mailboxsize.ConfigFromEnv(config.Value, mailNoticesConfig.AppURL)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid mailbox size configuration")
 	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
@@ -212,6 +217,16 @@ func main() {
 		go mailReader.Run(stop)
 	}
 
+	// info@'s size, once a day (ticket 20): an alarm line from
+	// SKYMAIL_MAILBOX_ALERT_PERCENT (80) of SKYMAIL_MAILBOX_QUOTA_GB (100),
+	// YK told through the notices' queue, the numbers on /v1/metrics.
+	// Without a Graph client nothing is measured.
+	mailboxSizeMetrics := mailboxsize.NewMetrics(db, addresses.Mailbox, mailboxSizeConfig.AlertPercent)
+	if graphClient != nil {
+		go mailboxsize.NewJob(db, graphClient, addresses.Mailbox, time.Now, log.Logger, mailboxSizeConfig, mailboxSizeMetrics).
+			Run(stop, mailboxsize.TickInterval)
+	}
+
 	// Sending from a person's club address (ticket 15).
 	sendMetrics := send.NewMetrics()
 	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
@@ -241,19 +256,20 @@ func main() {
 		mailHandler.WithNames(names)
 	}
 	app := newApp(appDeps{
-		Auth:              middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
-		Readiness:         readiness,
-		TrustedProxies:    trustedProxies,
-		Addresses:         handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
-		ReaderMetrics:     readerMetrics,
-		Mail:              mailHandler,
-		Send:              handlers.NewSend(sendService, mailStore),
-		Signatures:        handlers.NewSignatures(signature.NewStore(db), time.Now),
-		Preferences:       handlers.NewPreferences(mailnotify.NewStore(db), time.Now),
-		SendMetrics:       sendMetrics,
-		MembershipMetrics: membershipMetrics,
-		ClubEmailMetrics:  clubEmailMetrics,
-		AccountErasure:    handlers.NewAccountErasure(eraser, erasureTokens),
+		Auth:               middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
+		Readiness:          readiness,
+		TrustedProxies:     trustedProxies,
+		Addresses:          handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
+		ReaderMetrics:      readerMetrics,
+		Mail:               mailHandler,
+		Send:               handlers.NewSend(sendService, mailStore),
+		Signatures:         handlers.NewSignatures(signature.NewStore(db), time.Now),
+		Preferences:        handlers.NewPreferences(mailnotify.NewStore(db), time.Now),
+		SendMetrics:        sendMetrics,
+		MailboxSizeMetrics: mailboxSizeMetrics,
+		MembershipMetrics:  membershipMetrics,
+		ClubEmailMetrics:   clubEmailMetrics,
+		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
