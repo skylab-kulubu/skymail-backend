@@ -272,6 +272,21 @@ jobs:
           echo "$out"
           grep -qx 'PROVA girdi KALDI sertifika' <<<"$out"
           grep -qx 'PROVA: KALDI' <<<"$out"
+          # exchange.ps1 in the image (PowerShell 7.6, .NET 10): a fresh
+          # certificate through CreateFromPem, PKCS #12 and an ephemeral key
+          # set, over the tests' stand-in module (no Exchange).
+          dir=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/key.pem" -out "$dir/cert.pem" -days 1 -subj /CN=check 2>/dev/null
+          jq -nc --rawfile c "$dir/cert.pem" --rawfile k "$dir/key.pem" \
+            '{certificate: $c, key: $k, app_id: "app", organization: "example.onmicrosoft.com", mailbox: "info@yildizskylab.com"}' > "$dir/in"
+          printf '%s\n' '{"id":"1","op":"add","alias":"check.one@yildizskylab.com"}' '{"id":"2","op":"probe_param"}' >> "$dir/in"
+          got=$(docker run --rm -i -v "$PWD/internal/exchangeworker/testdata:/stub:ro" -e PSModulePath=/stub \
+            --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -File /app/exchange.ps1 < "$dir/in")
+          rm -rf "$dir"
+          echo "$got"
+          grep -qx '{"ready":true}' <<<"$got"
+          grep -q '"id":"1"' <<<"$got" && grep -q '"already":false' <<<"$got"
+          grep -q '"class":"parameter_not_found"' <<<"$got"
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
   # have passed.
