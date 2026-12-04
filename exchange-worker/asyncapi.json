@@ -1,0 +1,815 @@
+{
+  "asyncapi": "3.0.0",
+  "id": "tag:yildizskylab.com,2026:asyncapi:skymail-exchange-worker",
+  "info": {
+    "title": "skymail-exchange-worker komutları ve sonuçları",
+    "version": "1.0.0",
+    "description": "SkyMail'in Exchange işçisi (hub bilet 10, e-skylab ADR 0104): arka ucun komutlarını `skymail.exchange`'ten okur, her komutun kaydını SkyMail'in API'sinden kendi servis hesabıyla okur (claim check: `GET /v1/exchange-commands/{id}`, uygulama izni `skymail:exchange`, ADR 0101; mesajda adres yok), kulüp adresini `info@`'ya takma ad olarak ekler ya da kaldırır, sonucu `skymail.events`'e yayımlar. Komutlar arka ucun (`asyncapi.json`, `sendAliasCommands`); bu belge işçinin gözüyle `receive`, sonuçlar işçinin `send`'i. Hedef kutu mesajda yok, işçinin yapılandırmasındadır (`EXCHANGE_MAILBOX`). Sonuç kimliği UUIDv5(`ae25264f-78ee-5112-8e2a-792d7b245dfb`, komut kimliği): aynı komutun yeniden işlenmesi aynı kimliği verir, arka uç `(source, id)` ile eler. Yalnız adrese özgü kalıcı sonuç yayımlanır; geçici hata süreç içinde 1 ve 5 sn sonra, sonra bekleme kuyruklarıyla (10 sn, 1, 10, 60 dk) yeniden denenir, sonra DLQ. Kimliği okunamayan teslim (zarf, tür, kaynak, şema sürümü, veride sürüm yok) ve SkyMail'in tanımadığı komut (kayıt 404) sonuçsuz DLQ'ya; artık canlı olmayan komut (kayıt 410: geri alındı, süresi geçti, cevaplandı) uygulanmaz, sonuçsuz ack'lenir."
+  },
+  "defaultContentType": "application/json",
+  "servers": {
+    "production": {
+      "host": "{host}:5672",
+      "protocol": "amqp",
+      "protocolVersion": "0.9.1",
+      "pathname": "/skylab",
+      "title": "Production RabbitMQ",
+      "description": "Ortamın events iç ağındaki RabbitMQ 4.x, vhost `skylab`; işçinin kullanıcısı (`skymail-exchange`) yalnız `skymail.exchange`'i okur, yalnız `skymail.events` ve `skymail-exchange.retry`'a yazar, hiçbir şey kurmaz (ADR-0071 karar 7). Topolojiyi ops kurar.",
+      "variables": {
+        "host": {
+          "description": "`RABBITMQ_HOST`."
+        }
+      }
+    }
+  },
+  "channels": {
+    "skymailExchange": {
+      "address": "skymail.exchange",
+      "title": "skymail.exchange kuyruğu",
+      "description": "`skymail.commands` (direct) exchange'inden `skymail.alias.add` ve `skymail.alias.remove` ile bağlı. Quorum, teslim sınırı 5, at-least-once DLX → `skymail.exchange.dlq`. İşçi prefetch 1, elle ack: sonuç onaylanmadan komut ack'lenmez.",
+      "messages": {
+        "aliasAdd": {
+          "$ref": "#/components/messages/AliasAdd"
+        },
+        "aliasRemove": {
+          "$ref": "#/components/messages/AliasRemove"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "skymail.exchange",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "skymail.commands",
+          "x-routing-keys": [
+            "skymail.alias.add",
+            "skymail.alias.remove"
+          ],
+          "x-queue-type": "quorum",
+          "x-delivery-limit": 5,
+          "x-dead-letter-exchange": "dlx",
+          "x-dead-letter-routing-key": "skymail.exchange",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-dead-letter-queue": "skymail.exchange.dlq"
+        }
+      }
+    },
+    "skymailExchangeDlq": {
+      "address": "skymail.exchange.dlq",
+      "title": "skymail.exchange DLQ",
+      "description": "`dlx`'ten kuyruğun adıyla bağlı; 14 gün, en çok 10000. Mesajda adres olmadığından kopyada da yok (claim check). Geç geri alınan komut `expires_at` geçtiyse uygulanmaz.",
+      "messages": {
+        "aliasAdd": {
+          "$ref": "#/components/messages/AliasAdd"
+        },
+        "aliasRemove": {
+          "$ref": "#/components/messages/AliasRemove"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "skymail.exchange.dlq",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "dlx",
+          "x-routing-keys": [
+            "skymail.exchange"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 1209600000,
+          "x-max-length": 10000
+        }
+      }
+    },
+    "skymailExchangeRetry": {
+      "address": "{routingKey}",
+      "title": "skymail-exchange.retry",
+      "description": "İşçinin gecikmeli yeniden deneme exchange'i (direct). Süreç içi denemeleri biten komutun kopyası bekleme kuyruğunun adıyla yayımlanır (mandatory, publisher confirms, ayrı yayın bağlantısı); bekleme bitince `skymail.exchange` adıyla geri gelir. Kopya gövdeyi, `message-id`'yi ve `cloudEvents_*` başlıklarını korur; `skylab-retry-count` ve `skylab-retry-routing-key` ekler (`internal/events/retry.go` kuralı).",
+      "parameters": {
+        "routingKey": {
+          "description": "Bekleme kuyruğunun ya da dönüşte ana kuyruğun adı.",
+          "enum": [
+            "skymail.exchange.retry.10s",
+            "skymail.exchange.retry.1m",
+            "skymail.exchange.retry.10m",
+            "skymail.exchange.retry.1h",
+            "skymail.exchange"
+          ]
+        }
+      },
+      "messages": {
+        "aliasAdd": {
+          "$ref": "#/components/messages/AliasAdd"
+        },
+        "aliasRemove": {
+          "$ref": "#/components/messages/AliasRemove"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "routingKey",
+          "exchange": {
+            "name": "skymail-exchange.retry",
+            "type": "direct",
+            "durable": true,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "skymailEvents": {
+      "address": "{routingKey}",
+      "title": "skymail.events",
+      "description": "SkyMail'in topic exchange'i (alternate exchange `unrouted`). Routing key türün `com.yildizskylab.` öneksiz hâli. Publisher confirms ve mandatory; onaydan sonra komut ack'lenir. Tüketici: SkyMail arka ucu (`skymail.alias`).",
+      "parameters": {
+        "routingKey": {
+          "description": "Türün `com.yildizskylab.` öneksiz hâli.",
+          "enum": [
+            "skymail.alias.added",
+            "skymail.alias.removed",
+            "skymail.alias.failed"
+          ]
+        }
+      },
+      "messages": {
+        "aliasAdded": {
+          "$ref": "#/components/messages/AliasAdded"
+        },
+        "aliasRemoved": {
+          "$ref": "#/components/messages/AliasRemoved"
+        },
+        "aliasFailed": {
+          "$ref": "#/components/messages/AliasFailed"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "routingKey",
+          "exchange": {
+            "name": "skymail.events",
+            "type": "topic",
+            "durable": true,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
+    }
+  },
+  "operations": {
+    "receiveAliasCommands": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/skymailExchange"
+      },
+      "summary": "Arka ucun takma ad komutlarını okur ve Exchange'te uygular",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailExchange/messages/aliasAdd"
+        },
+        {
+          "$ref": "#/channels/skymailExchange/messages/aliasRemove"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "publishDelayedRetry": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/skymailExchangeRetry"
+      },
+      "summary": "Süreç içi denemeleri biten komutun kopyasını bir sonraki bekleme kuyruğuna yayımlar",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailExchangeRetry/messages/aliasAdd"
+        },
+        {
+          "$ref": "#/channels/skymailExchangeRetry/messages/aliasRemove"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "deliveryMode": 2,
+          "mandatory": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "sendAliasResults": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/skymailEvents"
+      },
+      "summary": "Komutun kalıcı sonucunu yayımlar",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailEvents/messages/aliasAdded"
+        },
+        {
+          "$ref": "#/channels/skymailEvents/messages/aliasRemoved"
+        },
+        {
+          "$ref": "#/channels/skymailEvents/messages/aliasFailed"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "deliveryMode": 2,
+          "mandatory": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "AliasAdd": {
+        "name": "AliasAdd",
+        "title": "com.yildizskylab.skymail.alias.add",
+        "contentType": "application/json",
+        "summary": "Kulüp adresini `info@`'ya takma ad olarak ekle.",
+        "headers": {
+          "$ref": "#/components/schemas/AliasAddHeaders"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/AliasAddData"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.header#/cloudEvents_id"
+        },
+        "bindings": {
+          "amqp": {
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.alias.add",
+            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd.EncodeCommand); işçi kendi çözücüsünden geçirir (internal/exchangeworker testi)",
+            "headers": {
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.add:1",
+              "cloudEvents_id": "0193a1b2-0000-7000-8000-0000000000a1",
+              "cloudEvents_source": "https://mail.yildizskylab.com",
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_time": "2026-12-04T12:00:00Z",
+              "cloudEvents_type": "com.yildizskylab.skymail.alias.add"
+            },
+            "payload": {
+              "expires_at": "2026-12-04T15:00:00Z",
+              "version": 3
+            }
+          }
+        ]
+      },
+      "AliasRemove": {
+        "name": "AliasRemove",
+        "title": "com.yildizskylab.skymail.alias.remove",
+        "contentType": "application/json",
+        "summary": "Takma adı `info@`'dan kaldır (birincil adres asla).",
+        "headers": {
+          "$ref": "#/components/schemas/AliasRemoveHeaders"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/AliasRemoveData"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.header#/cloudEvents_id"
+        },
+        "bindings": {
+          "amqp": {
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.alias.remove",
+            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd.EncodeCommand); işçi kendi çözücüsünden geçirir (internal/exchangeworker testi)",
+            "headers": {
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.remove:1",
+              "cloudEvents_id": "0193a1b2-0000-7000-8000-0000000000a2",
+              "cloudEvents_source": "https://mail.yildizskylab.com",
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_time": "2026-12-04T12:00:00Z",
+              "cloudEvents_type": "com.yildizskylab.skymail.alias.remove"
+            },
+            "payload": {
+              "expires_at": "2026-12-04T15:00:00Z",
+              "version": 4
+            }
+          }
+        ]
+      },
+      "AliasAdded": {
+        "name": "AliasAdded",
+        "title": "com.yildizskylab.skymail.alias.added",
+        "contentType": "application/json",
+        "summary": "Takma ad `info@`'da (`already`: zaten vardı).",
+        "headers": {
+          "$ref": "#/components/schemas/AliasAddedHeaders"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/AliasAddedData"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.header#/cloudEvents_id"
+        },
+        "bindings": {
+          "amqp": {
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.alias.added",
+            "summary": "İkili kip; işçinin koduyla üretilir (exchangecmd.EncodeResult; internal/exchangeworker testi)",
+            "headers": {
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.added:1",
+              "cloudEvents_id": "170f6958-1c88-56e3-ab4c-70a1d7aec2b0",
+              "cloudEvents_source": "https://mail.yildizskylab.com/exchange-worker",
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_time": "2026-12-04T12:00:05Z",
+              "cloudEvents_type": "com.yildizskylab.skymail.alias.added"
+            },
+            "payload": {
+              "already": false,
+              "command_id": "0193a1b2-0000-7000-8000-0000000000a1",
+              "version": 3
+            }
+          }
+        ]
+      },
+      "AliasRemoved": {
+        "name": "AliasRemoved",
+        "title": "com.yildizskylab.skymail.alias.removed",
+        "contentType": "application/json",
+        "summary": "Takma ad `info@`'da yok (`already`: zaten yoktu).",
+        "headers": {
+          "$ref": "#/components/schemas/AliasRemovedHeaders"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/AliasRemovedData"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.header#/cloudEvents_id"
+        },
+        "bindings": {
+          "amqp": {
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.alias.removed",
+            "summary": "İkili kip; işçinin koduyla üretilir (exchangecmd.EncodeResult; internal/exchangeworker testi)",
+            "headers": {
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.removed:1",
+              "cloudEvents_id": "9785afa6-7859-5eaa-ae28-71da93e1dd57",
+              "cloudEvents_source": "https://mail.yildizskylab.com/exchange-worker",
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_time": "2026-12-04T12:00:05Z",
+              "cloudEvents_type": "com.yildizskylab.skymail.alias.removed"
+            },
+            "payload": {
+              "already": true,
+              "command_id": "0193a1b2-0000-7000-8000-0000000000a2",
+              "version": 4
+            }
+          }
+        ]
+      },
+      "AliasFailed": {
+        "name": "AliasFailed",
+        "title": "com.yildizskylab.skymail.alias.failed",
+        "contentType": "application/json",
+        "summary": "Komut kalıcı olarak uygulanamadı; adres yok, yalnız neden.",
+        "headers": {
+          "$ref": "#/components/schemas/AliasFailedHeaders"
+        },
+        "payload": {
+          "$ref": "#/components/schemas/AliasFailedData"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.header#/cloudEvents_id"
+        },
+        "bindings": {
+          "amqp": {
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.alias.failed",
+            "summary": "İkili kip; işçinin koduyla üretilir (exchangecmd.EncodeResult; internal/exchangeworker testi)",
+            "headers": {
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.failed:1",
+              "cloudEvents_id": "170f6958-1c88-56e3-ab4c-70a1d7aec2b0",
+              "cloudEvents_source": "https://mail.yildizskylab.com/exchange-worker",
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_time": "2026-12-04T12:00:05Z",
+              "cloudEvents_type": "com.yildizskylab.skymail.alias.failed"
+            },
+            "payload": {
+              "command_id": "0193a1b2-0000-7000-8000-0000000000a1",
+              "operation": "add",
+              "reason": "address_in_use",
+              "version": 3
+            }
+          }
+        ]
+      }
+    },
+    "schemas": {
+      "AliasAddHeaders": {
+        "type": "object",
+        "title": "CloudEvents başlıkları (ikili kip)",
+        "additionalProperties": true,
+        "required": [
+          "cloudEvents_specversion",
+          "cloudEvents_id",
+          "cloudEvents_source",
+          "cloudEvents_type",
+          "cloudEvents_time",
+          "cloudEvents_dataschema"
+        ],
+        "properties": {
+          "cloudEvents_specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "cloudEvents_id": {
+            "type": "string",
+            "format": "uuid",
+            "maxLength": 255
+          },
+          "cloudEvents_source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com"
+          },
+          "cloudEvents_type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.alias.add"
+          },
+          "cloudEvents_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cloudEvents_dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.alias.add:1"
+          },
+          "cloudEvents_traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı (Distributed Tracing uzantısı); sonuç komutunkini taşır."
+          }
+        }
+      },
+      "AliasRemoveHeaders": {
+        "type": "object",
+        "title": "CloudEvents başlıkları (ikili kip)",
+        "additionalProperties": true,
+        "required": [
+          "cloudEvents_specversion",
+          "cloudEvents_id",
+          "cloudEvents_source",
+          "cloudEvents_type",
+          "cloudEvents_time",
+          "cloudEvents_dataschema"
+        ],
+        "properties": {
+          "cloudEvents_specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "cloudEvents_id": {
+            "type": "string",
+            "format": "uuid",
+            "maxLength": 255
+          },
+          "cloudEvents_source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com"
+          },
+          "cloudEvents_type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.alias.remove"
+          },
+          "cloudEvents_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cloudEvents_dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.alias.remove:1"
+          },
+          "cloudEvents_traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı (Distributed Tracing uzantısı); sonuç komutunkini taşır."
+          }
+        }
+      },
+      "AliasAddData": {
+        "type": "object",
+        "description": "Claim check (ADR 0104): veri yalnız sürüm ve son geçerlilik; adres yok (ADR-0071 karar 5). Komutun kaydı (adres, işlem, sürüm) `cloudEvents_id` ile SkyMail'in `GET /v1/exchange-commands/{id}` ucundan okunur; kayıt komutun kendisi değilse (işlem ya da sürüm farklı) `rejected`, adres kulüp adresi değilse `invalid_alias`.",
+        "additionalProperties": true,
+        "required": [
+          "version",
+          "expires_at"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Adres başına artan komut sırası; sonuç aynı değeri taşır."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; arka ucun süpürücüsü `expired` yapar)."
+          }
+        }
+      },
+      "AliasRemoveData": {
+        "type": "object",
+        "description": "Claim check (ADR 0104): veri yalnız sürüm ve son geçerlilik; adres yok (ADR-0071 karar 5). Komutun kaydı (adres, işlem, sürüm) `cloudEvents_id` ile SkyMail'in `GET /v1/exchange-commands/{id}` ucundan okunur; kayıt komutun kendisi değilse (işlem ya da sürüm farklı) `rejected`, adres kulüp adresi değilse `invalid_alias`.",
+        "additionalProperties": true,
+        "required": [
+          "version",
+          "expires_at"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Adres başına artan komut sırası; sonuç aynı değeri taşır."
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; arka ucun süpürücüsü `expired` yapar)."
+          }
+        }
+      },
+      "AliasAddedHeaders": {
+        "type": "object",
+        "title": "CloudEvents başlıkları (ikili kip)",
+        "additionalProperties": true,
+        "required": [
+          "cloudEvents_specversion",
+          "cloudEvents_id",
+          "cloudEvents_source",
+          "cloudEvents_type",
+          "cloudEvents_time",
+          "cloudEvents_dataschema"
+        ],
+        "properties": {
+          "cloudEvents_specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "cloudEvents_id": {
+            "type": "string",
+            "format": "uuid",
+            "maxLength": 255
+          },
+          "cloudEvents_source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com/exchange-worker"
+          },
+          "cloudEvents_type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.alias.added"
+          },
+          "cloudEvents_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cloudEvents_dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.alias.added:1"
+          },
+          "cloudEvents_traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı (Distributed Tracing uzantısı); sonuç komutunkini taşır."
+          }
+        }
+      },
+      "AliasRemovedHeaders": {
+        "type": "object",
+        "title": "CloudEvents başlıkları (ikili kip)",
+        "additionalProperties": true,
+        "required": [
+          "cloudEvents_specversion",
+          "cloudEvents_id",
+          "cloudEvents_source",
+          "cloudEvents_type",
+          "cloudEvents_time",
+          "cloudEvents_dataschema"
+        ],
+        "properties": {
+          "cloudEvents_specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "cloudEvents_id": {
+            "type": "string",
+            "format": "uuid",
+            "maxLength": 255
+          },
+          "cloudEvents_source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com/exchange-worker"
+          },
+          "cloudEvents_type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.alias.removed"
+          },
+          "cloudEvents_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cloudEvents_dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.alias.removed:1"
+          },
+          "cloudEvents_traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı (Distributed Tracing uzantısı); sonuç komutunkini taşır."
+          }
+        }
+      },
+      "AliasFailedHeaders": {
+        "type": "object",
+        "title": "CloudEvents başlıkları (ikili kip)",
+        "additionalProperties": true,
+        "required": [
+          "cloudEvents_specversion",
+          "cloudEvents_id",
+          "cloudEvents_source",
+          "cloudEvents_type",
+          "cloudEvents_time",
+          "cloudEvents_dataschema"
+        ],
+        "properties": {
+          "cloudEvents_specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "cloudEvents_id": {
+            "type": "string",
+            "format": "uuid",
+            "maxLength": 255
+          },
+          "cloudEvents_source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com/exchange-worker"
+          },
+          "cloudEvents_type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.alias.failed"
+          },
+          "cloudEvents_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cloudEvents_dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.alias.failed:1"
+          },
+          "cloudEvents_traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı (Distributed Tracing uzantısı); sonuç komutunkini taşır."
+          }
+        }
+      },
+      "AliasAddedData": {
+        "$id": "tag:yildizskylab.com,2026:schema:skymail.alias.added:1",
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "command_id",
+          "version",
+          "already"
+        ],
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Komutun `id`'si (giden kutusu satırı)."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "already": {
+            "type": "boolean",
+            "description": "Exchange'te zaten öyleydi."
+          }
+        }
+      },
+      "AliasRemovedData": {
+        "$id": "tag:yildizskylab.com,2026:schema:skymail.alias.removed:1",
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "command_id",
+          "version",
+          "already"
+        ],
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Komutun `id`'si (giden kutusu satırı)."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "already": {
+            "type": "boolean",
+            "description": "Exchange'te zaten öyleydi."
+          }
+        }
+      },
+      "AliasFailedData": {
+        "$id": "tag:yildizskylab.com,2026:schema:skymail.alias.failed:1",
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "command_id",
+          "version",
+          "operation",
+          "reason"
+        ],
+        "properties": {
+          "command_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "add",
+              "remove"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "address_in_use",
+              "primary_address",
+              "invalid_alias",
+              "rejected"
+            ],
+            "description": "Kalıcı hata, yalnız adrese ya da komutun kendisine özgü: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `rejected` komut okunamadı ya da kaydı komutun kendisi değil. Oturum ve yapılandırma hataları (kutu bulunamadı, yazma kapsamı dışı, rolde olmayan cmdlet ya da parametre, sertifika) ve geçici hatalar sonuç değildir: yeniden denenir, sonra DLQ (alarm)."
+          }
+        }
+      }
+    }
+  }
+}
