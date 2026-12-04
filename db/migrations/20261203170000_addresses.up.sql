@@ -2,8 +2,9 @@
 -- change of one is written to (SPEC §10: kept 3 years).
 
 -- Who has which club address. The address is lower-case, on the club's
--- domain; every row has had an owner, and owner_sub is nulled only by account
--- erasure (ticket 20) once the address is free.
+-- domain; every row has had an owner, and account erasure (ticket 20) puts
+-- the Silinmiş kullanıcı placeholder in owner_sub (and assigned_by,
+-- removal_requested_by) instead of the erased person.
 --   pending   assigned by YK, not yet an alias in Exchange
 --   active    an alias in Exchange; a YK member said so (confirm-exchange)
 --   released  the owner left YK or YK let it go: the alias stays in Exchange,

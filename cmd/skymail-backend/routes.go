@@ -56,12 +56,15 @@ type appDeps struct {
 	// Preferences serves the choice of new mail notices (with Mail); nil
 	// leaves its routes out.
 	Preferences *handlers.Preferences
-	// MembershipMetrics are the nightly membership check's counts on
+	// MembershipMetrics are the hourly membership check's counts on
 	// /v1/metrics; nil leaves them out.
 	MembershipMetrics *membership.Metrics
 	// ClubEmailMetrics are the club e-mail sync's counts and outbox on
 	// /v1/metrics; nil leaves them out.
 	ClubEmailMetrics *clubemail.Metrics
+	// AccountErasure serves core's Erasure command (ticket 20); nil leaves
+	// its route out.
+	AccountErasure *handlers.AccountErasure
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -103,6 +106,15 @@ func newApp(deps appDeps) *fiber.App {
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
 	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics))
+
+	// core's Erasure command (ticket 20; ADR-0051): an application
+	// permission (ADR 0101), core-erasure's service account token with
+	// skymail:account:erase, checked by the route itself. Registered before
+	// the /v1 group: a service account's token never goes through the
+	// people's check below (userinfo, SkyMail's own client).
+	if h := deps.AccountErasure; h != nil {
+		app.Put("/v1/account-erasures/:request_id", h.Erase)
+	}
 
 	// Every /v1 route needs a SkyMail token; a role or none (ticket 35:
 	// any Member may have an address). Each route below says what it needs
@@ -335,7 +347,7 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 
 // metrics serves the Prometheus text format: whether the task serves,
 // whether its database answers, what the reader did, how sends ended, what
-// the nightly membership check did and how the club e-mail sync stands.
+// the hourly membership check did and how the club e-mail sync stands.
 func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics,
 	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics) fiber.Handler {
 	return func(c fiber.Ctx) error {

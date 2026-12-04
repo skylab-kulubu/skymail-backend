@@ -15,9 +15,10 @@ import (
 )
 
 // The nightly reconciliation's schedule: once a day, the first tick after
-// RunHour (Turkey time) that finds it has not run since (after the nightly
-// membership check of 04:00, whose releases it then sees); a run that
-// failed is tried again at the next tick.
+// RunHour (Turkey time) that finds it has not run since (the membership
+// check runs every hour; a release is in the outbox already, the night's
+// reconciliation sees it either way); a run that failed is tried again at
+// the next tick.
 const (
 	// JobName is the reconciliation's row in job_runs.
 	JobName = "club_email_reconcile"

@@ -11,7 +11,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 )
 
-// Owner is an active address and its owner, as the nightly check asks core
+// Owner is an active address and its owner, as the hourly check asks core
 // about them.
 type Owner struct {
 	Address string
@@ -37,7 +37,7 @@ func (s *Store) ActiveOwners(ctx context.Context) ([]Owner, error) {
 	return out, rows.Err()
 }
 
-// What the nightly check did to one active address (ApplyMembership).
+// What the hourly check did to one active address (ApplyMembership).
 const (
 	// Nothing: still a Member, nothing to ask.
 	OutcomeUnchanged = "unchanged"
@@ -54,14 +54,14 @@ const (
 	// The owner came back to YK: the open question is closed.
 	OutcomeQuestionClosed = "question_closed"
 	// The address changed since it was listed (another owner, another
-	// state): left alone until the next night.
+	// state): left alone until the next run.
 	OutcomeMoved = "moved"
 )
 
 // Releases is why what core said, m, lets an active address go: its owner
 // has no account (ReleasedAccountGone) or is no longer a Member
 // (ReleasedNotAMember); "" when it does not (a Member; being erased; sign-in
-// off). The nightly check counts these before it applies any (its brake).
+// off). The hourly check counts these before it applies any (its brake).
 func (m Membership) Releases() string {
 	switch {
 	case !m.Found:
@@ -74,7 +74,7 @@ func (m Membership) Releases() string {
 	return ""
 }
 
-// Predict is what the nightly check does to a, an active address whose
+// Predict is what the hourly check does to a, an active address whose
 // open release question a.ReleaseQuestion says, when core says m of its
 // owner (one of the Outcome… values but OutcomeMoved). ApplyMembership does
 // what it says; a dry run only counts it.
@@ -112,7 +112,7 @@ func Predict(a Address, m Membership) string {
 	return OutcomeUnchanged
 }
 
-// ApplyMembership is the nightly check of one active address (ticket 35;
+// ApplyMembership is the hourly check of one active address (ticket 35;
 // the club e-mail design §7): what core said of its owner, m, read at now,
 // as Predict says. Every change and its audit line in one transaction, the
 // row locked; an address no longer owner's active one is OutcomeMoved.

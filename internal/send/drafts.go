@@ -987,7 +987,7 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 	if now, err := s.store.Draft(ctx, d.owner, d.ID, true); err != nil || now.sent {
 		return ErrDraftNotFound
 	}
-	if err := s.graph.DeleteMessage(ctx, s.mailbox, d.graphID); err != nil {
+	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
 		return s.draftFailed(err)
 	}
 	return s.store.deleteDraft(ctx, d, by)
@@ -996,7 +996,7 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 // discard deletes a draft Graph made but SkyMail could not finish (best
 // effort, in time of its own).
 func (s *Service) discard(ctx context.Context, id string) {
-	if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteMessage(ctx, s.mailbox, id) }); err != nil {
+	if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteDraft(ctx, s.mailbox, id) }); err != nil {
 		s.logger.Warn().Str("event", "draft_left").Str("error", reader.FailureClass(err)).Msg("an unfinished draft was not deleted")
 	}
 }
