@@ -8,11 +8,11 @@ import (
 
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
 	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
-	"github.com/skylab-kulubu/skymail-backend/internal/testrabbitmq"
 )
 
 // The worker's RabbitMQ user, with hub ticket 10's permissions: no
@@ -29,7 +29,7 @@ var brokerWaits = []time.Duration{200 * time.Millisecond, 400 * time.Millisecond
 
 // topology sets up what ops' patch does (ops/wizards/rabbitmq, hub ticket
 // 10), with test waits, and a queue the backend would read the results from.
-func topology(t *testing.T, broker *testrabbitmq.Broker) {
+func topology(t *testing.T, broker *rabbitmq.Broker) {
 	t.Helper()
 	admin := broker.Admin(t)
 	for _, x := range []struct{ name, kind string }{
@@ -69,14 +69,17 @@ func topology(t *testing.T, broker *testrabbitmq.Broker) {
 	declare(exchangecmd.ResultQueue, amqp.Table{"x-queue-type": "quorum"}, [2]string{exchangecmd.ResultExchange, "skymail.alias.*"})
 }
 
+// testBroker is the tests' RabbitMQ.
+var testBroker = rabbitmq.Fixture{Name: "skymail"}
+
 // TestBroker runs the worker (fake mode) against a real RabbitMQ 4 with the
 // topology ops sets up and the permissions its user has: commands in,
 // results out, the delayed retries, the DLQ, and no address in a log line.
 func TestBroker(t *testing.T) {
-	broker := testrabbitmq.Start(t)
+	broker := testBroker.Start(t)
 	broker.AddUser(t, workerUser, workerPassword, "^$", `^(skymail\.events|skymail-exchange\.retry)$`, `^skymail\.exchange$`)
 	topology(t, broker)
-	config := events.Config{Enabled: true, Host: broker.Host, Port: broker.Port, Vhost: testrabbitmq.Vhost, Username: workerUser, Password: workerPassword}
+	config := events.Broker{Host: broker.Host, Port: broker.Port, Vhost: rabbitmq.Vhost, Username: workerUser, Password: workerPassword}
 
 	claims := exchangeworker.NewFakeClaims()
 	fake := exchangeworker.NewFake("info@yildizskylab.com")
@@ -249,7 +252,7 @@ func waitMetrics(t *testing.T, m *exchangeworker.Metrics, lines ...string) {
 
 // publishTo sends message to exchange with key, as the administrator, with
 // confirms.
-func publishTo(t *testing.T, broker *testrabbitmq.Broker, exchange, key string, message amqp.Publishing) {
+func publishTo(t *testing.T, broker *rabbitmq.Broker, exchange, key string, message amqp.Publishing) {
 	t.Helper()
 	admin := broker.Admin(t)
 	if err := admin.Confirm(false); err != nil {
@@ -267,7 +270,7 @@ func publishTo(t *testing.T, broker *testrabbitmq.Broker, exchange, key string, 
 }
 
 // get takes one message off queue, waiting for it.
-func get(t *testing.T, broker *testrabbitmq.Broker, queue string) amqp.Delivery {
+func get(t *testing.T, broker *rabbitmq.Broker, queue string) amqp.Delivery {
 	t.Helper()
 	admin := broker.Admin(t)
 	deadline := time.Now().Add(30 * time.Second)
@@ -286,7 +289,7 @@ func get(t *testing.T, broker *testrabbitmq.Broker, queue string) amqp.Delivery 
 	}
 }
 
-func empty(t *testing.T, broker *testrabbitmq.Broker, queue string) {
+func empty(t *testing.T, broker *rabbitmq.Broker, queue string) {
 	t.Helper()
 	q, err := broker.Admin(t).QueueDeclarePassive(queue, true, false, false, false, nil)
 	if err != nil {

@@ -9,7 +9,6 @@ const docTemplate = `{
     "components": {
         "schemas": {
             "addresses.AccountSync": {
-                "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states, and while the\nsync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).",
                 "properties": {
                     "error_class": {
                         "description": "failed: the class of the last failure: Keycloak's problem code\n(address_taken, address_is_primary, address_is_personal,\ninvalid_address, user_not_found, forbidden, …) or network, timeout,\nserver_error, token. Null otherwise.",
@@ -30,7 +29,8 @@ const docTemplate = `{
             "addresses.Address": {
                 "properties": {
                     "account_sync": {
-                        "$ref": "#/components/schemas/addresses.AccountSync"
+                        "$ref": "#/components/schemas/addresses.AccountSync",
+                        "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states, and while the\nsync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run)."
                     },
                     "address": {
                         "example": "kagan.kivanc@yildizskylab.com",
@@ -44,7 +44,8 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "exchange": {
-                        "$ref": "#/components/schemas/addresses.Exchange"
+                        "$ref": "#/components/schemas/addresses.Exchange",
+                        "description": "The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null\nin manual mode, and when it has none): on its way, done, failed for\ngood with its reason (\"Exchange'e eklenemedi: …\"; POST\n…/exchange-retry), or expired."
                     },
                     "exchange_confirmed_at": {
                         "description": "When a YK member said the alias was added in Exchange.",
@@ -71,7 +72,8 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "release_question": {
-                        "$ref": "#/components/schemas/addresses.ReleaseQuestion"
+                        "$ref": "#/components/schemas/addresses.ReleaseQuestion",
+                        "description": "The open \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\" question; null\nwhen there is none."
                     },
                     "released_at": {
                         "description": "When it was released, and until when nobody else may be given it.",
@@ -102,7 +104,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "addresses.Exchange": {
-                "description": "The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null\nin manual mode, and when it has none): on its way, done, failed for\ngood with its reason (\"Exchange'e eklenemedi: …\"; POST\n…/exchange-retry), or expired.",
                 "properties": {
                     "reason": {
                         "enum": [
@@ -185,7 +186,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "addresses.ReleaseQuestion": {
-                "description": "The open \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\" question; null\nwhen there is none.",
                 "properties": {
                     "id": {
                         "type": "integer"
@@ -614,7 +614,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body is the sender's own text; the original goes below it."
                     },
                     "cc": {
                         "items": {
@@ -1151,7 +1152,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "send.Body": {
-                "description": "Body is the sender's own text; the original goes below it.",
                 "properties": {
                     "content": {
                         "example": "\u003cp\u003eMerhaba\u003c/p\u003e",
@@ -1319,7 +1319,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "send.DraftAnswers": {
-                "description": "Answers (a new draft only): the draft is a reply, a reply to all or a\nforward of a message the caller sees.",
                 "properties": {
                     "message_id": {
                         "example": 42,
@@ -1389,7 +1388,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body is the draft's body as saved (made safe when it was)."
                     },
                     "cc": {
                         "items": {
@@ -1497,7 +1497,8 @@ const docTemplate = `{
             "send.DraftRequest": {
                 "properties": {
                     "answers": {
-                        "$ref": "#/components/schemas/send.DraftAnswers"
+                        "$ref": "#/components/schemas/send.DraftAnswers",
+                        "description": "Answers (a new draft only): the draft is a reply, a reply to all or a\nforward of a message the caller sees."
                     },
                     "bcc": {
                         "items": {
@@ -1507,7 +1508,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body: HTML made safe on the server (the allow-list of a sent body)\nor text: the person's text alone. At most 1 MB when a quote goes\nbelow it as it is sent (quote reply or forward); else MaxDraftBody (a\ndraft made before ticket 24 has its quote in it). Left out, or the\nsame as the one last written, the body is not saved again."
                     },
                     "cc": {
                         "items": {
@@ -1754,16 +1756,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AccountErasureCommand",
-                                        "summary": "command",
-                                        "description": "The command"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AccountErasureCommand",
+                                "summary": "command",
+                                "description": "The command"
                             }
                         }
                     },
@@ -1959,16 +1954,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignRequest",
-                                        "summary": "body",
-                                        "description": "Address and person"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignRequest",
+                                "summary": "body",
+                                "description": "Address and person"
                             }
                         }
                     },
@@ -2111,16 +2099,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SuggestRequest",
-                                        "summary": "body",
-                                        "description": "Names"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SuggestRequest",
+                                "summary": "body",
+                                "description": "Names"
                             }
                         }
                     },
@@ -2652,16 +2633,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AnswerRequest",
-                                        "summary": "body",
-                                        "description": "The answer"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AnswerRequest",
+                                "summary": "body",
+                                "description": "The answer"
                             }
                         }
                     },
@@ -3168,16 +3142,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What the draft says (revision and quote are a save's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What the draft says (revision and quote are a save's)"
                             }
                         }
                     },
@@ -3506,16 +3473,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What changes (answers is a new draft's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What changes (answers is a new draft's)"
                             }
                         }
                     },
@@ -3661,14 +3621,18 @@ const docTemplate = `{
                 ],
                 "requestBody": {
                     "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": {
-                                "title": "attachments",
-                                "type": "file"
-                            }
-                        },
                         "multipart/form-data": {
                             "schema": {
+                                "properties": {
+                                    "attachments": {
+                                        "description": "The files (one part each)",
+                                        "format": "binary",
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "attachments"
+                                ],
                                 "type": "object"
                             }
                         }
@@ -4087,16 +4051,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SendRequest",
-                                        "summary": "body",
-                                        "description": "The message (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SendRequest",
+                                "summary": "body",
+                                "description": "The message (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -4238,16 +4195,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.BatchRequest",
-                                        "summary": "body",
-                                        "description": "The change and the messages"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.BatchRequest",
+                                "summary": "body",
+                                "description": "The change and the messages"
                             }
                         }
                     },
@@ -4629,16 +4579,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -4886,16 +4829,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -5067,16 +5003,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -5358,16 +5287,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.PreferenceRequest",
-                                        "summary": "body",
-                                        "description": "The choice"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.PreferenceRequest",
+                                "summary": "body",
+                                "description": "The choice"
                             }
                         }
                     },
@@ -5791,16 +5713,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SignatureRequest",
-                                        "summary": "body",
-                                        "description": "The signature"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SignatureRequest",
+                                "summary": "body",
+                                "description": "The signature"
                             }
                         }
                     },
@@ -7004,16 +6919,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What the draft says (revision and quote are a save's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What the draft says (revision and quote are a save's)"
                             }
                         }
                     },
@@ -7342,16 +7250,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What changes and the revision it changes (answers is a new draft's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What changes and the revision it changes (answers is a new draft's)"
                             }
                         }
                     },
@@ -7497,14 +7398,18 @@ const docTemplate = `{
                 ],
                 "requestBody": {
                     "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": {
-                                "title": "attachments",
-                                "type": "file"
-                            }
-                        },
                         "multipart/form-data": {
                             "schema": {
+                                "properties": {
+                                    "attachments": {
+                                        "description": "The files (one part each)",
+                                        "format": "binary",
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "attachments"
+                                ],
                                 "type": "object"
                             }
                         }
@@ -7924,16 +7829,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SendRequest",
-                                        "summary": "message",
-                                        "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SendRequest",
+                                "summary": "message",
+                                "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -8075,16 +7973,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.BatchRequest",
-                                        "summary": "body",
-                                        "description": "The change and the ids"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.BatchRequest",
+                                "summary": "body",
+                                "description": "The change and the ids"
                             }
                         }
                     },
@@ -8249,16 +8140,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
-                                        "summary": "body",
-                                        "description": "The addresses"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                "summary": "body",
+                                "description": "The addresses"
                             }
                         }
                     },
@@ -8560,16 +8444,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The forward (to is required)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The forward (to is required)"
                             }
                         },
                         "multipart/form-data": {
@@ -8757,16 +8634,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)"
                             }
                         },
                         "multipart/form-data": {
@@ -8888,16 +8758,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The reply"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The reply"
                             }
                         },
                         "multipart/form-data": {
@@ -9000,16 +8863,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
-                                        "summary": "body",
-                                        "description": "The addresses"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                "summary": "body",
+                                "description": "The addresses"
                             }
                         }
                     },
@@ -9172,16 +9028,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReassignRequest",
-                                        "summary": "body",
-                                        "description": "The leaver and the successor"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReassignRequest",
+                                "summary": "body",
+                                "description": "The leaver and the successor"
                             }
                         }
                     },
@@ -9696,16 +9545,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SignatureRequest",
-                                        "summary": "body",
-                                        "description": "The signature"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SignatureRequest",
+                                "summary": "body",
+                                "description": "The signature"
                             }
                         }
                     },

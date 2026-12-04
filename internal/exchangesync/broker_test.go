@@ -10,13 +10,13 @@ import (
 
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
-	"github.com/skylab-kulubu/skymail-backend/internal/testrabbitmq"
 )
 
 // The users of the end-to-end test, with hub ticket 10's permissions:
@@ -31,12 +31,15 @@ const (
 )
 
 // topology is ops' (hub ticket 10's patch) with short waits.
-func topology(t *testing.T, broker *testrabbitmq.Broker, waits []time.Duration) {
+// skymailRetryExchange is SkyMail's retry exchange (cmd/skymail-backend).
+const skymailRetryExchange = "skymail.retry"
+
+func topology(t *testing.T, broker *rabbitmq.Broker, waits []time.Duration) {
 	t.Helper()
 	admin := broker.Admin(t)
 	for _, x := range []struct{ name, kind string }{
 		{exchangecmd.CommandExchange, "direct"}, {exchangecmd.ResultExchange, "topic"},
-		{exchangecmd.WorkerRetryExchange, "direct"}, {events.RetryExchange, "direct"}, {"dlx", "direct"},
+		{exchangecmd.WorkerRetryExchange, "direct"}, {skymailRetryExchange, "direct"}, {"dlx", "direct"},
 	} {
 		if err := admin.ExchangeDeclare(x.name, x.kind, true, false, false, false, nil); err != nil {
 			t.Fatal(err)
@@ -70,7 +73,7 @@ func topology(t *testing.T, broker *testrabbitmq.Broker, waits []time.Duration) 
 	}
 	consumer(exchangecmd.CommandQueue, exchangecmd.WorkerRetryExchange,
 		[2]string{exchangecmd.CommandExchange, exchangecmd.KeyAdd}, [2]string{exchangecmd.CommandExchange, exchangecmd.KeyRemove})
-	consumer(exchangecmd.ResultQueue, events.RetryExchange,
+	consumer(exchangecmd.ResultQueue, skymailRetryExchange,
 		[2]string{exchangecmd.ResultExchange, exchangecmd.KeyAdded}, [2]string{exchangecmd.ResultExchange, exchangecmd.KeyRemoved},
 		[2]string{exchangecmd.ResultExchange, exchangecmd.KeyFailed})
 }
@@ -100,7 +103,7 @@ func (l *logs) text() string {
 // the reason, and nothing logs an address.
 func TestEndToEnd(t *testing.T) {
 	db := migrated(t)
-	broker := testrabbitmq.Start(t)
+	broker := rabbitmq.Fixture{Name: "skymail"}.Start(t)
 	broker.AddUser(t, skymailUser, skymailPassword, "^$", `^skymail\.(retry|commands)$`, `^skymail\.(core|alias)$`)
 	broker.AddUser(t, workerUser, workerPassword, "^$", `^(skymail\.events|skymail-exchange\.retry)$`, `^skymail\.exchange$`)
 	waits := []time.Duration{200 * time.Millisecond}
@@ -108,8 +111,8 @@ func TestEndToEnd(t *testing.T) {
 	auto(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	log := &logs{}
-	config := func(user, password string) events.Config {
-		return events.Config{Enabled: true, Host: broker.Host, Port: broker.Port, Vhost: testrabbitmq.Vhost, Username: user, Password: password}
+	config := func(user, password string) events.Broker {
+		return events.Broker{Host: broker.Host, Port: broker.Port, Vhost: rabbitmq.Vhost, Username: user, Password: password}
 	}
 
 	// SkyMail: the relay and the consumer of skymail.alias.
@@ -118,10 +121,14 @@ func TestEndToEnd(t *testing.T) {
 	relay := exchangesync.NewRelay(db, amqppub.NewPublisher(relayConn, exchangecmd.CommandExchange),
 		exchangesync.RelayOptions{Poll: 50 * time.Millisecond, Logf: log.logf})
 	handler := exchangesync.NewHandler(eligible, nil, log.logf)
-	consumer := events.NewConsumer(config(skymailUser, skymailPassword), events.NewPostgres(db), events.Options{
-		RetryDelays: []time.Duration{10 * time.Millisecond}, RetryWaits: waits,
+	consumer, err := events.NewConsumer(config(skymailUser, skymailPassword), events.NewPostgres(db), events.Options{
+		RetryExchange: skymailRetryExchange,
+		RetryDelays:   []time.Duration{10 * time.Millisecond}, RetryWaits: waits,
 		MinBackoff: 50 * time.Millisecond, MaxBackoff: 200 * time.Millisecond, Logf: log.logf,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := consumer.Subscribe(handler.Subscription()); err != nil {
 		t.Fatal(err)
 	}

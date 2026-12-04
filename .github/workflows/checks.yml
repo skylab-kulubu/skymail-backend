@@ -172,19 +172,6 @@ jobs:
           node scripts/asyncapi/pair.cjs exchange-worker/asyncapi.json#sendAliasResults asyncapi.json#receiveAliasResults
           node scripts/asyncapi/upstream.cjs contracts/producers.json
 
-      # internal/events is core-backend's consumer, copied: it must be what
-      # core has at the commit internal/events/UPSTREAM names (until a
-      # shared module exists).
-      - name: events copy
-        run: |
-          set -euo pipefail
-          upstream=$(tr -d '[:space:]' < internal/events/UPSTREAM)
-          repo=${upstream%@*}; sha=${upstream##*@}
-          git init -q "$RUNNER_TEMP/core"
-          git -C "$RUNNER_TEMP/core" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
-          git -C "$RUNNER_TEMP/core" checkout -q FETCH_HEAD
-          scripts/events-copy.sh check "$RUNNER_TEMP/core"
-
       # docs/ is generated from the code's annotations (make docs); a change to
       # one without the other fails here.
       - name: swagger diff

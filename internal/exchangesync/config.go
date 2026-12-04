@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
 )
@@ -41,7 +40,7 @@ func ConfigFromEnv(getenv func(string) string, eventsEnabled bool) (Config, erro
 		return Config{}, fmt.Errorf("%s must be %s or %s", ModeEnv, addresses.ExchangeManual, addresses.ExchangeAuto)
 	}
 	if !eventsEnabled {
-		return Config{}, fmt.Errorf("%s=%s needs %s=true", ModeEnv, addresses.ExchangeAuto, events.EnabledEnv)
+		return Config{}, fmt.Errorf("%s=%s needs EVENTS_ENABLED=true", ModeEnv, addresses.ExchangeAuto)
 	}
 	return c, nil
 }

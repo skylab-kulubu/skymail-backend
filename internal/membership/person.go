@@ -7,8 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 )
 
 // One person's check, for core's member events (ADR-0100's 2026-12-04

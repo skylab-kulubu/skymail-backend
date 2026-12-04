@@ -11,8 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
@@ -74,8 +74,8 @@ func newHarness(t *testing.T) *harness {
 		now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
 	h.results = &recorder{order: &h.order}
 	h.retries = &recorder{order: &h.order}
-	h.metrics = exchangeworker.NewMetrics(h.fake.Up, amqppub.NewConnection(events.Config{}, "test"))
-	h.worker = exchangeworker.NewWorker(events.Config{}, h.claims, "yildizskylab.com", h.fake,
+	h.metrics = exchangeworker.NewMetrics(h.fake.Up, amqppub.NewConnection(events.Broker{}, "test"))
+	h.worker = exchangeworker.NewWorker(events.Broker{}, h.claims, "yildizskylab.com", h.fake,
 		h.results, h.retries, h.metrics, exchangeworker.Options{
 			RetryDelays: []time.Duration{time.Millisecond, time.Millisecond},
 			Now:         func() time.Time { return h.now },
