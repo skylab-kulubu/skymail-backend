@@ -7,7 +7,7 @@ package exchangeworker
 
 import (
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 )
 
 // Delayed retries, the events consumer's rule with the worker's own

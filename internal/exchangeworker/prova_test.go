@@ -132,7 +132,7 @@ func TestConfigFromEnv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Mailbox != "info@yildizskylab.com" || c.Domain != "yildizskylab.com" || c.Port != 3001 || !c.Broker.Enabled ||
+	if c.Mailbox != "info@yildizskylab.com" || c.Domain != "yildizskylab.com" || c.Port != 3001 || c.Broker.Host == "" ||
 		c.EXO.Credentials.Thumbprint != creds.Thumbprint || c.EXO.Pwsh != exchangeworker.DefaultPwsh || c.EXO.Script != exchangeworker.DefaultScript ||
 		c.API.URL != "http://skymail-backend:3000" || c.API.ClientID != "skymail-exchange-worker" ||
 		c.API.TokenURL != "https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token" {
@@ -182,5 +182,24 @@ func TestConfigFromEnv(t *testing.T) {
 	env[exchangeworker.KeyEnv] = string(otherInput[:bytes.Index(otherInput, []byte("-----BEGIN CERTIFICATE"))])
 	if _, err := exchangeworker.ConfigFromEnv(getenv); err == nil || !strings.Contains(err.Error(), "not the certificate's") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// The worker dials plain AMQP itself: TLS is refused at startup rather than
+// sent as plain AMQP to the TLS port.
+func TestConfigFromEnvRefusesTLS(t *testing.T) {
+	for name, value := range map[string]string{"RABBITMQ_TLS": "true"} {
+		_, err := exchangeworker.ConfigFromEnv(func(n string) string {
+			if n == name {
+				return value
+			}
+			return map[string]string{
+				exchangeworker.ModeEnv: exchangeworker.ModeFake, exchangeworker.MailboxEnv: "info@yildizskylab.com",
+				"RABBITMQ_HOST": "rabbitmq", "RABBITMQ_USERNAME": "skymail_exchange_a", "RABBITMQ_PASSWORD": "p",
+			}[n]
+		})
+		if err == nil || !strings.Contains(err.Error(), "RABBITMQ_TLS") {
+			t.Fatalf("TLS on: %v", err)
+		}
 	}
 }

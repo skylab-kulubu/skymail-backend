@@ -22,7 +22,7 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 )
 
 const (
@@ -45,9 +45,9 @@ const (
 // first needs it and again after it is lost; while the broker says it is
 // blocked (connection.blocked) every publish on it fails at once.
 type Connection struct {
-	config events.Config
+	config events.Broker
 	name   string
-	dial   func(events.Config, string) (*amqp.Connection, error)
+	dial   func(events.Broker, string) (*amqp.Connection, error)
 
 	mu      sync.Mutex
 	conn    *amqp.Connection
@@ -55,13 +55,13 @@ type Connection struct {
 }
 
 // NewConnection publishes with config's broker and user, as name.
-func NewConnection(config events.Config, name string) *Connection {
+func NewConnection(config events.Broker, name string) *Connection {
 	return &Connection{config: config, name: name, dial: Dial}
 }
 
 // Dial connects as name with the user's credentials passed as SASL PLAIN,
 // never in a URL, so no error or log line can carry the password.
-func Dial(config events.Config, name string) (*amqp.Connection, error) {
+func Dial(config events.Broker, name string) (*amqp.Connection, error) {
 	properties := amqp.NewConnectionProperties()
 	properties.SetClientConnectionName(name)
 	return amqp.DialConfig("amqp://"+net.JoinHostPort(config.Host, strconv.Itoa(config.Port))+"/", amqp.Config{
