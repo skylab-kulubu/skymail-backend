@@ -141,6 +141,15 @@ const docTemplate = `{
                         "type": "array",
                         "uniqueItems": false
                     },
+                    "exchange_mode": {
+                        "description": "How the aliases reach Exchange now (EXCHANGE_ALIAS_MODE): manual, YK\nadds and takes them off by hand from this plan and confirms each line;\nauto, the Exchange worker does it and its result takes the step.",
+                        "enum": [
+                            "manual",
+                            "auto"
+                        ],
+                        "example": "manual",
+                        "type": "string"
+                    },
                     "generated_at": {
                         "type": "string"
                     },
@@ -2139,7 +2148,7 @@ const docTemplate = `{
         },
         "/v1/addresses/exchange-plan": {
             "get": {
-                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. Needs skymail:manage or skymail:read (DK, read-only).",
+                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage or skymail:read (DK, read-only).",
                 "responses": {
                     "200": {
                         "content": {

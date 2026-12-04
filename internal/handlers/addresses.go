@@ -504,7 +504,7 @@ func (h *Addresses) Cancel(c fiber.Ctx) error {
 // ExchangePlan godoc
 //
 //	@Summary		The Exchange plan
-//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. Needs skymail:manage or skymail:read (DK, read-only).
+//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

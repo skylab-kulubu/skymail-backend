@@ -195,7 +195,7 @@ func TestAddressRoutes(t *testing.T) {
 			t.Fatalf("assign twice: %d %s", status, body)
 		}
 		status, body = c.do("GET", "/v1/addresses/exchange-plan", subYK, "")
-		if status != 200 || !strings.Contains(body, `"mailbox":"info@yildizskylab.com"`) || !strings.Contains(body, `"add":[{"address":"kagan.kivanc@yildizskylab.com"`) || !strings.Contains(body, `"remove":[]`) {
+		if status != 200 || !strings.Contains(body, `"mailbox":"info@yildizskylab.com"`) || !strings.Contains(body, `"exchange_mode":"manual"`) || !strings.Contains(body, `"add":[{"address":"kagan.kivanc@yildizskylab.com"`) || !strings.Contains(body, `"remove":[]`) {
 			t.Fatalf("plan: %d %s", status, body)
 		}
 		if status, body := c.do("GET", "/v1/me/address", subMember, ""); status != 200 || !strings.Contains(body, `"state":"pending"`) {
