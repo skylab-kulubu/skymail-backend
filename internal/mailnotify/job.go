@@ -123,9 +123,33 @@ func NewJob(db *pgxpool.Pool, store *mail.Store, now func() time.Time, logger ze
 	return &Job{db: db, mail: store, now: now, logger: logger, cfg: cfg, settle: Settle}
 }
 
-// Run ticks every interval until ctx ends.
+// GiveUpQueued gives up every unsent new mail notice in db (the address
+// notices stay), keeping none of their variables, and says how many: what
+// SKYMAIL_MAIL_NOTICES=off does at startup, so turning it off stops what is
+// queued too, and an image from before ticket 19 finds no notice it cannot
+// read.
+func GiveUpQueued(ctx context.Context, db *pgxpool.Pool, now time.Time) (int64, error) {
+	tag, err := db.Exec(ctx, `
+		UPDATE address_notices SET given_up_at = $1, last_error = 'notices_off', variables = NULL
+		WHERE kind = ANY($2) AND sent_at IS NULL AND given_up_at IS NULL`, now, mailKinds)
+	return tag.RowsAffected(), err
+}
+
+// mailKinds are the new mail notices' kinds.
+var mailKinds = []string{notices.KindDigest, notices.KindNew, notices.KindTeamDigest}
+
+// Run ticks every interval until ctx ends. Off, it gives up the queued new
+// mail notices once (GiveUpQueued) and stops.
 func (j *Job) Run(ctx context.Context, interval time.Duration) {
 	if j.cfg.Mode == ModeJobOff {
+		n, err := GiveUpQueued(ctx, j.db, j.now())
+		if err != nil {
+			j.logger.Warn().Str("event", "mail_notices_off_failed").Str("error", err.Error()).
+				Msg("SKYMAIL_MAIL_NOTICES=off: the queued new mail notices could not be given up")
+		} else {
+			j.logger.Info().Str("event", "mail_notices_off").Int64("given_up", n).
+				Msg("SKYMAIL_MAIL_NOTICES=off: nothing is queued; the queued new mail notices were given up")
+		}
 		return
 	}
 	ticker := time.NewTicker(interval)
@@ -206,12 +230,44 @@ func (j *Job) Tick(ctx context.Context) (Report, error) {
 // day is the Istanbul date of t, as a notice's key names it.
 func day(t time.Time) string { return t.In(istanbul).Format("2006-01-02") }
 
+// settings is a person's row of notification_settings as it stands under
+// their lock.
+type settings struct {
+	mode        string
+	since       *time.Time
+	lastInstant *time.Time
+}
+
+// lockPerson, in tx, holds sub's active address (FOR SHARE: the account
+// erasure and a release wait) and their notification_settings row (made
+// with the default when there is none; a change of choice waits), and
+// answers the row as it is now. ok is false when sub has no active address
+// any more (released, erased, being erased since the job listed them): then
+// nothing is written for them.
+func lockPerson(ctx context.Context, tx pgx.Tx, sub string) (settings, bool, error) {
+	var out settings
+	var one int
+	err := tx.QueryRow(ctx, `SELECT 1 FROM addresses WHERE owner_sub = $1 AND state = 'active' AND NOT owner_erasing FOR SHARE`, sub).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, false, nil
+	}
+	if err != nil {
+		return out, false, err
+	}
+	err = tx.QueryRow(ctx, `
+		INSERT INTO notification_settings (owner_sub) VALUES ($1)
+		ON CONFLICT (owner_sub) DO UPDATE SET owner_sub = EXCLUDED.owner_sub
+		RETURNING mode, notified_through, last_instant_at`, sub).Scan(&out.mode, &out.since, &out.lastInstant)
+	return out, err == nil, err
+}
+
 // instant queues a notice to each person who chose instant, whose last one
 // is at least InstantGap old and whose Inbox got unread mail since their
-// last notice (up to through).
+// last notice (up to through). Each person is read again under their lock:
+// a choice changed since the list was read wins.
 func (j *Job) instant(ctx context.Context, now, through time.Time) (int, error) {
 	rows, err := j.db.Query(ctx, `
-		SELECT s.owner_sub, s.notified_through
+		SELECT s.owner_sub
 		FROM notification_settings s
 		JOIN addresses a ON a.owner_sub = s.owner_sub AND a.state = 'active' AND NOT a.owner_erasing
 		WHERE s.mode = 'instant' AND s.owner_sub <> $3
@@ -222,45 +278,40 @@ func (j *Job) instant(ctx context.Context, now, through time.Time) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	type person struct {
-		sub   string
-		since *time.Time
-	}
-	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (person, error) {
-		var p person
-		err := row.Scan(&p.sub, &p.since)
-		return p, err
-	})
+	people, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return 0, err
 	}
 	queued := 0
-	for _, p := range people {
-		u, err := j.mail.Unread(ctx, p.sub, p.since, through, latestItems)
-		if err != nil {
-			return queued, err
-		}
-		err = pgx.BeginFunc(ctx, j.db, func(tx pgx.Tx) error {
+	for _, sub := range people {
+		err := pgx.BeginFunc(ctx, j.db, func(tx pgx.Tx) error {
+			s, ok, err := lockPerson(ctx, tx, sub)
+			if err != nil || !ok || s.mode != ModeInstant || (s.lastInstant != nil && s.lastInstant.After(now.Add(-InstantGap))) {
+				return err
+			}
+			u, err := j.mail.Unread(ctx, sub, s.since, through, latestItems)
+			if err != nil {
+				return err
+			}
 			if u.New == 0 {
 				// Only mail already read came in: nothing to tell.
 				_, err := tx.Exec(ctx, `UPDATE notification_settings SET notified_through = greatest(notified_through, $2) WHERE owner_sub = $1`,
-					p.sub, through)
+					sub, through)
 				return err
 			}
-			key := "skymail:new:" + p.sub + ":" + strconv.FormatInt(through.UnixMicro(), 10)
-			if err := queue(ctx, tx, notices.KindNew, key, p.sub, j.personal(u), now); err != nil {
+			key := "skymail:new:" + sub + ":" + strconv.FormatInt(through.UnixMicro(), 10)
+			if err := queue(ctx, tx, notices.KindNew, key, sub, j.personal(u), now); err != nil {
 				return err
 			}
-			_, err := tx.Exec(ctx, `UPDATE notification_settings SET notified_through = greatest(notified_through, $2), last_instant_at = $3
-				WHERE owner_sub = $1`,
-				p.sub, through, now)
-			return err
+			if _, err := tx.Exec(ctx, `UPDATE notification_settings SET notified_through = greatest(notified_through, $2), last_instant_at = $3
+				WHERE owner_sub = $1`, sub, through, now); err != nil {
+				return err
+			}
+			queued++
+			return nil
 		})
 		if err != nil {
 			return queued, err
-		}
-		if u.New > 0 {
-			queued++
 		}
 	}
 	return queued, nil
@@ -269,26 +320,25 @@ func (j *Job) instant(ctx context.Context, now, through time.Time) (int, error) 
 // digests queues the day's digest to each person on daily whose Inbox got
 // unread mail since their last notice, and YK's team digest to each YK
 // member not off when info@ / Sahipsiz has open conversations or open
-// "bırakılsın mı?" questions.
+// "bırakılsın mı?" questions. Each person is read again under their lock: a
+// choice changed since the list was read wins, and a person whose address
+// went meanwhile gets nothing.
 func (j *Job) digests(ctx context.Context, now, through time.Time, report *Report) error {
 	rows, err := j.db.Query(ctx, `
-		SELECT a.owner_sub, coalesce(s.mode, 'daily'), s.notified_through, coalesce(a.in_yk, false)
+		SELECT a.owner_sub, coalesce(a.in_yk, false)
 		FROM addresses a
-		LEFT JOIN notification_settings s ON s.owner_sub = a.owner_sub
 		WHERE a.state = 'active' AND a.owner_sub IS NOT NULL AND a.owner_sub <> $1 AND NOT a.owner_erasing
 		ORDER BY a.owner_sub`, addresses.ErasedOwner)
 	if err != nil {
 		return err
 	}
 	type person struct {
-		sub   string
-		mode  string
-		since *time.Time
-		yk    bool
+		sub string
+		yk  bool
 	}
 	people, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (person, error) {
 		var p person
-		err := row.Scan(&p.sub, &p.mode, &p.since, &p.yk)
+		err := row.Scan(&p.sub, &p.yk)
 		return p, err
 	})
 	if err != nil {
@@ -297,30 +347,27 @@ func (j *Job) digests(ctx context.Context, now, through time.Time, report *Repor
 	report.People = len(people)
 	date := day(now)
 	for _, p := range people {
-		if p.mode != ModeDaily {
-			continue
-		}
-		u, err := j.mail.Unread(ctx, p.sub, p.since, through, latestItems)
-		if err != nil {
-			return err
-		}
-		err = pgx.BeginFunc(ctx, j.db, func(tx pgx.Tx) error {
+		err := pgx.BeginFunc(ctx, j.db, func(tx pgx.Tx) error {
+			s, ok, err := lockPerson(ctx, tx, p.sub)
+			if err != nil || !ok || s.mode != ModeDaily {
+				return err
+			}
+			u, err := j.mail.Unread(ctx, p.sub, s.since, through, latestItems)
+			if err != nil {
+				return err
+			}
 			if u.New > 0 {
 				if err := queue(ctx, tx, notices.KindDigest, "skymail:digest:"+p.sub+":"+date, p.sub, j.personal(u), now); err != nil {
 					return err
 				}
+				report.Digest++
 			}
-			_, err := tx.Exec(ctx, `
-				INSERT INTO notification_settings (owner_sub, notified_through) VALUES ($1, $2)
-				ON CONFLICT (owner_sub) DO UPDATE
-					SET notified_through = greatest(notification_settings.notified_through, EXCLUDED.notified_through)`, p.sub, through)
+			_, err = tx.Exec(ctx, `UPDATE notification_settings SET notified_through = greatest(notified_through, $2) WHERE owner_sub = $1`,
+				p.sub, through)
 			return err
 		})
 		if err != nil {
 			return err
-		}
-		if u.New > 0 {
-			report.Digest++
 		}
 	}
 
@@ -338,20 +385,27 @@ func (j *Job) digests(ctx context.Context, now, through time.Time, report *Repor
 	variables := map[string]any{
 		"OpenCount":     open,
 		"QuestionCount": questions,
-		"Link":          j.cfg.AppURL + "/team",
-		"QuestionsLink": j.cfg.AppURL + "/addresses",
+		"TeamUrl":       j.cfg.AppURL + "/team",
+		"QuestionsUrl":  j.cfg.AppURL + "/addresses",
 	}
 	for _, p := range people {
-		if !p.yk || p.mode == ModeOff {
+		if !p.yk {
 			continue
 		}
 		err := pgx.BeginFunc(ctx, j.db, func(tx pgx.Tx) error {
-			return queue(ctx, tx, notices.KindTeamDigest, "skymail:team-digest:"+p.sub+":"+date, p.sub, variables, now)
+			s, ok, err := lockPerson(ctx, tx, p.sub)
+			if err != nil || !ok || s.mode == ModeOff {
+				return err
+			}
+			if err := queue(ctx, tx, notices.KindTeamDigest, "skymail:team-digest:"+p.sub+":"+date, p.sub, variables, now); err != nil {
+				return err
+			}
+			report.Team++
+			return nil
 		})
 		if err != nil {
 			return err
 		}
-		report.Team++
 	}
 	return nil
 }
@@ -362,7 +416,7 @@ func (j *Job) personal(u mail.Unread) map[string]any {
 		"UnreadCount": u.Conversations,
 		"NewCount":    u.New,
 		"Items":       u.Latest,
-		"Link":        j.cfg.AppURL,
+		"MailUrl":     j.cfg.AppURL,
 	}
 }
 

@@ -13,8 +13,8 @@ type Unread struct {
 	// counts them.
 	Conversations int
 	// New: the unread messages of the Inbox the view got after since and up
-	// to through (access_at); Seen: every message it got then, read or not.
-	New, Seen int
+	// to through (access_at).
+	New int
 	// Latest: the newest unread conversations of the Inbox, newest first
 	// (at most the limit asked for): each one's newest unread message.
 	Latest []UnreadItem
@@ -51,9 +51,8 @@ func (s *Store) Unread(ctx context.Context, sub string, since *time.Time, throug
 	window := `($2::timestamptz IS NULL OR v.access_at > $2) AND v.access_at <= $3`
 	err := s.db.QueryRow(ctx, `WITH `+visible(false)+`
 		SELECT count(DISTINCT v.thread_id) FILTER (WHERE `+inbox+`),
-			count(*) FILTER (WHERE `+inbox+` AND `+window+`),
-			count(*) FILTER (WHERE `+window+`)
-		FROM visible v`, scope.View, since, through).Scan(&out.Conversations, &out.New, &out.Seen)
+			count(*) FILTER (WHERE `+inbox+` AND `+window+`)
+		FROM visible v`, scope.View, since, through).Scan(&out.Conversations, &out.New)
 	if err != nil || out.Conversations == 0 || limit < 1 {
 		return out, err
 	}

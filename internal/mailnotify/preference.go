@@ -75,19 +75,36 @@ func (s *Store) Get(ctx context.Context, sub string) (Preference, error) {
 	return out, nil
 }
 
-// Put keeps sub's choice mode (Valid) at now. Turning instant on tells of
-// mail from now on, not of what came before.
+// Put keeps sub's choice mode (Valid) at now. Turning instant on, or
+// turning notices back on after off, tells of mail from now on, not of what
+// came before. Off gives up, in the same transaction, sub's new mail notices
+// queued and not sent yet (the job reads the choice again under the same
+// row's lock before it queues one).
 func (s *Store) Put(ctx context.Context, sub, mode string, now time.Time) (Preference, error) {
 	if !Valid(mode) {
 		return Preference{}, ErrBad
 	}
-	if _, err := s.db.Exec(ctx, `
-		INSERT INTO notification_settings AS s (owner_sub, mode, mode_set_at, notified_through)
-		VALUES ($1, $2, $3, CASE WHEN $2 = 'instant' THEN now() END)
-		ON CONFLICT (owner_sub) DO UPDATE SET mode = EXCLUDED.mode, mode_set_at = EXCLUDED.mode_set_at,
-			notified_through = CASE WHEN EXCLUDED.mode = 'instant' AND s.mode <> 'instant'
-				THEN greatest(s.notified_through, now()) ELSE s.notified_through END`,
-		sub, mode, now); err != nil {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO notification_settings AS s (owner_sub, mode, mode_set_at, notified_through)
+			VALUES ($1, $2, $3, CASE WHEN $2 = 'instant' THEN now() END)
+			ON CONFLICT (owner_sub) DO UPDATE SET mode = EXCLUDED.mode, mode_set_at = EXCLUDED.mode_set_at,
+				notified_through = CASE
+					WHEN (EXCLUDED.mode = 'instant' AND s.mode <> 'instant') OR (EXCLUDED.mode <> 'off' AND s.mode = 'off')
+					THEN greatest(s.notified_through, now()) ELSE s.notified_through END`,
+			sub, mode, now); err != nil {
+			return err
+		}
+		if mode != ModeOff {
+			return nil
+		}
+		_, err := tx.Exec(ctx, `
+			UPDATE address_notices SET given_up_at = $2, last_error = 'preference_off', variables = NULL
+			WHERE owner_sub = $1 AND kind = ANY($3) AND sent_at IS NULL AND given_up_at IS NULL`,
+			sub, now, mailKinds)
+		return err
+	})
+	if err != nil {
 		return Preference{}, err
 	}
 	at := now.UTC()

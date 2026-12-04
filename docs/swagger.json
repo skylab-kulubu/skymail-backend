@@ -4878,7 +4878,7 @@
                 ]
             },
             "put": {
-                "description": "Keeps the caller's choice: daily, instant or off (400 notification_preference.bad_request otherwise). Turning instant on tells of mail that comes from then on. Answers it as kept. Needs an active club address.",
+                "description": "Keeps the caller's choice: daily, instant or off (400 notification_preference.bad_request otherwise). Turning instant on, or turning notices back on after off, tells of mail that comes from then on; off also stops the notices queued for the caller and not sent yet. Answers it as kept. Needs an active club address.",
                 "requestBody": {
                     "content": {
                         "application/json": {

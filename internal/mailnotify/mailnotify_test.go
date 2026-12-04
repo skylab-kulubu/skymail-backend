@@ -317,7 +317,7 @@ func TestDigests(t *testing.T) {
 	if !ok || d.Key != "skymail:digest:"+ayse+":2026-12-04" {
 		t.Fatalf("Ayşe's digest: %+v", by)
 	}
-	if variable[int](t, d, "UnreadCount") != 6 || variable[int](t, d, "NewCount") != 6 || variable[string](t, d, "Link") != "https://mail.example" {
+	if variable[int](t, d, "UnreadCount") != 6 || variable[int](t, d, "NewCount") != 6 || variable[string](t, d, "MailUrl") != "https://mail.example" {
 		t.Fatalf("%s", d.Variables)
 	}
 	items := variable[[]mail.UnreadItem](t, d, "Items")
@@ -347,7 +347,7 @@ func TestDigests(t *testing.T) {
 	}
 	team, ok := by[notices.TypeTeamDigest+" "+kagan]
 	if !ok || variable[int](t, team, "OpenCount") != 1 || variable[int](t, team, "QuestionCount") != 1 ||
-		variable[string](t, team, "Link") != "https://mail.example/team" || variable[string](t, team, "QuestionsLink") != "https://mail.example/addresses" {
+		variable[string](t, team, "TeamUrl") != "https://mail.example/team" || variable[string](t, team, "QuestionsUrl") != "https://mail.example/addresses" {
 		t.Fatalf("team digest %+v", team)
 	}
 	// Deniz (off) gets neither, though in YK; Ece (instant) no digest.
@@ -489,15 +489,92 @@ func TestInstant(t *testing.T) {
 	}
 }
 
+// SKYMAIL_MAIL_NOTICES=off is a way back: what is queued is given up at
+// startup (the address notices stay) and nothing more is queued.
 func TestOff(t *testing.T) {
 	f := newFixture(t)
-	job := mailnotify.NewJob(f.db.Pool, f.mail, func() time.Time { return time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC) },
-		zerolog.Nop(), mailnotify.Config{Mode: mailnotify.ModeJobOff, AppURL: mailnotify.DefaultAppURL})
+	ctx := context.Background()
 	f.deliver("Bir", "bir@example.com", ayseAddr, "Kapalı")
-	if got, err := job.Tick(context.Background()); err != nil || got != (mailnotify.Report{}) {
+	f.clock = time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	f.tick(mailnotify.Report{Digests: true, People: 4, Digest: 1})
+	// An address notice waiting too.
+	if _, err := f.db.Pool.Exec(ctx, `UPDATE address_notices SET sent_at = NULL WHERE owner_sub = $1`, kagan); err != nil {
+		t.Fatal(err)
+	}
+	job := mailnotify.NewJob(f.db.Pool, f.mail, func() time.Time { return f.clock }, zerolog.Nop(),
+		mailnotify.Config{Mode: mailnotify.ModeJobOff, AppURL: mailnotify.DefaultAppURL})
+	job.Run(ctx, time.Hour) // gives up, then returns at once
+	var why string
+	var kept *[]byte
+	if err := f.db.Pool.QueryRow(ctx, `SELECT last_error, variables FROM address_notices WHERE kind = $1`, notices.KindDigest).Scan(&why, &kept); err != nil ||
+		why != "notices_off" || kept != nil {
+		t.Fatalf("%q %v %v", why, kept, err)
+	}
+	if got, err := job.Tick(ctx); err != nil || got != (mailnotify.Report{}) {
 		t.Fatalf("%+v %v", got, err)
 	}
-	if n := f.queued(notices.KindDigest); n != 0 {
-		t.Fatalf("queued %d", n)
+	got := f.send()
+	if len(got) != 1 || got[0].Type != notices.TypeAdded || got[0].Recipients[0].Sub != kagan {
+		t.Fatalf("sent %+v", got)
+	}
+}
+
+// Choosing off gives up what is queued for the person; choosing daily
+// again tells of mail from then on.
+func TestPreferenceOffStopsTheQueue(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.deliver("Bir", "bir@example.com", ayseAddr, "Önce")
+	f.clock = time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	f.tick(mailnotify.Report{Digests: true, People: 4, Digest: 1})
+	if _, err := f.prefs.Put(ctx, ayse, mailnotify.ModeOff, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.send(); len(got) != 0 {
+		t.Fatalf("sent after off: %+v", got)
+	}
+	var why string
+	if err := f.db.Pool.QueryRow(ctx, `SELECT last_error FROM address_notices WHERE kind = $1 AND owner_sub = $2`, notices.KindDigest, ayse).Scan(&why); err != nil || why != "preference_off" {
+		t.Fatalf("%q %v", why, err)
+	}
+	// Off: the job reads the choice under the lock and queues nothing.
+	if mode, ok, err := mailnotify.LockPerson(ctx, f.db.Pool, ayse); err != nil || !ok || mode != mailnotify.ModeOff {
+		t.Fatalf("%q %v %v", mode, ok, err)
+	}
+	f.deliver("İki", "iki@example.com", ayseAddr, "Kapalıyken")
+	// Back to daily: what came while off is not told.
+	if _, err := f.prefs.Put(ctx, ayse, mailnotify.ModeDaily, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = time.Date(2026, 12, 5, 5, 0, 0, 0, time.UTC)
+	f.tick(mailnotify.Report{Digests: true, People: 4})
+	f.deliver("Üç", "uc@example.com", ayseAddr, "Sonra")
+	f.clock = time.Date(2026, 12, 6, 5, 0, 0, 0, time.UTC)
+	f.tick(mailnotify.Report{Digests: true, People: 4, Digest: 1})
+	got := f.send()
+	if len(got) != 1 || variable[int](t, got[0], "NewCount") != 1 || variable[int](t, got[0], "UnreadCount") != 3 {
+		t.Fatalf("%+v", got)
+	}
+}
+
+// A person whose address went (here: their account erased) after the job
+// listed them gets nothing, and their choice is not made again.
+func TestErasedPersonIsNotWrittenFor(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	f.deliver("Bir", "bir@example.com", eceAddr, "Silinmeden önce")
+	if _, err := addresses.NewStore(f.db.Pool).EraseOwner(ctx, ece, f.clock); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := mailnotify.LockPerson(ctx, f.db.Pool, ece); err != nil || ok {
+		t.Fatalf("%v %v", ok, err)
+	}
+	f.clock = time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
+	f.tick(mailnotify.Report{Digests: true, People: 3})
+	var left int
+	_ = f.db.Pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM notification_settings WHERE owner_sub = $1)
+		+ (SELECT count(*) FROM address_notices WHERE owner_sub = $1)`, ece).Scan(&left)
+	if left != 0 {
+		t.Fatalf("written for the erased person: %d", left)
 	}
 }

@@ -281,10 +281,10 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration) {
 			return
 		}
 		if err != nil {
-			w.logger.Error().Str("event", "address_notices_failed").Err(err).Msg("address notices could not be read or written")
+			w.logger.Error().Str("event", "address_notices_failed").Err(err).Msg("the notices (address and new mail) could not be read or written")
 		} else if result.Sent+result.Failed+result.GivenUp+result.Dropped > 0 {
 			w.logger.Info().Str("event", "address_notices").Int("sent", result.Sent).Int("failed", result.Failed).
-				Int("given_up", result.GivenUp).Int("dropped", result.Dropped).Msg("address notices")
+				Int("given_up", result.GivenUp).Int("dropped", result.Dropped).Msg("notices (address and new mail) sent to SkyNotify")
 		}
 		select {
 		case <-ctx.Done():
@@ -375,7 +375,7 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 		case errors.As(err, &refused) && refused.Permanent:
 			result.GivenUp++
 			w.logger.Error().Str("event", "address_notice_refused").Str("kind", n.Kind).Str("error", err.Error()).
-				Msg("SkyNotify refused an address notice; it is not sent")
+				Msg("SkyNotify refused a notice; it is not sent")
 			if err := w.giveUp(ctx, n, err.Error(), w.now()); err != nil {
 				return result, err
 			}
@@ -386,7 +386,7 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 				wait = maxBackoff
 			}
 			w.logger.Warn().Str("event", "address_notice_failed").Str("kind", n.Kind).Str("error", err.Error()).
-				Str("retry_in", wait.String()).Msg("an address notice was not sent; it is tried again")
+				Str("retry_in", wait.String()).Msg("a notice was not sent; it is tried again")
 			if _, err2 := w.db.Exec(ctx, `UPDATE address_notices SET next_attempt_at = $2, last_error = $3 WHERE id = $1`,
 				n.ID, w.now().Add(wait), err.Error()); err2 != nil {
 				return result, err2

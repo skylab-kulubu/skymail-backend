@@ -56,7 +56,7 @@ func (h *Preferences) Mine(c fiber.Ctx) error {
 // PutMine godoc
 //
 //	@Summary		Set my new mail notices
-//	@Description	Keeps the caller's choice: daily, instant or off (400 notification_preference.bad_request otherwise). Turning instant on tells of mail that comes from then on. Answers it as kept. Needs an active club address.
+//	@Description	Keeps the caller's choice: daily, instant or off (400 notification_preference.bad_request otherwise). Turning instant on, or turning notices back on after off, tells of mail that comes from then on; off also stops the notices queued for the caller and not sent yet. Answers it as kept. Needs an active club address.
 //	@Tags			Notifications
 //	@Accept			json
 //	@Produce		json

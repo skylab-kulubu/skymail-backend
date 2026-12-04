@@ -208,8 +208,11 @@ func main() {
 	mailStore := mail.NewStore(db)
 	// New mail notices (ticket 19): each person's daily digest or instant
 	// notice and YK's daily count, queued for the notice worker above
-	// (SKYMAIL_MAIL_NOTICES; on by default).
-	go mailnotify.NewJob(db, mailStore, time.Now, log.Logger, mailNoticesConfig).Run(stop, mailnotify.TickInterval)
+	// (SKYMAIL_MAIL_NOTICES; on by default). Without SKYNOTIFY_URL nothing
+	// is queued; off gives up what is queued, once, and queues nothing.
+	if notifier != nil || mailNoticesConfig.Mode == mailnotify.ModeJobOff {
+		go mailnotify.NewJob(db, mailStore, time.Now, log.Logger, mailNoticesConfig).Run(stop, mailnotify.TickInterval)
+	}
 	mailHandler := handlers.NewMail(mailStore, graphClient, addresses.Mailbox, imageproxy.New(), time.Now)
 	if names != nil {
 		mailHandler.WithNames(names)
