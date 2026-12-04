@@ -1101,6 +1101,11 @@ const docTemplate = `{
                     },
                     "updated_at": {
                         "type": "string"
+                    },
+                    "updated_by": {
+                        "description": "UpdatedBy (a team's draft): the Keycloak subject of the YK member who\nchanged it last (made it, saved it, put an attachment on it or took\none off).",
+                        "example": "11111111-1111-4111-8111-111111111111",
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -1241,6 +1246,11 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "updated_at": {
+                        "type": "string"
+                    },
+                    "updated_by": {
+                        "description": "UpdatedBy (a team's draft): the Keycloak subject of the YK member who\nchanged it last (made it, saved it, put an attachment on it or took\none off).",
+                        "example": "11111111-1111-4111-8111-111111111111",
                         "type": "string"
                     }
                 },
@@ -2589,11 +2599,29 @@ const docTemplate = `{
                         "schema": {
                             "type": "integer"
                         }
+                    },
+                    {
+                        "description": "The revision the caller saw: another is 409 mail.draft_changed",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
                     "204": {
                         "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
                     },
                     "401": {
                         "content": {
@@ -2633,7 +2661,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.draft_busy"
+                        "description": "mail.draft_busy, mail.draft_changed"
                     },
                     "502": {
                         "content": {
@@ -3188,6 +3216,14 @@ const docTemplate = `{
                         "schema": {
                             "type": "string"
                         }
+                    },
+                    {
+                        "description": "The revision the caller saw: another is 409 mail.draft_changed",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
                     }
                 ],
                 "responses": {
@@ -3209,7 +3245,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+                        "description": "mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required, mail.bad_query"
                     },
                     "401": {
                         "content": {
@@ -3249,7 +3285,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+                        "description": "mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed"
                     },
                     "422": {
                         "content": {
@@ -6031,6 +6067,980 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "The team's unread counts",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/drafts": {
+            "get": {
+                "description": "Every draft of \"info@ / Sahipsiz\", the latest saved first, as GET /v1/me/drafts: what each says but its body, updated_by the YK member who changed it last. A draft whose send may have gone out is no longer one. Needs skymail:manage, or skymail:read (DK: read-only, bcc always empty; each list written to the audit log first, mail.drafts_listed).",
+                "parameters": [
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Drafts per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.DraftPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "The team's drafts",
+                "tags": [
+                    "Team"
+                ]
+            },
+            "post": {
+                "description": "As POST /v1/me/drafts, a draft of \"info@ / Sahipsiz\" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts; counted with the insert, in every task). Needs skymail:manage (DK: 403).",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/send.DraftRequest",
+                                        "summary": "body",
+                                        "description": "What the draft says (revision is a save's)"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "What the draft says (revision is a save's)",
+                    "required": true
+                },
+                "responses": {
+                    "201": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.DraftDetail"
+                                }
+                            }
+                        },
+                        "description": "Created"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.attachment_blocked, mail.bad_attachment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_many_drafts, mail.original_gone"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "New draft of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/drafts/{id}": {
+            "delete": {
+                "description": "As DELETE /v1/me/drafts/{id}, by any YK member: deleted from info@ for good (only while info@ says it is a draft) and written to the audit log (mail.team_draft_deleted: who, when, which draft). revision (optional) is the revision the caller saw: another is 409 mail.draft_changed. One whose send may have gone out is 404 mail.draft_not_found: never deleted. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The revision the caller saw",
+                        "in": "query",
+                        "name": "revision",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_busy, mail.draft_changed"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Delete a draft of the team's",
+                "tags": [
+                    "Team"
+                ]
+            },
+            "get": {
+                "description": "A draft of \"info@ / Sahipsiz\", opened, as GET /v1/me/drafts/{id}: what it says, its body (made safe) and its attachments, from info@. A person's draft, or one that was sent, is 404 mail.draft_not_found. Needs skymail:manage, or skymail:read (DK: read-only, bcc empty; written to the audit log before it is served, mail.draft_opened).",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.DraftDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "One of the team's drafts",
+                "tags": [
+                    "Team"
+                ]
+            },
+            "patch": {
+                "description": "As PATCH /v1/me/drafts/{id}, for any YK member, but revision is required (400 mail.revision_required): another member may have it open, and a save of an older revision is 409 mail.draft_changed (params.revision the draft's; open it again). Changes of one team's draft (saves, attachments, sends, deletes) run one at a time in every task of SkyMail (a lock in the database; 409 mail.draft_busy after 10 s), and a save is written only while no send of it may have gone. from cannot change (400 mail.bad_message): another member's save keeps the address it was made from. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft, one revision on, updated_by the caller. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/send.DraftRequest",
+                                        "summary": "body",
+                                        "description": "What changes and the revision it changes (answers is a new draft's)"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "What changes and the revision it changes (answers is a new draft's)",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Draft"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.revision_required, mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_changed, mail.draft_busy"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Save a draft of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/drafts/{id}/attachments": {
+            "post": {
+                "description": "As POST /v1/me/drafts/{id}/attachments, for any YK member; what they upload counts against the caller's bytes of 5 minutes and the mailbox's. Answers the draft (one revision on, updated_by the caller) with its attachments. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/x-www-form-urlencoded": {
+                            "schema": {
+                                "title": "attachments",
+                                "type": "file"
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The files (one part each)",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.DraftDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_message, mail.too_many_attachments, mail.attachment_blocked, mail.bad_attachment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_changed, mail.draft_busy"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Add attachments to a draft of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/drafts/{id}/attachments/{aid}": {
+            "delete": {
+                "description": "As DELETE /v1/me/drafts/{id}/attachments/{aid}, for any YK member. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The attachment's id (attachments[].id)",
+                        "in": "path",
+                        "name": "aid",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.DraftDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_attachment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_changed, mail.draft_busy"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Take an attachment off a draft of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/drafts/{id}/send": {
+            "post": {
+                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The draft's id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "A new key per send (a UUID)",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "The revision the sender saw",
+                        "in": "query",
+                        "name": "revision",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.revision_required, mail.bad_query, mail.no_recipients, mail.too_many_recipients, mail.idempotency_key_required"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed, mail.no_active_address"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.draft_changed, mail.send_as_denied, mail.send_in_progress, mail.draft_busy"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.idempotency_key_reused"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy, server.service_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Send a draft of the team's",
                 "tags": [
                     "Team"
                 ]
