@@ -262,6 +262,10 @@ func TestAccountErasure(t *testing.T) {
 		f.t = t
 		first = f.erase(erasing, request, subYK, "core-erasure")
 		f.want(first, 200, "")
+		// The token he still holds gets him no further on /v1 (the
+		// account access gate); anyone else's still does.
+		f.want(f.request("GET", "/v1/me", subYK, nil, nil), 401, "")
+		f.want(f.request("GET", "/v1/me", subUse, nil, nil), 200, "")
 		var r handlers.AccountErasureReceipt
 		if err := json.Unmarshal([]byte(first.body), &r); err != nil {
 			t.Fatal(err)
