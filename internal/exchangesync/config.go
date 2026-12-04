@@ -20,16 +20,15 @@ const ModeEnv = "EXCHANGE_ALIAS_MODE"
 // Outbox is the commands' name on the outbox metrics' label.
 const Outbox = "exchange_commands"
 
-// Config is how the aliases reach Exchange. The key never prints.
+// Config is how the aliases reach Exchange.
 type Config struct {
 	Mode string
-	// Key seals the address of every command (auto).
-	Key exchangecmd.Key
 }
 
-// ConfigFromEnv reads EXCHANGE_ALIAS_MODE and, for auto,
-// SKYMAIL_EXCHANGE_COMMAND_KEY. auto needs the broker (EVENTS_ENABLED=true:
-// the commands go out and the results come in on it). An error names the
+// ConfigFromEnv reads EXCHANGE_ALIAS_MODE. auto needs the broker
+// (EVENTS_ENABLED=true: the commands go out and the results come in on it).
+// The worker reads a command's address from GET /v1/exchange-commands/{id}
+// (the claim check), so there is no key to configure. An error names the
 // variable, never the value.
 func ConfigFromEnv(getenv func(string) string, eventsEnabled bool) (Config, error) {
 	c := Config{Mode: strings.TrimSpace(getenv(ModeEnv))}
@@ -44,21 +43,11 @@ func ConfigFromEnv(getenv func(string) string, eventsEnabled bool) (Config, erro
 	if !eventsEnabled {
 		return Config{}, fmt.Errorf("%s=%s needs %s=true", ModeEnv, addresses.ExchangeAuto, events.EnabledEnv)
 	}
-	key, err := exchangecmd.ParseKey(getenv(exchangecmd.KeyEnv))
-	if err != nil {
-		return Config{}, fmt.Errorf("%s=%s needs %s: %w", ModeEnv, addresses.ExchangeAuto, exchangecmd.KeyEnv, err)
-	}
-	c.Key = key
 	return c, nil
 }
 
 // String is the startup line's summary.
-func (c Config) String() string {
-	if c.Mode != addresses.ExchangeAuto {
-		return c.Mode
-	}
-	return c.Mode + ", key " + c.Key.ID()
-}
+func (c Config) String() string { return c.Mode }
 
 // OutboxSource is the commands on the skylab_outbox_* families
 // (notices.Metrics writes them): the commands not yet published, by

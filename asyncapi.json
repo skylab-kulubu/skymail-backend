@@ -157,7 +157,7 @@
     "skymailCommands": {
       "address": "{routingKey}",
       "title": "skymail.commands",
-      "description": "SkyMail'in komut exchange'i (direct). Giden kutusundan (`exchange_commands`) publisher confirms ve mandatory ile, ayrı yayın bağlantısında (`skymail-backend-exchange-relay`); adres başına yalnız en eski bitmemiş komut yayımlanır. Tüketici: Exchange işçisi (`skymail.exchange`; `exchange-worker/asyncapi.json`).",
+      "description": "SkyMail'in komut exchange'i (direct). Giden kutusundan (`exchange_commands`) publisher confirms ve mandatory ile, ayrı yayın bağlantısında (`skymail-backend-exchange-relay`); adres başına yalnız en eski bitmemiş komut yayımlanır. Mesajda adres yok (claim check): işçi kaydı `GET /v1/exchange-commands/{id}`'den okur. Tüketici: Exchange işçisi (`skymail.exchange`; `exchange-worker/asyncapi.json`).",
       "parameters": {
         "routingKey": {
           "description": "Türün `com.yildizskylab.` öneksiz hâli.",
@@ -601,7 +601,7 @@
         "examples": [
           {
             "name": "skymail.alias.add",
-            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd, örnek anahtar 32 × 0x01, sabit nonce; internal/exchangeout testi)",
+            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd.EncodeCommand; internal/exchangesync testi)",
             "headers": {
               "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.add:1",
               "cloudEvents_id": "0193a1b2-0000-7000-8000-0000000000a1",
@@ -611,11 +611,6 @@
               "cloudEvents_type": "com.yildizskylab.skymail.alias.add"
             },
             "payload": {
-              "alias": {
-                "ciphertext": "ZrLnOiUuoJmTtdWkOM64wcnMvY6Jn-4esISE9pma8d5FzRJH-XPW37g",
-                "kid": "72cd6e84",
-                "nonce": "AgICAgICAgICAgIC"
-              },
               "expires_at": "2026-12-04T15:00:00Z",
               "version": 3
             }
@@ -645,7 +640,7 @@
         "examples": [
           {
             "name": "skymail.alias.remove",
-            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd, örnek anahtar 32 × 0x01, sabit nonce; internal/exchangeout testi)",
+            "summary": "İkili kip; arka ucun koduyla üretilir (exchangecmd.EncodeCommand; internal/exchangesync testi)",
             "headers": {
               "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:skymail.alias.remove:1",
               "cloudEvents_id": "0193a1b2-0000-7000-8000-0000000000a2",
@@ -655,11 +650,6 @@
               "cloudEvents_type": "com.yildizskylab.skymail.alias.remove"
             },
             "payload": {
-              "alias": {
-                "ciphertext": "mQU66ZD9Vg3thY8LqHBe29NKzSzl4aHdwTjGGuQ7Fhtfd4dfHoi91QE",
-                "kid": "72cd6e84",
-                "nonce": "AwMDAwMDAwMDAwMD"
-              },
               "expires_at": "2026-12-04T15:00:00Z",
               "version": 4
             }
@@ -1141,41 +1131,13 @@
       "AliasAddData": {
         "$id": "tag:yildizskylab.com,2026:schema:skymail.alias.add:1",
         "type": "object",
+        "description": "Claim check (e-skylab ADR 0104): veri yalnız sürüm ve son geçerlilik; adres yok (ADR-0071 karar 5). İşçi komutun kaydını (adres, işlem, sürüm) `cloudEvents_id` ile `GET /v1/exchange-commands/{id}`'den, kendi servis hesabıyla okur (uygulama izni `skymail:exchange`, ADR 0101); kayıt yalnız komut canlıyken (`pending`, `published`, `expires_at` geçmemiş) döner, sonra 410.",
         "additionalProperties": true,
         "required": [
-          "alias",
           "version",
           "expires_at"
         ],
         "properties": {
-          "alias": {
-            "type": "object",
-            "description": "Adres, alan düzeyinde şifreli (ADR-0071 karar 5: olayda e-posta yok). Düz metin küçük harfli kulüp adresi; AES-256-GCM, AAD = `id` + \"\\n\" + `type` (şifreli metin başka komuta ya da türe taşınamaz); anahtar `SKYMAIL_EXCHANGE_COMMAND_KEY` (OpenBao), işçi `…_PREVIOUS`'u da dener.",
-            "additionalProperties": true,
-            "required": [
-              "kid",
-              "nonce",
-              "ciphertext"
-            ],
-            "properties": {
-              "kid": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}$",
-                "description": "Anahtarın SHA-256'sının ilk 8 hex'i."
-              },
-              "nonce": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{16}$",
-                "description": "12 bayt, base64url (dolgusuz)."
-              },
-              "ciphertext": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]+$",
-                "maxLength": 512,
-                "description": "Adres ve GCM etiketi, base64url (dolgusuz)."
-              }
-            }
-          },
           "version": {
             "type": "integer",
             "minimum": 1,
@@ -1191,41 +1153,13 @@
       "AliasRemoveData": {
         "$id": "tag:yildizskylab.com,2026:schema:skymail.alias.remove:1",
         "type": "object",
+        "description": "Claim check (e-skylab ADR 0104): veri yalnız sürüm ve son geçerlilik; adres yok (ADR-0071 karar 5). İşçi komutun kaydını (adres, işlem, sürüm) `cloudEvents_id` ile `GET /v1/exchange-commands/{id}`'den, kendi servis hesabıyla okur (uygulama izni `skymail:exchange`, ADR 0101); kayıt yalnız komut canlıyken (`pending`, `published`, `expires_at` geçmemiş) döner, sonra 410.",
         "additionalProperties": true,
         "required": [
-          "alias",
           "version",
           "expires_at"
         ],
         "properties": {
-          "alias": {
-            "type": "object",
-            "description": "Adres, alan düzeyinde şifreli (ADR-0071 karar 5: olayda e-posta yok). Düz metin küçük harfli kulüp adresi; AES-256-GCM, AAD = `id` + \"\\n\" + `type` (şifreli metin başka komuta ya da türe taşınamaz); anahtar `SKYMAIL_EXCHANGE_COMMAND_KEY` (OpenBao), işçi `…_PREVIOUS`'u da dener.",
-            "additionalProperties": true,
-            "required": [
-              "kid",
-              "nonce",
-              "ciphertext"
-            ],
-            "properties": {
-              "kid": {
-                "type": "string",
-                "pattern": "^[0-9a-f]{8}$",
-                "description": "Anahtarın SHA-256'sının ilk 8 hex'i."
-              },
-              "nonce": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{16}$",
-                "description": "12 bayt, base64url (dolgusuz)."
-              },
-              "ciphertext": {
-                "type": "string",
-                "pattern": "^[A-Za-z0-9_-]+$",
-                "maxLength": 512,
-                "description": "Adres ve GCM etiketi, base64url (dolgusuz)."
-              }
-            }
-          },
           "version": {
             "type": "integer",
             "minimum": 1,
@@ -1459,12 +1393,11 @@
               "primary_address",
               "invalid_alias",
               "expired",
-              "undecryptable",
               "forbidden",
               "mailbox_not_found",
               "rejected"
             ],
-            "description": "Kalıcı hata: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `expired` `expires_at` geçti; `undecryptable` işçinin anahtarları açmıyor; `forbidden` yazma kapsamı dışı; `mailbox_not_found` kutu yok; `rejected` komut okunamadı ya da Exchange başka kalıcı nedenle reddetti. Geçici hata sonuç değildir, yeniden denenir."
+            "description": "Kalıcı hata: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `expired` `expires_at` geçti; `forbidden` yazma kapsamı dışı; `mailbox_not_found` kutu yok; `rejected` komut okunamadı, kaydı komutun kendisi değil ya da Exchange başka kalıcı nedenle reddetti. Geçici hata sonuç değildir, yeniden denenir."
           }
         }
       }

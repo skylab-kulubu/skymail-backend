@@ -56,7 +56,8 @@ func RetryWait(attempts int) time.Duration {
 // Relay publishes exchange_commands. Every replica runs one: a pass takes
 // the due rows with FOR UPDATE SKIP LOCKED, only each address's oldest
 // unfinished command (the worker applies an address's commands in order),
-// publishes them one at a time with the address encrypted, and in the same
+// publishes them one at a time (no address in them: the worker reads it
+// from the command's record, GET /v1/exchange-commands/{id}), and in the same
 // transaction marks each the broker confirmed published and puts the others
 // off. A row confirmed whose update is lost is published again: the worker's
 // result is the same (its id is the command's), and the backend drops the
@@ -64,7 +65,6 @@ func RetryWait(attempts int) time.Duration {
 type Relay struct {
 	db        *pgxpool.Pool
 	publisher Publisher
-	key       exchangecmd.Key
 	now       func() time.Time
 	logf      func(string, ...any)
 	poll      time.Duration
@@ -84,11 +84,10 @@ type RelayOptions struct {
 	Logf  func(format string, args ...any)
 }
 
-// NewRelay publishes db's commands through publisher, sealing each address
-// with key.
-func NewRelay(db *pgxpool.Pool, publisher Publisher, key exchangecmd.Key, options RelayOptions) *Relay {
+// NewRelay publishes db's commands through publisher.
+func NewRelay(db *pgxpool.Pool, publisher Publisher, options RelayOptions) *Relay {
 	r := &Relay{
-		db: db, publisher: publisher, key: key, now: options.Now, logf: options.Logf, poll: options.Poll, batch: options.Batch,
+		db: db, publisher: publisher, now: options.Now, logf: options.Logf, poll: options.Poll, batch: options.Batch,
 		wake: make(chan struct{}, 1), published: map[string]int64{}, failures: map[string]int64{},
 	}
 	if r.poll <= 0 {
@@ -159,7 +158,7 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, `SELECT id, address, operation, version, created_at, expires_at, attempts FROM exchange_commands c
+	rows, err := tx.Query(ctx, `SELECT id, operation, version, created_at, expires_at, attempts FROM exchange_commands c
 		WHERE state = 'pending' AND next_attempt_at <= $2
 			AND NOT EXISTS (SELECT 1 FROM exchange_commands o WHERE o.address = c.address
 				AND o.state IN ('pending', 'published') AND o.version < c.version)
@@ -171,7 +170,6 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 	}
 	type row struct {
 		id       uuid.UUID
-		address  string
 		op       string
 		version  int64
 		created  time.Time
@@ -181,7 +179,7 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 	var batch []row
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.id, &x.address, &x.op, &x.version, &x.created, &x.expires, &x.attempts); err != nil {
+		if err := rows.Scan(&x.id, &x.op, &x.version, &x.created, &x.expires, &x.attempts); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -200,8 +198,8 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 			r.logf(`{"event":"exchange_command_expired","level":"warn","id":%q,"type":%q,"version":%d}`, x.id, x.op, x.version)
 			continue
 		}
-		key, msg, err := exchangecmd.EncodeCommand(r.key, nil, exchangecmd.Command{
-			ID: x.id, Operation: exchangecmd.Operation(x.op), Address: x.address, Version: x.version,
+		key, msg, err := exchangecmd.EncodeCommand(exchangecmd.Command{
+			ID: x.id, Operation: exchangecmd.Operation(x.op), Version: x.version,
 			CreatedAt: x.created, ExpiresAt: x.expires,
 		})
 		if err != nil {
@@ -214,8 +212,7 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 				return i, err
 			}
 			r.count(r.published, x.op)
-			r.logf(`{"event":"exchange_command_published","id":%q,"type":%q,"version":%d,"alias_fp":%q}`,
-				x.id, x.op, x.version, r.key.Fingerprint(x.address))
+			r.logf(`{"event":"exchange_command_published","id":%q,"type":%q,"version":%d}`, x.id, x.op, x.version)
 			continue
 		}
 		reason := amqppub.Failure(err)

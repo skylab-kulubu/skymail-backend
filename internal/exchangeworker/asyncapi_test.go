@@ -161,17 +161,30 @@ func sameMessage(t *testing.T, ex asyncAPIExample, msg amqp.Publishing) {
 }
 
 // The consumer-driven side: the commands the backend's own document sends
-// (asyncapi.json, sendAliasCommands) go through the worker's decoder, and
-// the worker applies them.
+// (asyncapi.json, sendAliasCommands) go through the worker's decoder, their
+// records (as GET /v1/exchange-commands/{id} gives them) name the address,
+// and the worker applies them.
 func TestBackendCommandsAreReadByTheWorker(t *testing.T) {
 	examples := examplesOf(t, "../../asyncapi.json", "sendAliasCommands")
 	if len(examples) != 2 {
 		t.Fatalf("%d command examples", len(examples))
 	}
 	h := newHarness(t)
-	h.key = exampleKey(t)
-	h.worker = exchangeworker.NewWorker(events.Config{}, exchangecmd.Keyring{Current: h.key}, "yildizskylab.com", h.fake,
+	h.worker = exchangeworker.NewWorker(events.Config{}, h.claims, "yildizskylab.com", h.fake,
 		h.results, h.retries, h.metrics, exchangeworker.Options{Now: func() time.Time { return h.now }, Logf: h.log.logf})
+	for _, ex := range examples {
+		e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: "application/json", Headers: asTable(ex.Headers)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := exchangecmd.DecodeCommand(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.claims.Put(exchangecmd.Claim{ID: c.ID, Operation: c.Operation, Address: "ad.soyad@yildizskylab.com", Version: c.Version})
+	}
+	// The examples' commands expire at 15:00 on the day of the examples.
+	h.now = time.Date(2026, 12, 4, 12, 0, 1, 0, time.UTC)
 	for _, ex := range examples {
 		h.results.msgs, h.order = nil, nil
 		h.worker.Handle(context.Background(), amqp.Delivery{

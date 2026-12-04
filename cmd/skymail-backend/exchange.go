@@ -41,7 +41,7 @@ func startExchange(ctx context.Context, config exchangesync.Config, eventsConfig
 	}
 	run := &exchangeRun{publishing: amqppub.NewConnection(eventsConfig, "skymail-backend-exchange-relay")}
 	run.publisher = amqppub.NewPublisher(run.publishing, exchangecmd.CommandExchange)
-	run.relay = exchangesync.NewRelay(db, run.publisher, config.Key, exchangesync.RelayOptions{Logf: eventsLogf})
+	run.relay = exchangesync.NewRelay(db, run.publisher, exchangesync.RelayOptions{Logf: eventsLogf})
 	run.handler = exchangesync.NewHandler(func(ctx context.Context, owner string) (addresses.Membership, error) {
 		return membership.Check(ctx, members, owner)
 	}, time.Now, eventsLogf)

@@ -18,8 +18,10 @@
 --     wait, 1 s to 5 min; last_error is a failure label, never a text).
 --   * published_at; already, reason, result_at: the result.
 --
--- The address is the club address SkyMail keeps in addresses anyway; the
--- command on RabbitMQ carries it encrypted. Finished rows older than 90 days
+-- The address is the club address SkyMail keeps in addresses anyway. The
+-- command on RabbitMQ carries only its id, version and expiry (the claim
+-- check, e-skylab ADR 0104): the worker reads the address here through GET
+-- /v1/exchange-commands/{id} while the command is live. Finished rows older than 90 days
 -- go (the sweeper), but an address's latest row stays.
 CREATE TABLE exchange_commands (
     id uuid PRIMARY KEY,

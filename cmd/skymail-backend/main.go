@@ -23,6 +23,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
@@ -62,7 +63,8 @@ import (
 // @in
 // @name
 // @scope.skymail:account:erase
-// @description	Keycloak client credentials. The "scopes" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's. The token must be a service account's (client_id = azp); a person's token is refused.
+// @scope.skymail:exchange
+// @description	Keycloak client credentials. The "scopes" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's, skymail:exchange is skymail-exchange-worker's. The token must be a service account's (client_id = azp); a person's token is refused.
 func main() {
 	// The container's health check instead of the server: it needs none of
 	// the server's startup.
@@ -121,8 +123,8 @@ func main() {
 	}
 	// The aliases in Exchange (hub ticket 10): EXCHANGE_ALIAS_MODE manual
 	// (the default; the exchange plan and YK's confirmations) or auto (the
-	// Exchange worker, through RabbitMQ: needs EVENTS_ENABLED and
-	// SKYMAIL_EXCHANGE_COMMAND_KEY).
+	// Exchange worker, through RabbitMQ: needs EVENTS_ENABLED; the worker
+	// reads each command's address from GET /v1/exchange-commands/{id}).
 	exchangeConfig, err := exchangesync.ConfigFromEnv(config.Value, eventsConfig.Enabled)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid Exchange alias configuration")
@@ -276,6 +278,17 @@ func main() {
 		ResourceClient: cfg.KeycloakClientID,
 	})
 
+	// The Exchange worker's claim check (hub ticket 10, e-skylab ADR 0104):
+	// GET /v1/exchange-commands/{id} takes skymail-exchange-worker's
+	// service account token with skymail:exchange alone.
+	exchangeTokens := erasuretoken.NewVerifier(erasuretoken.Config{
+		Issuer:         cfg.KeycloakRealmURL,
+		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",
+		ResourceClient: cfg.KeycloakClientID,
+		CallerClientID: exchangecmd.WorkerClientID,
+		Role:           exchangecmd.ClaimRole,
+	})
+
 	mailStore := mail.NewStore(db)
 	// New mail notices (ticket 19): each person's daily digest or instant
 	// notice and YK's daily count, queued for the notice worker above
@@ -304,6 +317,7 @@ func main() {
 		ClubEmailMetrics:   clubEmailMetrics,
 		NoticeMetrics:      noticeMetrics,
 		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
+		ExchangeCommands:   handlers.NewExchangeCommands(exchangesync.NewClaims(db, time.Now), exchangeTokens),
 		EventsMetrics:      prometheusAll{coreEvents, exchange},
 	})
 

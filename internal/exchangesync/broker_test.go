@@ -107,7 +107,6 @@ func TestEndToEnd(t *testing.T) {
 	topology(t, broker, waits)
 	auto(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	key := commandKey(t, 6)
 	log := &logs{}
 	config := func(user, password string) events.Config {
 		return events.Config{Enabled: true, Host: broker.Host, Port: broker.Port, Vhost: testrabbitmq.Vhost, Username: user, Password: password}
@@ -116,7 +115,7 @@ func TestEndToEnd(t *testing.T) {
 	// SkyMail: the relay and the consumer of skymail.alias.
 	store := addresses.NewStore(db)
 	relayConn := amqppub.NewConnection(config(skymailUser, skymailPassword), "skymail-backend-exchange-relay")
-	relay := exchangesync.NewRelay(db, amqppub.NewPublisher(relayConn, exchangecmd.CommandExchange), key,
+	relay := exchangesync.NewRelay(db, amqppub.NewPublisher(relayConn, exchangecmd.CommandExchange),
 		exchangesync.RelayOptions{Poll: 50 * time.Millisecond, Logf: log.logf})
 	handler := exchangesync.NewHandler(eligible, nil, log.logf)
 	consumer := events.NewConsumer(config(skymailUser, skymailPassword), events.NewPostgres(db), events.Options{
@@ -130,7 +129,9 @@ func TestEndToEnd(t *testing.T) {
 	// The worker.
 	fake := exchangeworker.NewFake("info@yildizskylab.com")
 	workerConn := amqppub.NewConnection(config(workerUser, workerPassword), "skymail-exchange-worker-publisher")
-	worker := exchangeworker.NewWorker(config(workerUser, workerPassword), exchangecmd.Keyring{Current: key}, "yildizskylab.com", fake,
+	// The worker, reading each command's record from SkyMail's database as
+	// GET /v1/exchange-commands/{id} does.
+	worker := exchangeworker.NewWorker(config(workerUser, workerPassword), dbClaims{exchangesync.NewClaims(db, time.Now)}, "yildizskylab.com", fake,
 		amqppub.NewPublisher(workerConn, exchangecmd.ResultExchange), amqppub.NewPublisher(workerConn, exchangecmd.WorkerRetryExchange),
 		exchangeworker.NewMetrics(fake.Up, workerConn), exchangeworker.Options{
 			RetryDelays: []time.Duration{10 * time.Millisecond}, RetryWaits: waits,

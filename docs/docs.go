@@ -110,7 +110,6 @@ const docTemplate = `{
                             "primary_address",
                             "invalid_alias",
                             "expired",
-                            "undecryptable",
                             "forbidden",
                             "mailbox_not_found",
                             "rejected"
@@ -411,6 +410,38 @@ const docTemplate = `{
                 "properties": {
                     "hidden": {
                         "example": 4,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.ExchangeCommandRecord": {
+                "properties": {
+                    "address": {
+                        "description": "The club address to add to info@ as an alias or to take off.",
+                        "example": "ad.soyad@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "expires_at": {
+                        "description": "After this the worker does not apply it.",
+                        "type": "string"
+                    },
+                    "id": {
+                        "description": "The command's id: its CloudEvents id on RabbitMQ.",
+                        "format": "uuid",
+                        "type": "string"
+                    },
+                    "operation": {
+                        "description": "add or remove.",
+                        "enum": [
+                            "add",
+                            "remove"
+                        ],
+                        "type": "string"
+                    },
+                    "version": {
+                        "description": "The address's command sequence; the result carries it back.",
+                        "example": 3,
                         "type": "integer"
                     }
                 },
@@ -1646,11 +1677,12 @@ const docTemplate = `{
                 "type": "apiKey"
             },
             "OAuth2Application": {
-                "description": "Keycloak client credentials. The \"scopes\" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's. The token must be a service account's (client_id = azp); a person's token is refused.",
+                "description": "Keycloak client credentials. The \"scopes\" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's, skymail:exchange is skymail-exchange-worker's. The token must be a service account's (client_id = azp); a person's token is refused.",
                 "flows": {
                     "clientCredentials": {
                         "scopes": {
-                            "skymail:account:erase": ""
+                            "skymail:account:erase": "",
+                            "skymail:exchange": ""
                         },
                         "tokenUrl": "https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token"
                     }
@@ -2797,6 +2829,105 @@ const docTemplate = `{
                 "summary": "Ask for the alias to be taken off Exchange",
                 "tags": [
                     "Addresses"
+                ]
+            }
+        },
+        "/v1/exchange-commands/{id}": {
+            "get": {
+                "description": "Application permission (ADR 0101, e-skylab ADR 0104): only skymail-exchange-worker's service account token (client credentials; client_id = azp = skymail-exchange-worker) issued for skymail with SkyMail's role skymail:exchange may call it; a person's token is refused with 403 whatever roles it holds. The claim check: an Exchange command on RabbitMQ carries its id, version and expiry alone, and the worker reads here the address it is about. Only a live command answers (pending or published, its expires_at not passed); an answered, taken back or out of date one is 410, so the worker applies nothing and sends no result. Each caller has 600 calls a minute (429). Errors are RFC 7807 problems with a fixed code; the logs carry the id and the code, never the address.",
+                "parameters": [
+                    {
+                        "description": "The command's id (UUID): its cloudEvents_id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.ExchangeCommandRecord"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_unauthorized: no token, or one not proven"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_forbidden: not skymail-exchange-worker's service account, not for skymail, or without skymail:exchange (a person's token included)"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_not_found: no such command (or the id is no UUID)"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_gone: answered, taken back or out of date"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_rate_limited"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "token_keys_unavailable, exchange_command_unavailable (with Retry-After)"
+                    }
+                },
+                "security": [
+                    {
+                        "OAuth2Application": [
+                            "skymail:exchange"
+                        ]
+                    }
+                ],
+                "summary": "Read an Exchange command's record (the Exchange worker)",
+                "tags": [
+                    "Service"
                 ]
             }
         },

@@ -3,7 +3,6 @@ package exchangesync_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +22,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -31,13 +31,22 @@ var t0 = time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 
 const yk = "11111111-1111-4111-8111-111111111111"
 
-func commandKey(t *testing.T, fill byte) exchangecmd.Key {
-	t.Helper()
-	k, err := exchangecmd.ParseKey(base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{fill}, 32)))
-	if err != nil {
-		t.Fatal(err)
+// dbClaims are the worker's claims read from the backend's database
+// through exchangesync.Claims: GET /v1/exchange-commands/{id} without the
+// HTTP (cmd/skymail-backend's tests cover the route).
+type dbClaims struct{ claims *exchangesync.Claims }
+
+func (d dbClaims) Claim(ctx context.Context, id uuid.UUID) (exchangecmd.Claim, error) {
+	c, _, err := d.claims.Claim(ctx, id)
+	switch {
+	case errors.Is(err, exchangesync.ErrCommandUnknown):
+		return exchangecmd.Claim{}, exchangeworker.ErrClaimUnknown
+	case errors.Is(err, exchangesync.ErrCommandGone):
+		return exchangecmd.Claim{}, exchangeworker.ErrClaimGone
+	case err != nil:
+		return exchangecmd.Claim{}, &exchangeworker.OpError{Class: exchangeworker.ClassAPIUnavailable}
 	}
-	return k
+	return c, nil
 }
 
 func migrated(t *testing.T) *pgxpool.Pool {
@@ -91,7 +100,6 @@ func TestRelay(t *testing.T) {
 	db := migrated(t)
 	store := addresses.NewStore(db)
 	ctx := context.Background()
-	key := commandKey(t, 4)
 	auto(t)
 	// The relay's clock is the wall clock's: a cancel writes its remove at
 	// time.Now.
@@ -99,7 +107,7 @@ func TestRelay(t *testing.T) {
 	now := base
 	clock := func() time.Time { return now }
 
-	t.Run("published with the address sealed; an address's commands in order", func(t *testing.T) {
+	t.Run("published without the address; its record readable while live; an address's commands in order", func(t *testing.T) {
 		const addr = "relay.order@yildizskylab.com"
 		if _, err := store.AssignMember(ctx, yk, addr, uuid.NewString(), member, now); err != nil {
 			t.Fatal(err)
@@ -115,7 +123,7 @@ func TestRelay(t *testing.T) {
 		// The remove is due from the cancel's wall-clock time.
 		now = time.Now().UTC().Add(time.Second)
 		pub := &recorder{}
-		relay := exchangesync.NewRelay(db, pub, key, exchangesync.RelayOptions{Now: clock})
+		relay := exchangesync.NewRelay(db, pub, exchangesync.RelayOptions{Now: clock})
 		if _, err := relay.Pass(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -123,22 +131,54 @@ func TestRelay(t *testing.T) {
 			t.Fatalf("%s, %v", got, pub.keys)
 		}
 		msg := pub.msgs[0]
-		if bytes.Contains(msg.Body, []byte("relay.order")) || msg.ContentType != "application/json" || msg.AppId != "skymail" {
+		if bytes.Contains(msg.Body, []byte("@")) || msg.ContentType != "application/json" || msg.AppId != "skymail" {
 			t.Fatalf("%+v", msg)
+		}
+		for name, v := range msg.Headers {
+			if s, _ := v.(string); strings.Contains(s, "@") {
+				t.Fatalf("header %s names an address", name)
+			}
 		}
 		e, err := events.DecodeCloudEvent(events.Message{Body: msg.Body, ContentType: msg.ContentType, Headers: msg.Headers})
 		if err != nil {
 			t.Fatal(err)
 		}
-		c, err := exchangecmd.DecodeCommand(e, exchangecmd.Keyring{Current: key}, "yildizskylab.com")
-		if err != nil || c.Address != addr || c.Version != 1 || !c.ExpiresAt.Equal(base.Add(3*time.Hour)) {
+		c, err := exchangecmd.DecodeCommand(e)
+		if err != nil || c.Version != 1 || !c.ExpiresAt.Equal(base.Add(3*time.Hour)) {
 			t.Fatalf("%+v %v", c, err)
+		}
+		// The claim check: the record names the address while the command
+		// is live, and its expiry.
+		claims := exchangesync.NewClaims(db, func() time.Time { return base.Add(time.Minute) })
+		claim, expires, err := claims.Claim(ctx, c.ID)
+		if err != nil || claim != (exchangecmd.Claim{ID: c.ID, Operation: exchangecmd.OperationAdd, Address: addr, Version: 1}) ||
+			!expires.Equal(c.ExpiresAt) || claim.Check(c, "yildizskylab.com") != nil {
+			t.Fatalf("%v %v %v", claim, expires, err)
+		}
+		// The waiting remove is live too; past the expiry, not.
+		var removeID uuid.UUID
+		if err := db.QueryRow(ctx, `SELECT id FROM exchange_commands WHERE address = $1 AND version = 2`, addr).Scan(&removeID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := claims.Claim(ctx, removeID); err != nil {
+			t.Fatal(err)
+		}
+		late := exchangesync.NewClaims(db, func() time.Time { return base.Add(3 * time.Hour) })
+		if _, _, err := late.Claim(ctx, c.ID); !errors.Is(err, exchangesync.ErrCommandGone) {
+			t.Fatal(err)
+		}
+		if _, _, err := claims.Claim(ctx, uuid.New()); !errors.Is(err, exchangesync.ErrCommandUnknown) {
+			t.Fatal(err)
 		}
 		// Nothing while the add is on its way; the remove once it ended.
 		if _, err := relay.Pass(ctx); err != nil || len(pub.msgs) != 1 {
 			t.Fatalf("%v %d", err, len(pub.msgs))
 		}
 		if _, err := db.Exec(ctx, `UPDATE exchange_commands SET state = 'succeeded', finished_at = now() WHERE address = $1 AND version = 1`, addr); err != nil {
+			t.Fatal(err)
+		}
+		// Answered: not live any more.
+		if _, _, err := claims.Claim(ctx, c.ID); !errors.Is(err, exchangesync.ErrCommandGone) {
 			t.Fatal(err)
 		}
 		if _, err := relay.Pass(ctx); err != nil || len(pub.msgs) != 2 || pub.keys[1] != exchangecmd.KeyRemove {
@@ -153,7 +193,7 @@ func TestRelay(t *testing.T) {
 			t.Fatal(err)
 		}
 		pub := &recorder{fail: fmt.Errorf("publish: %w", amqppub.ErrReturned)}
-		relay := exchangesync.NewRelay(db, pub, key, exchangesync.RelayOptions{Now: clock})
+		relay := exchangesync.NewRelay(db, pub, exchangesync.RelayOptions{Now: clock})
 		if _, err := relay.Pass(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -188,7 +228,6 @@ func TestRelay(t *testing.T) {
 }
 
 func TestConfigFromEnv(t *testing.T) {
-	key := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{9}, 32))
 	env := map[string]string{}
 	getenv := func(name string) string { return env[name] }
 	if c, err := exchangesync.ConfigFromEnv(getenv, false); err != nil || c.Mode != addresses.ExchangeManual {
@@ -198,12 +237,9 @@ func TestConfigFromEnv(t *testing.T) {
 	if _, err := exchangesync.ConfigFromEnv(getenv, false); err == nil || !strings.Contains(err.Error(), "EVENTS_ENABLED") {
 		t.Fatalf("%v", err)
 	}
-	if _, err := exchangesync.ConfigFromEnv(getenv, true); err == nil || !strings.Contains(err.Error(), exchangecmd.KeyEnv) {
-		t.Fatalf("%v", err)
-	}
-	env[exchangecmd.KeyEnv] = key
+	// No key: the worker reads the address from the command's record.
 	c, err := exchangesync.ConfigFromEnv(getenv, true)
-	if err != nil || c.Mode != addresses.ExchangeAuto || !c.Key.Valid() || strings.Contains(c.String(), key) {
+	if err != nil || c.Mode != addresses.ExchangeAuto || c.String() != "auto" {
 		t.Fatalf("%+v %v", c, err)
 	}
 	env[exchangesync.ModeEnv] = "sometimes"
@@ -335,20 +371,22 @@ func TestWorkerResultsAreReadByTheBackend(t *testing.T) {
 }
 
 // The commands the backend's document sends are what the relay's encoder
-// makes of the same command (exchangecmd, the example key and nonce).
+// makes of the same command (exchangecmd): no address in them.
 func TestAsyncAPICommandsAreWhatTheBackendSends(t *testing.T) {
 	examples := examplesOf(t, "../../asyncapi.json", "sendAliasCommands")
 	if len(examples) != 2 {
 		t.Fatalf("%d examples", len(examples))
 	}
-	key := commandKey(t, 1)
-	for i, ex := range examples {
+	for _, ex := range examples {
+		if bytes.Contains(ex.Payload, []byte("@")) {
+			t.Fatalf("%s: an address in the example", ex.Name)
+		}
 		e := eventOf(t, ex)
-		c, err := exchangecmd.DecodeCommand(e, exchangecmd.Keyring{Current: key}, "yildizskylab.com")
+		c, err := exchangecmd.DecodeCommand(e)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, msg, err := exchangecmd.EncodeCommand(key, bytes.NewReader(bytes.Repeat([]byte{byte(2 + i)}, 12)), c)
+		_, msg, err := exchangecmd.EncodeCommand(c)
 		if err != nil {
 			t.Fatal(err)
 		}
