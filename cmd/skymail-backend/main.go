@@ -20,12 +20,15 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
+	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
+	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
@@ -48,6 +51,16 @@ import (
 // @in							header
 // @name						Authorization
 // @description				Keycloak access token issued for the skymail client: "Bearer <token>".
+
+//	@tag.name			Service
+//	@tag.description	Application permission (ADR 0101): routes another SkyLab service calls with its own service account token (client credentials) and a SkyMail role; a person's token is refused whatever roles it holds
+
+// @securityDefinitions.oauth2.application	OAuth2Application
+// @tokenUrl								https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token
+// @in
+// @name
+// @scope.skymail:account:erase
+// @description	Keycloak client credentials. The "scopes" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's. The token must be a service account's (client_id = azp); a person's token is refused.
 func main() {
 	// The container's health check instead of the server: it needs none of
 	// the server's startup.
@@ -94,6 +107,10 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid new mail notices configuration")
 	}
+	mailboxSizeConfig, err := mailboxsize.ConfigFromEnv(config.Value, mailNoticesConfig.AppURL)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid mailbox size configuration")
+	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
 	var clubEmail *clubemail.Client
@@ -110,7 +127,7 @@ func main() {
 	// People's names from core (CORE_URL; skymail-service's token): DK's
 	// list of people. Without CORE_URL the list comes without names, no
 	// address is assigned (whether the person is a Member cannot be asked)
-	// and the nightly membership check changes nothing.
+	// and the hourly membership check changes nothing.
 	names, err := core.FromEnv(config.Value, cfg.KeycloakRealmURL, core.WithLogger(log.Logger))
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid core configuration")
@@ -168,7 +185,7 @@ func main() {
 		}
 	})
 
-	// Every night the owners of active addresses are asked of core: an owner
+	// Every hour the owners of active addresses are asked of core: an owner
 	// no longer a Member loses the address, one who left YK makes YK a
 	// question (ticket 35). SKYMAIL_MEMBERSHIP_CHECK: dry-run (the default)
 	// only counts; a run with too many releases applies none.
@@ -202,10 +219,31 @@ func main() {
 		go mailReader.Run(stop)
 	}
 
+	// info@'s size, once a day (ticket 20): an alarm line from
+	// SKYMAIL_MAILBOX_ALERT_PERCENT (80) of SKYMAIL_MAILBOX_QUOTA_GB (100),
+	// YK told through the notices' queue, the numbers on /v1/metrics.
+	// Without a Graph client nothing is measured.
+	mailboxSizeMetrics := mailboxsize.NewMetrics(db, addresses.Mailbox, mailboxSizeConfig.AlertPercent)
+	if graphClient != nil {
+		go mailboxsize.NewJob(db, graphClient, addresses.Mailbox, time.Now, log.Logger, mailboxSizeConfig, mailboxSizeMetrics).
+			Run(stop, mailboxsize.TickInterval)
+	}
+
 	// Sending from a person's club address (ticket 15).
 	sendMetrics := send.NewMetrics()
 	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
 		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
+
+	// core's Erasure command (ticket 20): the person's drafts go from info@
+	// through the send service, the rest in one transaction. Whether core is
+	// erasing the person is asked of core (CORE_URL; without it nothing is
+	// erased: 503). The bearer is checked against the realm's keys.
+	eraser := erasure.NewService(db, members, sendService, time.Now, log.Logger)
+	erasureTokens := erasuretoken.NewVerifier(erasuretoken.Config{
+		Issuer:         cfg.KeycloakRealmURL,
+		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",
+		ResourceClient: cfg.KeycloakClientID,
+	})
 
 	mailStore := mail.NewStore(db)
 	// New mail notices (ticket 19): each person's daily digest or instant
@@ -220,19 +258,21 @@ func main() {
 		mailHandler.WithNames(names)
 	}
 	app := newApp(appDeps{
-		Auth:              middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
-		Readiness:         readiness,
-		TrustedProxies:    trustedProxies,
-		Addresses:         handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
-		ReaderMetrics:     readerMetrics,
-		Mail:              mailHandler,
-		Send:              handlers.NewSend(sendService, mailStore),
-		Signatures:        handlers.NewSignatures(signature.NewStore(db), time.Now),
-		Preferences:       handlers.NewPreferences(mailnotify.NewStore(db), time.Now),
-		SendMetrics:       sendMetrics,
-		MembershipMetrics: membershipMetrics,
-		ClubEmailMetrics:  clubEmailMetrics,
-		NoticeMetrics:     noticeMetrics,
+		Auth:               middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
+		Readiness:          readiness,
+		TrustedProxies:     trustedProxies,
+		Addresses:          handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
+		ReaderMetrics:      readerMetrics,
+		Mail:               mailHandler,
+		Send:               handlers.NewSend(sendService, mailStore),
+		Signatures:         handlers.NewSignatures(signature.NewStore(db), time.Now),
+		Preferences:        handlers.NewPreferences(mailnotify.NewStore(db), time.Now),
+		SendMetrics:        sendMetrics,
+		MailboxSizeMetrics: mailboxSizeMetrics,
+		MembershipMetrics:  membershipMetrics,
+		ClubEmailMetrics:   clubEmailMetrics,
+		NoticeMetrics:      noticeMetrics,
+		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))

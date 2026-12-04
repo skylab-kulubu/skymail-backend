@@ -63,14 +63,14 @@ var (
 func person(n int) string { return fmt.Sprintf("%08d-1111-4111-8111-111111111111", n) }
 
 func TestDueSince(t *testing.T) {
-	// 04:00 in Turkey is 01:00 UTC.
+	// Every hour, day and night: the hour's start.
+	turkey := time.FixedZone("TRT", 3*60*60)
 	for at, want := range map[time.Time]time.Time{
-		time.Date(2026, 12, 4, 0, 59, 0, 0, time.UTC): {},
-		time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC):  time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC),
-		// 20:00 UTC is 23:00 in Turkey: the day's run is due since 04:00.
-		time.Date(2026, 12, 4, 20, 0, 0, 0, time.UTC): time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC),
-		// 23:30 UTC is 02:30 the next day in Turkey: not yet due.
-		time.Date(2026, 12, 4, 23, 30, 0, 0, time.UTC): {},
+		time.Date(2026, 12, 4, 0, 59, 59, 0, time.UTC): time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC):   time.Date(2026, 12, 4, 1, 0, 0, 0, time.UTC),
+		time.Date(2026, 12, 4, 13, 45, 0, 0, time.UTC): time.Date(2026, 12, 4, 13, 0, 0, 0, time.UTC),
+		// Turkey's hours start with UTC's.
+		time.Date(2026, 12, 5, 2, 30, 0, 0, turkey): time.Date(2026, 12, 4, 23, 0, 0, 0, time.UTC),
 	} {
 		if got := membership.DueSince(at); !got.Equal(want) {
 			t.Errorf("%s: %s, want %s", at, got, want)
@@ -172,12 +172,6 @@ func TestJob(t *testing.T) {
 		return s
 	}
 
-	t.Run("not before 04:00 in Turkey", func(t *testing.T) {
-		if ran, _, err := job.Tick(ctx); ran || err != nil || len(f.asked) != 0 {
-			t.Fatalf("ran %v %v, asked %d", ran, err, len(f.asked))
-		}
-	})
-
 	t.Run("core down: nothing changes, and the run is tried again", func(t *testing.T) {
 		clock = time.Date(2026, 12, 4, 1, 5, 0, 0, time.UTC)
 		f.down = true
@@ -220,7 +214,7 @@ func TestJob(t *testing.T) {
 			t.Fatal("a dry run opened a question")
 		}
 		if ran, _, _ := dry.Tick(ctx); ran {
-			t.Fatal("a dry run ran twice in a day")
+			t.Fatal("a dry run ran twice in an hour")
 		}
 		// Off: never runs.
 		off := membership.NewJob(db.Pool, store, f, now, zerolog.Nop(), membership.Config{Mode: membership.ModeOff}, nil)
@@ -249,19 +243,25 @@ func TestJob(t *testing.T) {
 		}
 	})
 
-	t.Run("once a day", func(t *testing.T) {
+	t.Run("once an hour, day and night", func(t *testing.T) {
 		f.asked = nil
-		clock = clock.Add(10 * time.Hour)
+		clock = clock.Add(membership.TickInterval)
 		if ran, _, err := job.Tick(ctx); ran || err != nil || len(f.asked) != 0 {
-			t.Fatalf("ran again the same day: %v %v", ran, err)
+			t.Fatalf("ran again the same hour: %v %v", ran, err)
 		}
-		clock = time.Date(2026, 12, 5, 1, 0, 0, 0, time.UTC)
+		// 13:00 UTC is 16:00 in Turkey: the afternoon's hour runs too, every
+		// owner again (a whole round each time).
+		clock = time.Date(2026, 12, 4, 13, 0, 0, 0, time.UTC)
+		if ran, report, err := job.Tick(ctx); !ran || err != nil || report.Asked != 102 {
+			t.Fatalf("next hour: %v %v %+v", ran, err, report)
+		}
+		clock = clock.Add(time.Hour)
 		if ran, _, err := job.Tick(ctx); !ran || err != nil {
-			t.Fatalf("next day: %v %v", ran, err)
+			t.Fatalf("the hour after: %v %v", ran, err)
 		}
 	})
 
-	t.Run("more releases than the brake allows: none is applied, the rest is, and the day is done", func(t *testing.T) {
+	t.Run("more releases than the brake allows: none is applied, the rest is, and the hour is done", func(t *testing.T) {
 		// 102 owners left: the limit is max(5, 10) = 10; eleven leave UYELER
 		// (UYELER renamed, a bad answer), one leaves YK.
 		for i := 0; i < 11; i++ {
@@ -282,10 +282,10 @@ func TestJob(t *testing.T) {
 		if state("kalan.yk@yildizskylab.com") != addresses.StateActive || countQuestions() != 2 {
 			t.Fatal("what is not a release was not applied")
 		}
-		// The day counts as run: not tried again every tick.
+		// The hour counts as run: not tried again every tick.
 		clock = clock.Add(membership.TickInterval)
 		if ran, _, _ := job.Tick(ctx); ran {
-			t.Fatal("a held run ran again the same day")
+			t.Fatal("a held run ran again the same hour")
 		}
 		var b strings.Builder
 		_, _ = metrics.WriteTo(&b)
@@ -304,6 +304,32 @@ func TestJob(t *testing.T) {
 			t.Fatalf("ran %v %v %+v", ran, err, report)
 		}
 		if state("uye0@yildizskylab.com") != addresses.StateReleased {
+			t.Fatal("not released")
+		}
+	})
+
+	t.Run("the limit is a day's: the releases of the 24 hours before count", func(t *testing.T) {
+		// 13 released already today (2, then the meant 11); one more leaves
+		// UYELER: within the limit alone, over it with the day's.
+		f.set(person(150), outsider)
+		clock = time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)
+		ran, report, err := job.Tick(ctx)
+		if !ran || err != nil || !report.Held || report.Releases != 1 || report.Recent != 13 || report.Limit != 9 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if state("uye50@yildizskylab.com") != addresses.StateActive {
+			t.Fatal("released past the day's limit")
+		}
+		// A day on (the releases older than the window): it goes.
+		if _, err := db.Pool.Exec(ctx, `UPDATE audit_log SET at = at - interval '25 hours'`); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(time.Hour)
+		ran, report, err = job.Tick(ctx)
+		if !ran || err != nil || report.Held || report.Recent != 0 || report.Outcomes[addresses.OutcomeNotAMember] != 1 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if state("uye50@yildizskylab.com") != addresses.StateReleased {
 			t.Fatal("not released")
 		}
 	})

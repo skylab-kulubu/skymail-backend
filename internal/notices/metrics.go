@@ -31,7 +31,7 @@ const (
 
 // metricsKinds are the kinds on the metrics from the start, at 0; another
 // kind appears once counted or queued.
-var metricsKinds = []string{addresses.NoticeActive, addresses.NoticeReleased, KindDigest, KindNew, KindTeamDigest}
+var metricsKinds = []string{addresses.NoticeActive, addresses.NoticeReleased, KindDigest, KindNew, KindTeamDigest, KindMailboxSize}
 
 // pendingTimeout bounds the queue's query of a scrape.
 const pendingTimeout = 2 * time.Second

@@ -160,14 +160,18 @@ func TestOnlyAThrottleRetriesAPost(t *testing.T) {
 		if !graph.Refused(err) || !graph.SendAsDenied(err) || strings.Contains(err.Error(), alias) {
 			t.Fatalf("%v", err)
 		}
-		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+		if err := c.DeleteDraft(ctx, mailbox, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+		if err := c.DeleteDraft(ctx, mailbox, id); err != nil {
 			t.Fatalf("a draft gone already: %v", err)
 		}
 		if len(fake.Messages()) != 0 {
 			t.Fatal("the draft is still there")
+		}
+		// For good (permanentDelete), not to Deleted Items (DELETE).
+		if count(fake, "POST", "/permanentDelete") != 2 || count(fake, "DELETE", "/"+id) != 0 {
+			t.Fatalf("deleted with %d permanentDelete, %d DELETE", count(fake, "POST", "/permanentDelete"), count(fake, "DELETE", "/"+id))
 		}
 	})
 }

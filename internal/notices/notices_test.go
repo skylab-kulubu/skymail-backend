@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,9 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
+
+// wireKey is the Idempotency-Key SkyMail sends SkyNotify: a random id.
+var wireKey = regexp.MustCompile(`^skymail:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 const yk = "11111111-1111-4111-8111-111111111111"
 
@@ -207,9 +211,16 @@ func TestWorker(t *testing.T) {
 			t.Fatalf("%+v", got)
 		}
 		for _, n := range got {
-			if n.Sub != ayse || n.Address != "ayse.yilmaz@yildizskylab.com" || n.Source != "skymail.club-address:ayse.yilmaz@yildizskylab.com" ||
-				!strings.HasPrefix(n.Key, "skymail:ayse.yilmaz@yildizskylab.com:") {
+			// What SkyNotify keeps for good (the key, the source) names
+			// neither the person nor the address: a random id (ticket 20).
+			if n.Sub != ayse || n.Address != "ayse.yilmaz@yildizskylab.com" || n.Source != "skymail.club-address:"+n.Key ||
+				!wireKey.MatchString(n.Key) {
 				t.Fatalf("%+v", n)
+			}
+			var internal string
+			if err := db.Pool.QueryRow(context.Background(), `SELECT idempotency_key FROM address_notices WHERE 'skymail:' || wire_key = $1`, n.Key).Scan(&internal); err != nil ||
+				!strings.HasPrefix(internal, "skymail:ayse.yilmaz@yildizskylab.com:") {
+				t.Fatalf("%q %v", internal, err)
 			}
 		}
 	})

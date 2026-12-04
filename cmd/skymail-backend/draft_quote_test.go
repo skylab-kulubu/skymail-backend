@@ -324,8 +324,8 @@ func TestDraftQuoteAtSend(t *testing.T) {
 		// Deleted from info@.
 		id := original("Silinen")
 		d := reply("/v1/me/drafts", subYK, id, nil)
-		if err := f.fake.Graph().DeleteMessage(ctx, addresses.Mailbox, graphIDOf("messages", id)); err != nil {
-			t.Fatal(err)
+		if !f.fake.Remove(graphIDOf("messages", id)) {
+			t.Fatal("not in info@")
 		}
 		f.want(f.request("POST", sendPath("/v1/me/drafts", d.Draft, 1), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.original_gone")
 		// No longer one the person sees (the trash emptied).
@@ -360,8 +360,8 @@ func TestDraftQuoteAtSend(t *testing.T) {
 			f.later()
 			id := f.deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: sponsor}, To: c.to, Subject: c.subject})
 			d := reply(c.base, c.sub, id, nil)
-			if err := f.fake.Graph().DeleteMessage(ctx, addresses.Mailbox, graphIDOf("messages", id)); err != nil {
-				t.Fatal(err)
+			if !f.fake.Remove(graphIDOf("messages", id)) {
+				t.Fatal("not in info@")
 			}
 			path := fmt.Sprintf("%s/%d", c.base, d.ID)
 			f.want(f.request("POST", sendPath(c.base, d.Draft, 1), c.sub, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.original_gone")

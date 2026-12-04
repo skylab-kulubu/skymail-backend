@@ -222,10 +222,15 @@ func (c *Client) SendDraft(ctx context.Context, mailbox, id string) error {
 	return err
 }
 
-// DeleteMessage deletes the item id (a draft SkyMail could not send); one
-// that is gone already is not an error.
-func (c *Client) DeleteMessage(ctx context.Context, mailbox, id string) error {
-	_, err := c.do(ctx, http.MethodDelete, c.user(mailbox)+"/messages/"+url.PathEscape(id), nil, maxMeta, "", retryIdempotent)
+// DeleteDraft deletes the draft id for good (a draft deleted, or one
+// SkyMail could not finish or send): Graph's permanentDelete (v1.0,
+// Mail.ReadWrite) puts it in Recoverable Items' purges, out of every
+// client's reach, where a plain DELETE would move it to Deleted Items for
+// anyone opening info@ in Outlook. Asking again is safe: one that is gone
+// already is not an error. Only drafts are deleted: SkyMail deletes no
+// message (ADR-0100).
+func (c *Client) DeleteDraft(ctx context.Context, mailbox, id string) error {
+	_, err := c.do(ctx, http.MethodPost, c.user(mailbox)+"/messages/"+url.PathEscape(id)+"/permanentDelete", nil, maxMeta, "", retryIdempotent)
 	var refused *Error
 	if errors.As(err, &refused) && refused.Status == http.StatusNotFound {
 		return nil

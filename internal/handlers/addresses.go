@@ -83,7 +83,7 @@ func noStore(c fiber.Ctx) {
 // List godoc
 //
 //	@Summary		List the club addresses
-//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -240,7 +240,7 @@ type AnswerRequest struct {
 // AnswerReleaseQuestion godoc
 //
 //	@Summary		Answer "X YK'dan çıktı, kulüp adresi bırakılsın mı?"
-//	@Description	Leaving YK does not release an address: the nightly check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).
+//	@Description	Leaving YK does not release an address: the hourly membership check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).
 //	@Tags			Addresses
 //	@Accept			json
 //	@Produce		json
