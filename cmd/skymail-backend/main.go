@@ -22,6 +22,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
+	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -106,6 +107,12 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid new mail notices configuration")
 	}
+	// core's member events on skymail.core (docs/core-events.md):
+	// EVENTS_ENABLED (off by default) and the broker's RABBITMQ_*.
+	eventsConfig, err := events.ConfigFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid events configuration")
+	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
 	var clubEmail *clubemail.Client
@@ -188,6 +195,12 @@ func main() {
 	if members != nil && membershipConfig.Mode != membership.ModeOff {
 		go membership.NewJob(db, addressStore, members, time.Now, log.Logger, membershipConfig, membershipMetrics).Run(stop, membership.TickInterval)
 	}
+	// core's member events (docs/core-events.md): the person of an event
+	// who owns an active address is checked at once, by the hourly check's
+	// rule and mode (SKYMAIL_MEMBERSHIP_CHECK) and its brake. The consumer
+	// connects in the background; a broker that is down holds nothing up.
+	// The hourly cleanup of consumed_events runs whatever the switch says.
+	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics)
 	// The person is told when their address becomes active or is released.
 	if notifier != nil {
 		go notices.NewWorker(db, notifier, time.Now, log.Logger).Run(stop, notices.Interval)
@@ -254,6 +267,7 @@ func main() {
 		MembershipMetrics: membershipMetrics,
 		ClubEmailMetrics:  clubEmailMetrics,
 		AccountErasure:    handlers.NewAccountErasure(eraser, erasureTokens),
+		EventsMetrics:     coreEvents,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -266,6 +280,9 @@ func main() {
 		HTTPDrain: httpDrainTimeout,
 		Total:     shutdownTimeout,
 		Close: []closing{
+			// Its handlers stop and roll back before the pool closes; their
+			// deliveries go back to the queue.
+			{name: "the events consumer", close: coreEvents.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
 		},
