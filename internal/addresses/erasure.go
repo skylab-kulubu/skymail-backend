@@ -38,9 +38,11 @@ func (s *Store) EraseOwner(ctx context.Context, sub string, now time.Time) (Eras
 //
 //   - the active address is released (12 months' quarantine), its stretch
 //     closed, an open question closed; nobody is told (the account is being
-//     deleted) and the club e-mail sync's want = null goes with the release
-//     (ticket 32). The erasure is not held for Keycloak: the identity goes
-//     last anyway (ADR-0051);
+//     deleted);
+//   - the club e-mail sync wants nothing on the account (want = null,
+//     ticket 32), whatever was active, and its row is marked erased: the
+//     worker's audit lines name ErasedOwner. The erasure is not held for
+//     Keycloak: the identity goes last anyway (ADR-0051);
 //   - a pending address is taken back;
 //   - every row naming the person as owner, and a pending row's previous
 //     owner, names ErasedOwner instead: the person cannot take the address
@@ -102,6 +104,9 @@ func EraseOwnerTx(ctx context.Context, tx pgx.Tx, sub string, now time.Time) (Er
 		}
 	}
 	out.Anonymized = append(out.Anonymized, anonymized...)
+	if err := eraseWant(ctx, tx, sub, now); err != nil {
+		return out, err
+	}
 	for _, q := range []string{
 		// A pending row given again keeps the row before in previous:
 		// cancelling it must not bring the person back.

@@ -24,10 +24,13 @@ const (
 //
 //   - its stretch opens (address_periods: the mail of it is owner's from now);
 //   - the owner is told (a notice for the notice worker);
-//   - the club e-mail sync's want = address goes here (ticket 32).
+//   - the club e-mail sync wants it on the owner's account (ticket 32).
 func becameActive(ctx context.Context, tx pgx.Tx, address, owner string, now time.Time) error {
 	period, err := openPeriod(ctx, tx, address, owner, now)
 	if err != nil {
+		return err
+	}
+	if err := setWant(ctx, tx, owner, address, now); err != nil {
 		return err
 	}
 	return enqueueNotice(ctx, tx, NoticeActive, address, owner, period, now)
@@ -43,7 +46,8 @@ func becameActive(ctx context.Context, tx pgx.Tx, address, owner string, now tim
 //   - the owner is told, unless the account is gone or being erased (the
 //     Erasure command, or core said so: owner_erasing): nobody to tell, and
 //     an erasure sends no notice (ticket 20);
-//   - the club e-mail sync's want = null goes here (ticket 32).
+//   - the club e-mail sync wants nothing on the owner's account any more
+//     (ticket 32).
 func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string, now time.Time) error {
 	period, err := closePeriod(ctx, tx, current.Address, now)
 	if err != nil {
@@ -57,6 +61,9 @@ func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string,
 		owner = *current.OwnerSub
 	}
 	if err := releaseDrafts(ctx, tx, owner); err != nil {
+		return err
+	}
+	if err := setWant(ctx, tx, owner, "", now); err != nil {
 		return err
 	}
 	if reason == ReleasedAccountGone || reason == ReleasedAccountErased || current.OwnerErasing || owner == "" || period == 0 {

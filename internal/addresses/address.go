@@ -191,6 +191,11 @@ type Address struct {
 	// The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
 	// when there is none.
 	ReleaseQuestion *ReleaseQuestion `json:"release_question"`
+	// Active: how far it is written to the owner's account as their Club
+	// e-mail (the Adresler screen's "Hesaba yazılıyor", "Hesaba yazılamadı:
+	// adres başka bir hesapta"); null for the other states, and while the
+	// sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
+	AccountSync *AccountSync `json:"account_sync"`
 }
 
 // ReleaseQuestion is YK's open question about an active address whose

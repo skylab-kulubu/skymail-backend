@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
@@ -84,6 +85,19 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid membership check configuration")
 	}
+	clubEmailConfig, err := clubemail.ConfigFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid club e-mail sync configuration")
+	}
+	// The club address on its owner's Keycloak account (ticket 32):
+	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
+	var clubEmail *clubemail.Client
+	if clubEmailConfig.Mode != clubemail.ModeOff {
+		clubEmail, err = clubemail.FromEnv(config.Value, cfg.KeycloakRealmURL)
+		if err != nil {
+			log.Fatal().Err(err).Msg("invalid club e-mail sync configuration")
+		}
+	}
 	graphClient, err := newGraphClient(cfg.Graph, readerMode, config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid Graph configuration")
@@ -107,7 +121,8 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid SkyNotify configuration")
 	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
-		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).Msg("starting SkyMail")
+		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).
+		Str("club_email_sync", string(clubEmailConfig.Mode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -132,6 +147,11 @@ func main() {
 	})
 
 	addressStore := addresses.NewStore(db)
+	if clubEmailConfig.Mode == clubemail.ModeOn {
+		// An active address says how far it is written to its owner's
+		// account only while the sync writes.
+		addressStore.WithAccountSync()
+	}
 	// Released addresses become available once their 12 months are over.
 	go addresses.Sweep(stop, addressStore, addresses.SweepInterval, time.Now, func(ended []string, err error) {
 		if err != nil {
@@ -154,6 +174,17 @@ func main() {
 	// The person is told when their address becomes active or is released.
 	if notifier != nil {
 		go notices.NewWorker(db, notifier, time.Now, log.Logger).Run(stop, notices.Interval)
+	}
+	// The active address is the owner's Club e-mail on their account
+	// (ticket 32): on writes the outbox every 30 s and reconciles every
+	// night; dry-run only reconciles, counting and checking, writing
+	// nothing; off calls nothing and the outbox waits.
+	clubEmailMetrics := clubemail.NewMetrics(clubEmailConfig.Mode, db, time.Now)
+	if clubEmail != nil {
+		if clubEmailConfig.Mode == clubemail.ModeOn {
+			go clubemail.NewWorker(db, clubEmail, time.Now, log.Logger, clubEmailMetrics).Run(stop, clubemail.Interval)
+		}
+		go clubemail.NewJob(db, clubEmail, time.Now, log.Logger, clubEmailConfig, clubEmailMetrics).Run(stop, clubemail.TickInterval)
 	}
 
 	// The reader indexes info@ every minute (SKYMAIL_READER; off by default).
@@ -185,6 +216,7 @@ func main() {
 		Signatures:        handlers.NewSignatures(signature.NewStore(db), time.Now),
 		SendMetrics:       sendMetrics,
 		MembershipMetrics: membershipMetrics,
+		ClubEmailMetrics:  clubEmailMetrics,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))

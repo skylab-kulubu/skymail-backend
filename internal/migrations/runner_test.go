@@ -148,3 +148,53 @@ func TestMembershipMigrationMarksLiveAddressesYK(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The club e-mail sync's migration (ticket 32): the addresses active before
+// it are wanted on their owners' accounts, nothing synced yet; the other
+// states and the erased placeholder are not.
+func TestClubEmailMigrationWantsTheActiveAddresses(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	source, err := iofs.New(dbmigrations.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrate.NewWithSourceInstance("iofs", source, db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = runner.Close() }()
+	if err := runner.Migrate(20261204090000); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO addresses (address, owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at, quarantine_until) VALUES
+			('aktif@yildizskylab.com', 'a', 'active', 'yk', '2026-01-01Z', '2026-01-02Z', NULL, NULL),
+			('birakilan@yildizskylab.com', 'b', 'released', 'yk', '2026-01-01Z', '2026-01-03Z', '2026-06-01Z', '2027-06-01Z'),
+			('bekleyen@yildizskylab.com', 'c', 'pending', 'yk', '2026-01-01Z', NULL, NULL, NULL),
+			('silinmis@yildizskylab.com', '00000000-0000-4000-8000-000000000000', 'released', 'yk', '2026-01-01Z', '2026-01-03Z', '2026-06-01Z', '2027-06-01Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.Run(ctx, db.URL); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Pool.Query(ctx, `SELECT owner_sub || ' ' || want_address || ' ' || want_version || ' ' ||
+		coalesce(synced_address, 'null') || ' ' || synced_version FROM club_email_sync ORDER BY owner_sub`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "a aktif@yildizskylab.com 1 null 0"; strings.Join(got, "|") != want {
+		t.Fatalf("outbox %q, want %q", got, want)
+	}
+	if err := runner.Migrate(20261204090000); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE tablename = 'club_email_sync'`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("%d tables left %v", n, err)
+	}
+}
