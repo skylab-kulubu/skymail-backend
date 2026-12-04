@@ -148,8 +148,9 @@ jobs:
       # The RabbitMQ event catalog (ADR-0071, 2026-12-04 addenda): what
       # SkyMail reads (skymail.core) and the copies it sends; the document,
       # every example against its schemas and the CloudEvents rule.
-      # internal/coreevents' test reads every example through SkyMail's
-      # decoder and handler.
+      # internal/coreevents' tests read every example through SkyMail's
+      # decoder and handler, and core's (contracts/, the producer's copy
+      # pinned by SHA-256) too.
       - uses: actions/setup-node@v6
         with:
           node-version: 22.22.1
@@ -158,6 +159,7 @@ jobs:
         run: |
           npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
           node scripts/asyncapi/check.cjs asyncapi.json
+          node scripts/asyncapi/upstream.cjs contracts/producers.json
 
       # internal/events is core-backend's consumer, copied: it must be what
       # core has at the commit internal/events/UPSTREAM names (until a

@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 )
@@ -45,6 +46,18 @@ var Types = map[string]bool{
 	"com.yildizskylab.core.yk.joined":               true,
 	"com.yildizskylab.core.yk.left":                 true,
 	"com.yildizskylab.core.account.erasure_started": true,
+}
+
+// results are what an event of a type SkyMail knows can come to (Prometheus'
+// result); a type it does not know is unknown_type.
+var results = []string{"checked", "no_address", "check_off"}
+
+// outcomes are what a check can do to an address (addresses.Outcome…,
+// membership.OutcomeHeld): their series start at 0.
+var outcomes = []string{
+	addresses.OutcomeUnchanged, addresses.OutcomeAccountGone, addresses.OutcomeNotAMember, addresses.OutcomeErasing,
+	addresses.OutcomeDisabled, addresses.OutcomeQuestionOpened, addresses.OutcomeQuestionClosed, addresses.OutcomeMoved,
+	membership.OutcomeHeld,
 }
 
 // Person is one person's check (membership.Job.Person), in the
@@ -80,7 +93,19 @@ func NewHandler(person Person, now func() time.Time, logf func(string, ...any)) 
 	if logf == nil {
 		logf = func(string, ...any) {}
 	}
-	return &Handler{person: person, now: now, logf: logf, events: map[string]int64{}, outcomes: map[string]int64{}}
+	h := &Handler{person: person, now: now, logf: logf, events: map[string]int64{}, outcomes: map[string]int64{}}
+	// Every series of a known type and outcome is there from the start, at
+	// 0: a rate over it has a first sample, and an alert on it is not
+	// silent until the first event.
+	for t := range Types {
+		for _, result := range results {
+			h.events[t+"\x00"+result] = 0
+		}
+	}
+	for _, outcome := range outcomes {
+		h.outcomes[outcome] = 0
+	}
+	return h
 }
 
 // Subscription is skymail.core with h.
@@ -132,29 +157,35 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 		h.count(e.Type, "no_address")
 		return events.ErrUnrelated
 	}
-	h.count(e.Type, "checked")
-	h.mu.Lock()
-	for outcome, n := range report.Outcomes {
-		h.outcomes[outcome] += int64(n)
-	}
-	h.mu.Unlock()
-	outcomes, _ := json.Marshal(report.Outcomes)
-	h.logf(`{"event":"core_member_event","type":%q,"id":%q,"mode":%q,"outcomes":%s}`, e.Type, e.ID, string(report.Mode), outcomes)
+	// Counted and told once the transaction commits: an attempt that
+	// rolls back (the commit failing, a later step) is tried again and
+	// counts then.
+	events.AfterCommit(ctx, func() {
+		h.count(e.Type, "checked")
+		h.mu.Lock()
+		for outcome, n := range report.Outcomes {
+			h.outcomes[outcome] += int64(n)
+		}
+		h.mu.Unlock()
+		outcomes, _ := json.Marshal(report.Outcomes)
+		h.logf(`{"event":"core_member_event","type":%q,"id":%q,"mode":%q,"outcomes":%s}`, e.Type, e.ID, string(report.Mode), outcomes)
+	})
 	return nil
 }
 
+// count counts an event of eventType, its CloudEvents type as core sent it
+// (only core publishes on core.events, and the source is checked first):
+// the label is always a CloudEvents type, a type SkyMail does not know too.
 func (h *Handler) count(eventType, result string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !Types[eventType] {
-		eventType = "other"
-	}
 	h.events[eventType+"\x00"+result]++
 }
 
-// Prometheus is the events SkyMail acted on, by type and result
+// Prometheus is the events SkyMail acted on, by CloudEvents type and result
 // (checked, no_address, check_off, unknown_type), and the outcomes their
-// checks met (addresses.Outcome…, release_held).
+// checks met (addresses.Outcome…, release_held). Every known type's and
+// outcome's series start at 0.
 func (h *Handler) Prometheus() string {
 	if h == nil {
 		return ""

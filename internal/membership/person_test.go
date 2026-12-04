@@ -192,6 +192,114 @@ func TestPersonConcurrentBrake(t *testing.T) {
 	}
 }
 
+// The hourly check and an event share the release lock. While the check
+// holds it, the event fails as transient (ErrReleaseLockBusy) and changes
+// nothing; tried again once the check let it go, it releases. While an
+// event holds it (its transaction not committed), the check waits, and
+// counts the event's release once it is committed: neither slips between
+// the other's count and its releases.
+func TestPersonAndCheckShareTheReleaseLock(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	store := addresses.NewStore(db.Pool)
+	f := &fakeCore{said: map[string]core.Member{}}
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 8; i++ {
+		owner := person(30 + i)
+		f.set(owner, member)
+		address := "kilit" + string(rune('a'+i)) + "@yildizskylab.com"
+		if _, err := store.AssignMember(ctx, yk, address, owner, membership.Of(member), clock); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ConfirmMember(ctx, yk, address, owner, membership.Of(member), clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(address string) string {
+		var s string
+		if err := db.Pool.QueryRow(ctx, `SELECT state FROM addresses WHERE address = $1`, address).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	job := membership.NewJob(db.Pool, store, f, func() time.Time { return clock }, zerolog.Nop(), membership.Config{Mode: membership.ModeOn}, nil)
+
+	// The check holds the lock (its transaction, as withReleaseLock
+	// takes it): the event waits for nothing and changes nothing.
+	f.set(person(30), outsider)
+	check, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := check.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, membership.ReleaseLockName); err != nil {
+		t.Fatal(err)
+	}
+	event, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now()
+	if _, err := job.Person(ctx, event, person(30), clock); !errors.Is(err, membership.ErrReleaseLockBusy) {
+		t.Fatalf("while the check holds the lock: %v", err)
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Fatalf("the event waited %s for the lock", took)
+	}
+	_ = event.Rollback(ctx)
+	if state("kilita@yildizskylab.com") != addresses.StateActive {
+		t.Fatal("the event released while the check held the lock")
+	}
+	if err := check.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := personInTx(t, db.Pool, job, person(30), clock); err != nil || r.Outcomes[addresses.OutcomeNotAMember] != 1 ||
+		state("kilita@yildizskylab.com") != addresses.StateReleased {
+		t.Fatalf("tried again after the check: %+v %v", r, err)
+	}
+
+	// An event holds the lock: the check waits for its commit and counts
+	// its release.
+	f.set(person(31), outsider)
+	event, err = db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := job.Person(ctx, event, person(31), clock); err != nil || r.Outcomes[addresses.OutcomeNotAMember] != 1 {
+		t.Fatalf("the event: %+v %v", r, err)
+	}
+	type result struct {
+		r   membership.Report
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		r, err := job.Check(ctx, clock)
+		done <- result{r, err}
+	}()
+	select {
+	case got := <-done:
+		t.Fatalf("the check did not wait for the event's lock: %+v %v", got.r, got.err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := event.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-done:
+		if got.err != nil || got.r.Recent != 2 || got.r.Held {
+			t.Fatalf("the check after the event: %+v %v (want the event's release counted: recent 2)", got.r, got.err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the check never ran after the event committed")
+	}
+	if state("kilitb@yildizskylab.com") != addresses.StateReleased {
+		t.Fatal("the event's release was lost")
+	}
+}
+
 // personInTx runs j.Person in a transaction of its own, as the consumer
 // does: committed when it answers, rolled back otherwise; a release lock
 // another holds is tried again, as the consumer tries the event again.

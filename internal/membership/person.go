@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/events"
 )
 
 // One person's check, for core's member events (ADR-0100's 2026-12-04
@@ -93,7 +94,9 @@ func (j *Job) Person(ctx context.Context, tx pgx.Tx, sub string, now time.Time) 
 			}
 			if released+1 > limit {
 				report.Outcomes[OutcomeHeld]++
-				j.metrics.heldByEvent(1)
+				// Counted once the event's transaction commits (once per
+				// event, not per attempt).
+				events.AfterCommit(ctx, func() { j.metrics.heldByEvent(1) })
 				j.logger.Error().Str("event", "membership_event_release_held").Int("released_in_window", released).Int("limit", limit).
 					Msg("a release core's event asks for would pass the check's limit: not made; the hourly check decides with its own brake")
 				continue

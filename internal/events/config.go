@@ -20,13 +20,13 @@ import (
 )
 
 const (
-	// EnabledEnv turns the consumer on with true. Off (the default), core
-	// never connects to RabbitMQ.
+	// EnabledEnv turns the consumer on with true. Off (the default),
+	// SkyMail never connects to RabbitMQ.
 	EnabledEnv = "EVENTS_ENABLED"
 	// HostEnv, PortEnv, VhostEnv, UsernameEnv and PasswordEnv are the
-	// broker and core's user on it; in a deployment they are OpenBao
+	// broker and SkyMail's user on it; in a deployment they are OpenBao
 	// references (ADR-0049). The user name is a secret's too: it alternates
-	// between core_a and core_b when the password rotates.
+	// between skymail_a and skymail_b when the password rotates.
 	HostEnv     = "RABBITMQ_HOST"
 	PortEnv     = "RABBITMQ_PORT"
 	VhostEnv    = "RABBITMQ_VHOST"
@@ -42,7 +42,7 @@ const (
 	DefaultVhost = "skylab"
 )
 
-// Config is how core reaches the broker. Password is never printed.
+// Config is how SkyMail reaches the broker. Password is never printed.
 type Config struct {
 	Enabled  bool
 	Host     string
@@ -53,7 +53,7 @@ type Config struct {
 }
 
 // ConfigFromEnv reads the variables. Off, nothing else is read. On, the host,
-// the user name and the password are required. A value core cannot read is an
+// the user name and the password are required. A value SkyMail cannot read is an
 // error, which names the variable and never the value.
 func ConfigFromEnv(getenv func(string) string) (Config, error) {
 	config := Config{Port: DefaultPort, Vhost: DefaultVhost}
@@ -101,7 +101,7 @@ func (c Config) addr() string {
 // never the password.
 func (c Config) String() string {
 	if !c.Enabled {
-		return fmt.Sprintf("off (%s=false); core does not connect to RabbitMQ", EnabledEnv)
+		return fmt.Sprintf("off (%s=false); SkyMail does not connect to RabbitMQ", EnabledEnv)
 	}
 	return fmt.Sprintf("on, %s vhost %q as %q", c.addr(), c.Vhost, c.Username)
 }

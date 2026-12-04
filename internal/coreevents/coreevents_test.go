@@ -92,16 +92,34 @@ func TestHandle(t *testing.T) {
 			}
 		})
 	}
+	// Every known type's and outcome's series is there at 0 before the
+	// first event; the type label is always the CloudEvents type, a type
+	// SkyMail does not know too.
 	h := coreevents.NewHandler(&fakePerson{report: checked}, nil, nil)
+	for _, want := range []string{
+		`skymail_core_events_total{type="com.yildizskylab.core.member.left",result="checked"} 0`,
+		`skymail_core_events_total{type="com.yildizskylab.core.account.erasure_started",result="check_off"} 0`,
+		`skymail_core_event_outcomes_total{outcome="release_held"} 0`,
+		`skymail_core_event_outcomes_total{outcome="released_not_a_member"} 0`,
+	} {
+		if !strings.Contains(h.Prometheus(), want+"\n") {
+			t.Fatalf("metrics lack %s:\n%s", want, h.Prometheus())
+		}
+	}
 	_ = h.Handle(context.Background(), nil, event("core.member.left", `{"sub":"`+sub+`","version":4}`))
+	_ = h.Handle(context.Background(), nil, event("core.team.renamed", `{"team":"x"}`))
 	metrics := h.Prometheus()
 	for _, want := range []string{
 		`skymail_core_events_total{type="com.yildizskylab.core.member.left",result="checked"} 1`,
+		`skymail_core_events_total{type="com.yildizskylab.core.team.renamed",result="unknown_type"} 1`,
 		`skymail_core_event_outcomes_total{outcome="released_not_a_member"} 1`,
 	} {
-		if !strings.Contains(metrics, want) {
+		if !strings.Contains(metrics, want+"\n") {
 			t.Fatalf("metrics lack %s:\n%s", want, metrics)
 		}
+	}
+	if strings.Contains(metrics, `type="other"`) || strings.Contains(metrics, `type="core.`) {
+		t.Fatalf("a type label that is no CloudEvents type:\n%s", metrics)
 	}
 }
 
@@ -156,5 +174,93 @@ func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
 	}
 	if read != len(coreevents.Types) {
 		t.Fatalf("read %d examples for %d types", read, len(coreevents.Types))
+	}
+}
+
+// The consumer-driven side: every example core's own asyncapi.json gives
+// for core.events (contracts/core.asyncapi.json, the producer's copy pinned
+// by SHA-256 in contracts/producers.json and checked in CI by
+// scripts/asyncapi/upstream.cjs) goes through SkyMail's decoder and is
+// checked by the handler: what core sends, SkyMail reads.
+func TestProducerExamplesAreReadBySkyMail(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/producers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Producers []struct {
+			File  string `json:"file"`
+			Queue string `json:"queue"`
+		} `json:"producers"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, p := range manifest.Producers {
+		if p.Queue != coreevents.Queue {
+			t.Fatalf("%s: a queue this test does not know: %s", p.File, p.Queue)
+		}
+		doc, err := os.ReadFile("../../contracts/" + p.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			DefaultContentType string `json:"defaultContentType"`
+			Channels           map[string]struct {
+				Messages map[string]struct {
+					Ref string `json:"$ref"`
+				} `json:"messages"`
+				Bindings struct {
+					AMQP struct {
+						Exchange struct {
+							Name string `json:"name"`
+						} `json:"exchange"`
+					} `json:"amqp"`
+				} `json:"bindings"`
+			} `json:"channels"`
+			Components struct {
+				Messages map[string]struct {
+					ContentType string `json:"contentType"`
+					Examples    []struct {
+						Name    string          `json:"name"`
+						Payload json.RawMessage `json:"payload"`
+					} `json:"examples"`
+				} `json:"messages"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(doc, &d); err != nil {
+			t.Fatalf("%s: %v", p.File, err)
+		}
+		for name, channel := range d.Channels {
+			// core.events: the exchange skymail.core is bound to.
+			if channel.Bindings.AMQP.Exchange.Name != "core.events" {
+				continue
+			}
+			for key, ref := range channel.Messages {
+				m, ok := d.Components.Messages[strings.TrimPrefix(ref.Ref, "#/components/messages/")]
+				if !ok {
+					t.Fatalf("%s %s %s: %s is not in components", p.File, name, key, ref.Ref)
+				}
+				contentType := m.ContentType
+				if contentType == "" {
+					contentType = d.DefaultContentType
+				}
+				for _, ex := range m.Examples {
+					e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: contentType})
+					if err != nil || e.Legacy {
+						t.Fatalf("%s %s: %+v %v", p.File, ex.Name, e, err)
+					}
+					person := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
+					if err := coreevents.NewHandler(person, nil, nil).Handle(context.Background(), nil, e); err != nil || len(person.asked) != 1 {
+						t.Fatalf("%s %s: %v, asked %v", p.File, ex.Name, err, person.asked)
+					}
+					read++
+				}
+			}
+		}
+	}
+	if read != len(coreevents.Types) {
+		t.Fatalf("read %d of core's examples for %d types", read, len(coreevents.Types))
 	}
 }

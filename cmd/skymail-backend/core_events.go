@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -30,7 +31,7 @@ type coreEventsRun struct {
 // does not start.
 func startCoreEvents(ctx context.Context, config events.Config, db *pgxpool.Pool, store *addresses.Store,
 	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics) *coreEventsRun {
-	logf := func(format string, args ...any) { log.Info().Msg(fmt.Sprintf(format, args...)) }
+	logf := eventsLogf
 	records := events.NewPostgres(db)
 	run := &coreEventsRun{cleanup: events.NewRetention(records, logf)}
 	run.stopped = append(run.stopped, run.cleanup.Run(ctx))
@@ -51,6 +52,25 @@ func startCoreEvents(ctx context.Context, config events.Config, db *pgxpool.Pool
 	log.Info().Str("events", config.String()).Str("queue", coreevents.Queue).Str("membership_check", string(membershipConfig.Mode)).
 		Msg("core's member events on")
 	return run
+}
+
+// eventsLogf writes a line of the events packages (a JSON object) at its own
+// level: one that says "level":"warn" is a warning, "level":"error" an
+// error, the rest info.
+func eventsLogf(format string, args ...any) {
+	line := fmt.Sprintf(format, args...)
+	var level struct {
+		Level string `json:"level"`
+	}
+	_ = json.Unmarshal([]byte(line), &level)
+	switch level.Level {
+	case "error":
+		log.Error().Msg(line)
+	case "warn":
+		log.Warn().Msg(line)
+	default:
+		log.Info().Msg(line)
+	}
 }
 
 // wait returns once the consumer and the cleanup have stopped (the stop
