@@ -1,0 +1,47 @@
+# SkyMail arka ucunu GHCR'deki hazır imajla denemek için en küçük kurulum
+# (README, "Hızlı başlangıç"). Posta kutusu bellek içi sahte Graph'tır
+# (SKYMAIL_GRAPH=fake): gerçek bir Exchange kutusuna hiç gidilmez.
+#
+#   POSTGRES_PASSWORD=yalnizharfverakam docker compose -f examples/docker-compose.yml up -d
+#   curl -i http://127.0.0.1:3000/readyz        # 204
+#   API belgesi tarayıcıda: http://127.0.0.1:3000/docs
+#
+# Parola DATABASE_URL'nin içine girer: yalnız harf ve rakam kullan.
+name: skymail-ornek
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: skymail
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}
+      POSTGRES_DB: skymail
+    volumes:
+      - skymail-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U skymail -d skymail"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  skymail-backend:
+    image: ghcr.io/skylab-kulubu/skymail-backend:${SKYMAIL_TAG:-latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://skymail:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD gerekli}@postgres:5432/skymail?sslmode=disable
+      # Gömülü göçler port açılmadan uygulanır.
+      DATABASE_MIGRATIONS_MODE: apply
+      # /v1 token'larını denetleyen realm (userinfo). Kendi Keycloak'ını
+      # kullanıyorsan onun realm adresini ver.
+      KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://e.yildizskylab.com/realms/e-skylab-sandbox}
+      SKYMAIL_GRAPH: fake
+      SKYMAIL_READER: "on"
+    ports:
+      - "127.0.0.1:3000:3000"
+    # Kapanış 25 sn'de biter.
+    stop_grace_period: 30s
+
+volumes:
+  skymail-db:
