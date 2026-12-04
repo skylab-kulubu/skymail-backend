@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 )
 
 // A person's choice.
@@ -75,7 +76,8 @@ func (s *Store) Get(ctx context.Context, sub string) (Preference, error) {
 	return out, nil
 }
 
-// Put keeps sub's choice mode (Valid) at now. Turning instant on, or
+// Put keeps sub's choice mode (Valid) at now; mail.ErrNoActiveAddress when
+// sub has no active address (any more). Turning instant on, or
 // turning notices back on after off, tells of mail from now on, not of what
 // came before. Off gives up, in the same transaction, sub's new mail notices
 // queued and not sent yet (the job reads the choice again under the same
@@ -85,6 +87,17 @@ func (s *Store) Put(ctx context.Context, sub, mode string, now time.Time) (Prefe
 		return Preference{}, ErrBad
 	}
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// The active address first, as the job and the account erasure take
+		// their locks: an address gone meanwhile (released, erased) makes no
+		// row again.
+		var one int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM addresses WHERE owner_sub = $1 AND state = 'active' AND NOT owner_erasing FOR SHARE`, sub).Scan(&one)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mail.ErrNoActiveAddress
+		}
+		if err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO notification_settings AS s (owner_sub, mode, mode_set_at, notified_through)
 			VALUES ($1, $2, $3, CASE WHEN $2 = 'instant' THEN now() END)
@@ -98,7 +111,7 @@ func (s *Store) Put(ctx context.Context, sub, mode string, now time.Time) (Prefe
 		if mode != ModeOff {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `
+		_, err = tx.Exec(ctx, `
 			UPDATE address_notices SET given_up_at = $2, last_error = 'preference_off', variables = NULL
 			WHERE owner_sub = $1 AND kind = ANY($3) AND sent_at IS NULL AND given_up_at IS NULL`,
 			sub, now, mailKinds)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Unread is what a new mail notice tells a person of their Inbox (ticket
@@ -41,22 +43,29 @@ func cut(s string, n int) string {
 	return string([]rune(s)[:n-1]) + "…"
 }
 
-// Unread is the person sub's Inbox for a notice: its unread conversations,
-// what came in (since, through] (since nil: everything up to through) and
-// the newest limit unread conversations.
-func (s *Store) Unread(ctx context.Context, sub string, since *time.Time, through time.Time, limit int) (Unread, error) {
+// Querier is what Unread reads with: the pool, or a transaction (the
+// notices job reads on the connection that holds the person's lock).
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// UnreadIn is the person sub's Inbox for a notice, read with q: its unread
+// conversations, what came in (since, through] (since nil: everything up to
+// through) and the newest limit unread conversations.
+func UnreadIn(ctx context.Context, q Querier, sub string, since *time.Time, through time.Time, limit int) (Unread, error) {
 	var out Unread
 	scope := PersonScope(sub, true, "")
 	inbox := `(` + folderWhere[FolderInbox] + `) AND ` + unreadWhere
 	window := `($2::timestamptz IS NULL OR v.access_at > $2) AND v.access_at <= $3`
-	err := s.db.QueryRow(ctx, `WITH `+visible(false)+`
+	err := q.QueryRow(ctx, `WITH `+visible(false)+`
 		SELECT count(DISTINCT v.thread_id) FILTER (WHERE `+inbox+`),
 			count(*) FILTER (WHERE `+inbox+` AND `+window+`)
 		FROM visible v`, scope.View, since, through).Scan(&out.Conversations, &out.New)
 	if err != nil || out.Conversations == 0 || limit < 1 {
 		return out, err
 	}
-	rows, err := s.db.Query(ctx, `WITH `+visible(false)+`
+	rows, err := q.Query(ctx, `WITH `+visible(false)+`
 		SELECT t.sender, t.subject FROM (
 			SELECT DISTINCT ON (v.thread_id) v.received_at, v.id,
 				coalesce(nullif(v.from_name, ''), v.from_address, '') AS sender, v.subject

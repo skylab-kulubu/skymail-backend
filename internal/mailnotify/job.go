@@ -289,7 +289,7 @@ func (j *Job) instant(ctx context.Context, now, through time.Time) (int, error) 
 			if err != nil || !ok || s.mode != ModeInstant || (s.lastInstant != nil && s.lastInstant.After(now.Add(-InstantGap))) {
 				return err
 			}
-			u, err := j.mail.Unread(ctx, sub, s.since, through, latestItems)
+			u, err := mail.UnreadIn(ctx, tx, sub, s.since, through, latestItems)
 			if err != nil {
 				return err
 			}
@@ -352,7 +352,7 @@ func (j *Job) digests(ctx context.Context, now, through time.Time, report *Repor
 			if err != nil || !ok || s.mode != ModeDaily {
 				return err
 			}
-			u, err := j.mail.Unread(ctx, p.sub, s.since, through, latestItems)
+			u, err := mail.UnreadIn(ctx, tx, p.sub, s.since, through, latestItems)
 			if err != nil {
 				return err
 			}

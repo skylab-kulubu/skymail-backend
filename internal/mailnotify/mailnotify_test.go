@@ -569,6 +569,11 @@ func TestErasedPersonIsNotWrittenFor(t *testing.T) {
 	if _, ok, err := mailnotify.LockPerson(ctx, f.db.Pool, ece); err != nil || ok {
 		t.Fatalf("%v %v", ok, err)
 	}
+	// A choice written after the erasure (its request passed Own before)
+	// makes no row again.
+	if _, err := f.prefs.Put(ctx, ece, mailnotify.ModeOff, f.clock); !errors.Is(err, mail.ErrNoActiveAddress) {
+		t.Fatalf("put after erasure: %v", err)
+	}
 	f.clock = time.Date(2026, 12, 4, 5, 0, 0, 0, time.UTC)
 	f.tick(mailnotify.Report{Digests: true, People: 3})
 	var left int
