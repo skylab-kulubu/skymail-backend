@@ -216,6 +216,15 @@ func TestQuoted(t *testing.T) {
 	if !strings.Contains(b.Content, "Satır 1\n&lt;b&gt;değil&lt;/b&gt;") || !strings.Contains(b.Content, "&gt; eski &lt;x&gt;") || strings.Contains(b.Content, "<b>değil") {
 		t.Fatalf("text: %s", b.Content)
 	}
+	// A saved draft's body as info@ has it (ticket 24): a whole document,
+	// the quote at the end of its body.
+	doc := `<html><head><meta charset="utf-8"></head><body dir="ltr"><p>İyi günler</p></BODY></html>`
+	if b := Quoted(graph.ItemBody{ContentType: "html", Content: doc}, "<hr>Q"); b.Content != `<html><head><meta charset="utf-8"></head><body dir="ltr"><p>İyi günler</p><hr>Q</BODY></html>` {
+		t.Fatalf("a document: %s", b.Content)
+	}
+	if got := lastBodyEnd("<p>İ</p></body></body x>"); got != len("<p>İ</p></body>") || lastBodyEnd("<bod") != -1 || lastBodyEnd("") != -1 {
+		t.Fatalf("lastBodyEnd: %d", got)
+	}
 	huge := &graph.ItemBody{ContentType: "html", Content: "<p>" + strings.Repeat("a", maxQuote+1) + "</p>"}
 	for name, body := range map[string]*graph.ItemBody{"too long to quote": huge, "too long to read": nil} {
 		if q := QuoteOf(o, body); len(q) > 1000 || !strings.Contains(q, "alıntılanmadı") || !strings.Contains(q, "Kimden") {
