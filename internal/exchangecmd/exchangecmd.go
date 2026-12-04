@@ -131,13 +131,18 @@ func operationOf(cloudType string) (Operation, bool) {
 	return "", false
 }
 
-// CommandLifetime is how long a command may be applied: the worker refuses
-// one older (ReasonExpired), so a remove taken back late from the DLQ
-// cannot take off an address that was given again meanwhile.
+// CommandLifetime is how long a command may be applied: the worker applies
+// nothing older and answers nothing (as for a command no longer live, 410;
+// the backend's sweeper marks it expired), so a remove taken back late from
+// the DLQ cannot take off an address that was given again meanwhile.
 const CommandLifetime = 3 * time.Hour
 
-// Why a command failed for good (the failed result's reason). Anything
-// else the worker meets is transient and tried again.
+// Why a command failed for good (the failed result's reason): only what is
+// about the address or the command itself. Anything else the worker meets
+// is transient and tried again, then goes to the DLQ (an alarm): the
+// session, the configuration (the mailbox not found, the change outside the
+// write scope, a cmdlet or parameter the role lacks), SkyMail's API,
+// throttling.
 const (
 	// ReasonAddressInUse: another recipient in the tenant has the address.
 	ReasonAddressInUse = "address_in_use"
@@ -148,22 +153,15 @@ const (
 	// the mailbox's domain, or a reserved name, or Exchange refused its form
 	// or domain.
 	ReasonInvalidAlias = "invalid_alias"
-	// ReasonExpired: the command's expires_at passed before it was applied.
-	ReasonExpired = "expired"
-	// ReasonForbidden: the change is outside the worker's write scope.
-	ReasonForbidden = "forbidden"
-	// ReasonMailboxNotFound: Exchange has no such mailbox.
-	ReasonMailboxNotFound = "mailbox_not_found"
 	// ReasonRejected: the command could not be read (a field missing or
-	// malformed), its record is not the command (another operation or
-	// version), or Exchange refused the change for another lasting reason.
+	// malformed), or its record is not the command (another operation or
+	// version).
 	ReasonRejected = "rejected"
 )
 
 // Reasons are every failed result's reason, in a stable order.
 var Reasons = []string{
-	ReasonAddressInUse, ReasonPrimaryAddress, ReasonInvalidAlias, ReasonExpired,
-	ReasonForbidden, ReasonMailboxNotFound, ReasonRejected,
+	ReasonAddressInUse, ReasonPrimaryAddress, ReasonInvalidAlias, ReasonRejected,
 }
 
 // ResultNamespace is the UUIDv5 namespace of the results' ids:

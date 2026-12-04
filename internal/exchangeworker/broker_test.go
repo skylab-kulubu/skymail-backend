@@ -151,9 +151,13 @@ func TestBroker(t *testing.T) {
 		if r := result(c); r.Outcome != exchangecmd.OutcomeFailed || r.Reason != exchangecmd.ReasonAddressInUse {
 			t.Fatalf("%+v", r)
 		}
+		// Out of date: applied nowhere, answered with nothing (the
+		// backend's sweeper marks it expired); the next result is the
+		// next command's.
 		c = send(exchangecmd.OperationRemove, "ayse@yildizskylab.com", time.Now().Add(-time.Second))
-		if r := result(c); r.Reason != exchangecmd.ReasonExpired || r.Operation != exchangecmd.OperationRemove {
-			t.Fatalf("%+v", r)
+		next := send(exchangecmd.OperationAdd, "exchange-fail-invalid-alias.ayse@yildizskylab.com", later)
+		if r := result(next); r.CommandID != next.ID || r.Reason != exchangecmd.ReasonInvalidAlias {
+			t.Fatalf("%+v (the expired %s answered?)", r, c.ID)
 		}
 	})
 

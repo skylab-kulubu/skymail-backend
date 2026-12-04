@@ -43,6 +43,9 @@ func TestMain(m *testing.M) {
 //	hang      ready, then never answers
 //	die       ready, then exits on the first request
 //	refuse    not ready: auth
+//	badcert   not ready: the certificate, pwsh calling it permanent
+//	strict    ready; refuses add with forbidden and remove with
+//	          address_in_use, both called permanent by pwsh
 //	envcheck  ready only when the session line has the credentials and the
 //	          environment holds none of the worker's secrets
 func fakePwsh(mode string) int {
@@ -62,6 +65,9 @@ func fakePwsh(mode string) int {
 	switch mode {
 	case "refuse":
 		say(map[string]any{"ready": false, "class": "auth", "permanent": false})
+		return 1
+	case "badcert":
+		say(map[string]any{"ready": false, "class": "certificate", "permanent": true})
 		return 1
 	case "envcheck":
 		for _, name := range []string{"RABBITMQ_PASSWORD", exchangeworker.ClientSecretEnv, exchangeworker.KeyEnv, exchangeworker.CertEnv} {
@@ -89,6 +95,14 @@ func fakePwsh(mode string) int {
 		case "die":
 			return 3
 		}
+		if mode == "strict" {
+			class := "forbidden"
+			if req.Op == "remove" {
+				class = "address_in_use"
+			}
+			say(map[string]any{"id": req.ID, "ok": false, "class": class, "permanent": true})
+			continue
+		}
 		fmt.Println("noise for " + req.Alias)
 		say(map[string]any{"id": "not-this-one", "ok": true})
 		res := map[string]any{"id": req.ID, "ok": true}
@@ -99,8 +113,6 @@ func fakePwsh(mode string) int {
 		case "remove":
 			res["already"] = !aliases[req.Alias]
 			delete(aliases, req.Alias)
-		case "has":
-			res["present"] = aliases[req.Alias]
 		}
 		say(res)
 	}
@@ -222,10 +234,6 @@ func TestPwshBridge(t *testing.T) {
 				t.Fatalf("add %d: %v %v", i, already, err)
 			}
 		}
-		res, err := p.Do(ctx, exchangeworker.Request{Op: "has", Alias: "kagan.kivanc@yildizskylab.com"})
-		if err != nil || !res.Present {
-			t.Fatalf("has: %+v %v", res, err)
-		}
 		if already, err := p.Apply(ctx, exchangecmd.OperationRemove, "kagan.kivanc@yildizskylab.com"); err != nil || already {
 			t.Fatalf("remove: %v %v", already, err)
 		}
@@ -277,6 +285,23 @@ func TestPwshBridge(t *testing.T) {
 		_, err = p.Apply(ctx, exchangecmd.OperationRemove, "kagan@yildizskylab.com")
 		if class, _ := opClass(t, err); class != exchangeworker.ClassSessionLost || log.count("exchange_session_up") != 2 {
 			t.Fatalf("%s, %d sessions", class, log.count("exchange_session_up"))
+		}
+	})
+
+	t.Run("only a failure about the address is permanent, whatever pwsh says", func(t *testing.T) {
+		log := &logs{}
+		bad := fakeBridge(t, "badcert", log, 5*time.Second)
+		if class, permanent := opClass(t, bad.Open(ctx)); class != exchangeworker.ClassCertificate || permanent {
+			t.Fatalf("session: %s %v", class, permanent)
+		}
+		p := fakeBridge(t, "strict", log, 5*time.Second)
+		_, err := p.Apply(ctx, exchangecmd.OperationAdd, "kagan@yildizskylab.com")
+		if class, permanent := opClass(t, err); class != exchangeworker.ClassForbidden || permanent {
+			t.Fatalf("forbidden: %s %v", class, permanent)
+		}
+		_, err = p.Apply(ctx, exchangecmd.OperationRemove, "kagan@yildizskylab.com")
+		if class, permanent := opClass(t, err); class != exchangecmd.ReasonAddressInUse || !permanent {
+			t.Fatalf("address_in_use: %s %v", class, permanent)
 		}
 	})
 
@@ -379,20 +404,17 @@ func TestExchangeScript(t *testing.T) {
 			t.Fatalf("%s %s: already %v, class %q permanent %v", step.op, step.address, already, class, permanent)
 		}
 	}
-	for op, want := range map[string]string{"probe_param": exchangeworker.ClassParameterNotFound, "read": ""} {
-		_, err := p.Do(ctx, exchangeworker.Request{Op: op})
-		class := ""
-		if err != nil {
-			class, _ = opClass(t, err)
-		}
-		if class != want {
-			t.Fatalf("%s: %q", op, class)
-		}
+	// prova's probes: a parameter the role lacks is refused before
+	// Exchange; a write to another mailbox is refused by the write scope
+	// (or the mailbox is not found): transient, never a result.
+	_, err := p.Do(ctx, exchangeworker.Request{Op: "probe_param", Target: "nobody.at.all@yildizskylab.com"})
+	if class, permanent := opClass(t, err); class != exchangeworker.ClassParameterNotFound || permanent {
+		t.Fatalf("probe_param: %q %v", class, permanent)
 	}
-	for target, want := range map[string]string{"other@yildizskylab.com": exchangeworker.ForbiddenClass, "nobody@yildizskylab.com": exchangecmd.ReasonMailboxNotFound} {
+	for target, want := range map[string]string{"other@yildizskylab.com": exchangeworker.ClassForbidden, "nobody@yildizskylab.com": exchangeworker.ClassMailboxNotFound} {
 		_, err := p.Do(ctx, exchangeworker.Request{Op: "probe_other_write", Target: target})
-		if class, _ := opClass(t, err); class != want {
-			t.Fatalf("%s: %q", target, class)
+		if class, permanent := opClass(t, err); class != want || permanent {
+			t.Fatalf("%s: %q %v", target, class, permanent)
 		}
 	}
 	noAddress(t, log.text(), "kagan", "inuse", "throttle")

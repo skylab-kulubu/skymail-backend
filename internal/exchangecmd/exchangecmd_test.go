@@ -185,7 +185,7 @@ func TestResultRoundTrip(t *testing.T) {
 func TestResultIDIsTheCommands(t *testing.T) {
 	c := command(exchangecmd.OperationAdd)
 	a := exchangecmd.Done(c, false, time.Now())
-	b := exchangecmd.Failed(c, exchangecmd.ReasonExpired, time.Now().Add(time.Hour))
+	b := exchangecmd.Failed(c, exchangecmd.ReasonInvalidAlias, time.Now().Add(time.Hour))
 	if a.ID() != b.ID() || a.ID() == c.ID || a.ID().Version() != 5 {
 		t.Fatalf("%s %s", a.ID(), b.ID())
 	}

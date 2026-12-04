@@ -272,6 +272,11 @@ jobs:
           set -euo pipefail
           docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
             "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.10') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+          # The package managers the image carries come with the pinned
+          # PowerShell alone (under $PSHOME), as the exchange module does:
+          # nothing installed from elsewhere. Their versions go to the log.
+          docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
+            "\$m = @(Get-Module -ListAvailable PowerShellGet, PackageManagement, ExchangeOnlineManagement); \$m | ForEach-Object { '{0} {1} {2}' -f \$_.Name, \$_.Version, \$_.ModuleBase }; \$out = @(\$m | Where-Object { -not \$_.ModuleBase.StartsWith(\$PSHOME) }); if (\$out.Count -gt 0) { Write-Error 'a module outside PSHOME'; exit 1 }; if (@(\$m | Where-Object Name -eq 'ExchangeOnlineManagement').Count -ne 1) { Write-Error 'ExchangeOnlineManagement not exactly once'; exit 1 }"
           out=$(docker run --rm -i -e EXO_APP_ID=app -e EXO_ORGANIZATION=example.onmicrosoft.com \
             -e EXCHANGE_MAILBOX=info@example.com -e PROVA_OTHER_MAILBOX=other@example.com \
             skymail-exchange-worker:check prova </dev/null || true)
@@ -287,7 +292,8 @@ jobs:
           openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/key.pem" -out "$dir/cert.pem" -days 1 -subj /CN=check 2>/dev/null
           jq -nc --rawfile c "$dir/cert.pem" --rawfile k "$dir/key.pem" \
             '{certificate: $c, key: $k, app_id: "app", organization: "example.onmicrosoft.com", mailbox: "info@yildizskylab.com"}' > "$dir/in"
-          printf '%s\n' '{"id":"1","op":"add","alias":"check.one@yildizskylab.com"}' '{"id":"2","op":"probe_param"}' >> "$dir/in"
+          printf '%s\n' '{"id":"1","op":"add","alias":"check.one@yildizskylab.com"}' '{"id":"2","op":"add","alias":"check.one@yildizskylab.com"}' \
+            '{"id":"3","op":"probe_param","target":"nobody.at.all@yildizskylab.com"}' >> "$dir/in"
           rc=0
           got=$(docker run --rm -i \
             -v "$PWD/internal/exchangeworker/testdata/ExchangeOnlineManagement:/opt/microsoft/powershell/7/Modules/ExchangeOnlineManagement:ro" \
@@ -297,8 +303,9 @@ jobs:
           echo "exchange.ps1 exit $rc"
           test "$rc" = 0
           grep -qx '{"ready":true}' <<<"$got"
-          grep -q '"id":"1"' <<<"$got" && grep -q '"already":false' <<<"$got"
-          grep -q '"class":"parameter_not_found"' <<<"$got"
+          grep '"id":"1"' <<<"$got" | grep -q '"already":false'
+          grep '"id":"2"' <<<"$got" | grep -q '"already":true'
+          grep '"id":"3"' <<<"$got" | grep -q '"class":"parameter_not_found"'
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
   # have passed.
