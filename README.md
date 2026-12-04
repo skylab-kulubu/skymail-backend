@@ -664,7 +664,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## Katkı
 
-- Her değişiklik main'e PR'la girer; doğrudan push yok. Zorunlu denetim `gate`; `CODEOWNERS` her dosyayı `@yustyy`'ye bağlar. PR'lar squash ile birleşir.
+- Her değişiklik main'e PR'la girer; doğrudan push yok. Zorunlu denetim `gate`; kod sahibi `.github/CODEOWNERS`'ta. PR'lar squash ile birleşir.
 - Dal adları işe göre: `bilet-<no>-<konu>`, `feat/<konu>`, `fix/<konu>`.
 - Commit ve PR başlıkları Türkçe, kısa, bileti anar (ör. "Kutu boyutu: günlük ölçüm, %80 alarmı, YK'ya posta (bilet 20)"). Kod yorumları İngilizce.
 - skynotify-backend'den kopyalanan ya da uyarlanan dosyanın başındaki kaynak commit ve telif satırı korunur; yeni kopyada `THIRD_PARTY_NOTICES.md`'ye eklenir.
