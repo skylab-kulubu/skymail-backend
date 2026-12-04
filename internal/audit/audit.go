@@ -6,6 +6,7 @@ package audit
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -24,6 +25,8 @@ type Entry struct {
 	Target string
 	// The rest, as JSON; nil is {}.
 	Details map[string]any
+	// At is when it happened; the zero time is the database's now().
+	At time.Time
 }
 
 // Write adds e to the log within tx.
@@ -40,8 +43,12 @@ func Write(ctx context.Context, tx pgx.Tx, e Entry) error {
 	if e.Actor != System {
 		actor = &e.Actor
 	}
+	var at *time.Time
+	if !e.At.IsZero() {
+		at = &e.At
+	}
 	_, err = tx.Exec(ctx,
-		`INSERT INTO audit_log (actor_sub, action, target, details) VALUES ($1, $2, $3, $4)`,
-		actor, e.Action, e.Target, raw)
+		`INSERT INTO audit_log (actor_sub, action, target, details, at) VALUES ($1, $2, $3, $4, coalesce($5, now()))`,
+		actor, e.Action, e.Target, raw, at)
 	return err
 }
