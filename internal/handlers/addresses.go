@@ -348,7 +348,7 @@ func (h *Addresses) Suggest(c fiber.Ctx) error {
 // ConfirmExchange godoc
 //
 //	@Summary		Say the alias is in Exchange
-//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.
+//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -383,6 +383,27 @@ func (h *Addresses) ConfirmExchange(c fiber.Ctx) error {
 	})
 }
 
+// RetryExchange godoc
+//
+//	@Summary		Send the address's Exchange command again
+//	@Description	EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage.
+//	@Tags			Addresses
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			address	path		string	true	"The club address"	example(kagan.kivanc@yildizskylab.com)
+//	@Success		200		{object}	addresses.Address
+//	@Failure		400		{object}	apperrors.Problem	"address.invalid"
+//	@Failure		401		{object}	apperrors.Problem
+//	@Failure		403		{object}	apperrors.Problem
+//	@Failure		404		{object}	apperrors.Problem	"address.not_found"
+//	@Failure		409		{object}	apperrors.Problem	"address.exchange_manual, address.exchange_in_progress, address.no_exchange_work"
+//	@Router			/v1/addresses/{address}/exchange-retry [post]
+func (h *Addresses) RetryExchange(c fiber.Ctx) error {
+	return h.change(c, func(who, address string) (addresses.Address, error) {
+		return h.store.RetryExchange(c.Context(), who, address, h.now())
+	})
+}
+
 // Release godoc
 //
 //	@Summary		Release an address
@@ -407,7 +428,7 @@ func (h *Addresses) Release(c fiber.Ctx) error {
 // RequestRemoval godoc
 //
 //	@Summary		Ask for the alias to be taken off Exchange
-//	@Description	For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.
+//	@Description	For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -428,7 +449,7 @@ func (h *Addresses) RequestRemoval(c fiber.Ctx) error {
 // ConfirmRemoved godoc
 //
 //	@Summary		Say the alias is off Exchange
-//	@Description	released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. Written to the audit log. Needs skymail:manage.
+//	@Description	released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -449,7 +470,7 @@ func (h *Addresses) ConfirmRemoved(c fiber.Ctx) error {
 // Cancel godoc
 //
 //	@Summary		Cancel a pending assignment
-//	@Description	A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. Written to the audit log. Needs skymail:manage.
+//	@Description	A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Security		BearerAuth
 //	@Param			address	path	string	true	"The club address"	example(kagan.kivanc@yildizskylab.com)

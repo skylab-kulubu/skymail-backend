@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
 // The two transitions the person is told of (ticket 35; Yusuf, 2026-12-03):
@@ -70,6 +71,39 @@ func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string,
 		return nil
 	}
 	return enqueueNotice(ctx, tx, NoticeReleased, current.Address, owner, period, now)
+}
+
+// The Exchange side of the transitions (hub ticket 10; exchange.go): in
+// EXCHANGE_ALIAS_MODE=auto each writes the command the alias needs, in the
+// transition's transaction; in manual none.
+
+// becamePending is an address becoming pending (assigned; given again from
+// removed, or with its removal asked for): the alias is to be added.
+func becamePending(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	return enqueueCommand(ctx, tx, address, exchangecmd.OperationAdd, now)
+}
+
+// removalAsked is YK asking for a released or available address's alias to
+// be taken off.
+func removalAsked(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	return enqueueCommand(ctx, tx, address, exchangecmd.OperationRemove, now)
+}
+
+// pendingTakenBack is a pending assignment taken back (DELETE, the Erasure
+// command): cancelExchange.
+func pendingTakenBack(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	return cancelExchange(ctx, tx, address, now)
+}
+
+// confirmedIn and confirmedOff are confirm-exchange's and confirm-removed's
+// transitions, by hand or by the worker's result: the commands still on
+// their way are settled (settleLive).
+func confirmedIn(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	return settleLive(ctx, tx, address, exchangecmd.OperationAdd, now)
+}
+
+func confirmedOff(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
+	return settleLive(ctx, tx, address, exchangecmd.OperationRemove, now)
 }
 
 // releaseDrafts is the one place the decision on a released owner's drafts

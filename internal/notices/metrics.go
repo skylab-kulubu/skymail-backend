@@ -50,11 +50,35 @@ type Metrics struct {
 	db      *pgxpool.Pool
 	now     func() time.Time
 	sending bool
+	// others are SkyMail's other outboxes on the same families.
+	others []OutboxSource
 
 	mu         sync.Mutex
 	givenUp    map[[2]string]int64
 	readErrors int64
 	lastRead   time.Time
+}
+
+// OutboxSource is another of SkyMail's outboxes on the skylab_outbox_* families
+// (Prometheus' text format takes one TYPE line per family, so one writer
+// writes them all): the Exchange commands (exchange_commands, kind add or
+// remove; hub ticket 10).
+type OutboxSource struct {
+	// Name is the outbox label; Kinds the kinds written from the start.
+	Name  string
+	Kinds []string
+	// Pending reads the outbox at now: its rows waiting, by kind, and the
+	// age of the oldest.
+	Pending func(ctx context.Context, now time.Time) (Pending, error)
+	// Active says its rows are being sent: only then is their age written
+	// (an alarm over 3600 s).
+	Active bool
+}
+
+// WithOutbox writes o on the families too.
+func (m *Metrics) WithOutbox(o OutboxSource) *Metrics {
+	m.others = append(m.others, o)
+	return m
 }
 
 // NewMetrics counts the notices queued in db (nil: none); sending says the
@@ -115,9 +139,19 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 	}
 	var b strings.Builder
 	if m.db != nil {
-		ctx, cancel := context.WithTimeout(ctx, pendingTimeout)
-		p, err := PendingOf(ctx, m.db, m.now())
-		cancel()
+		// Every outbox: the notices' and the others', read now.
+		outboxes := append([]OutboxSource{{Name: Outbox, Kinds: metricsKinds, Active: m.sending,
+			Pending: func(ctx context.Context, now time.Time) (Pending, error) { return PendingOf(ctx, m.db, now) }}}, m.others...)
+		read := make([]Pending, len(outboxes))
+		var err error
+		for i, o := range outboxes {
+			ctx, cancel := context.WithTimeout(ctx, pendingTimeout)
+			read[i], err = o.Pending(ctx, m.now())
+			cancel()
+			if err != nil {
+				break
+			}
+		}
 		m.mu.Lock()
 		if err != nil {
 			m.readErrors++
@@ -126,23 +160,35 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 		}
 		m.mu.Unlock()
 		if err == nil {
-			kinds := slices.Clone(metricsKinds)
-			for kind := range p.Count {
-				if !slices.Contains(kinds, kind) {
-					kinds = append(kinds, kind)
+			kindsOf := func(o OutboxSource, p Pending) []string {
+				kinds := slices.Clone(o.Kinds)
+				for kind := range p.Count {
+					if !slices.Contains(kinds, kind) {
+						kinds = append(kinds, kind)
+					}
+				}
+				slices.Sort(kinds)
+				return kinds
+			}
+			b.WriteString("# HELP skylab_outbox_pending Rows of an outbox waiting to go, by kind: notices to people for SkyNotify (address_notices; not sent, not given up), Exchange commands not yet published (exchange_commands).\n# TYPE skylab_outbox_pending gauge\n")
+			for i, o := range outboxes {
+				for _, kind := range kindsOf(o, read[i]) {
+					fmt.Fprintf(&b, "skylab_outbox_pending{outbox=%q,kind=%q} %d\n", o.Name, kind, read[i].Count[kind])
 				}
 			}
-			slices.Sort(kinds)
-			b.WriteString("# HELP skylab_outbox_pending Notices to people waiting to go to SkyNotify, by kind (not sent, not given up).\n# TYPE skylab_outbox_pending gauge\n")
-			for _, kind := range kinds {
-				fmt.Fprintf(&b, "skylab_outbox_pending{outbox=%q,kind=%q} %d\n", Outbox, kind, p.Count[kind])
-			}
-			if m.sending {
-				// Without SKYNOTIFY_URL nothing sends: the queue waits by
-				// design, its age is no alarm.
-				b.WriteString("# HELP skylab_outbox_oldest_pending_seconds How long the oldest waiting notice of each kind has waited since it was queued (over 3600: the alarm; given up after 72 h, a new mail notice after 12 h). Only while the worker sends.\n# TYPE skylab_outbox_oldest_pending_seconds gauge\n")
-				for _, kind := range kinds {
-					fmt.Fprintf(&b, "skylab_outbox_oldest_pending_seconds{outbox=%q,kind=%q} %d\n", Outbox, kind, int64(p.Oldest[kind]/time.Second))
+			header := false
+			for i, o := range outboxes {
+				// An outbox nothing sends (the notices without
+				// SKYNOTIFY_URL) waits by design: its age is no alarm.
+				if !o.Active {
+					continue
+				}
+				if !header {
+					b.WriteString("# HELP skylab_outbox_oldest_pending_seconds How long the oldest waiting row of each kind has waited since it was queued (over 3600: the alarm; a notice is given up after 72 h, a new mail notice after 12 h; an Exchange command expires after 3 h). Only while the outbox is sent.\n# TYPE skylab_outbox_oldest_pending_seconds gauge\n")
+					header = true
+				}
+				for _, kind := range kindsOf(o, read[i]) {
+					fmt.Fprintf(&b, "skylab_outbox_oldest_pending_seconds{outbox=%q,kind=%q} %d\n", o.Name, kind, int64(read[i].Oldest[kind]/time.Second))
 				}
 			}
 		}

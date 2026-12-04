@@ -2,6 +2,7 @@ package exchangeworker_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
 
 // asyncAPIExample is one example of a message of a document.
@@ -155,5 +157,46 @@ func sameMessage(t *testing.T, ex asyncAPIExample, msg amqp.Publishing) {
 	}
 	if !reflect.DeepEqual(body, payload) || !reflect.DeepEqual(headers, ex.Headers) {
 		t.Fatalf("%s %s: the code makes\n%v\n%s\nthe document says\n%v\n%s", ex.Message, ex.Name, headers, msg.Body, ex.Headers, ex.Payload)
+	}
+}
+
+// The consumer-driven side: the commands the backend's own document sends
+// (asyncapi.json, sendAliasCommands) go through the worker's decoder, their
+// records (as GET /v1/exchange-commands/{id} gives them) name the address,
+// and the worker applies them.
+func TestBackendCommandsAreReadByTheWorker(t *testing.T) {
+	examples := examplesOf(t, "../../asyncapi.json", "sendAliasCommands")
+	if len(examples) != 2 {
+		t.Fatalf("%d command examples", len(examples))
+	}
+	h := newHarness(t)
+	h.worker = exchangeworker.NewWorker(events.Config{}, h.claims, "yildizskylab.com", h.fake,
+		h.results, h.retries, h.metrics, exchangeworker.Options{Now: func() time.Time { return h.now }, Logf: h.log.logf})
+	for _, ex := range examples {
+		e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: "application/json", Headers: asTable(ex.Headers)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := exchangecmd.DecodeCommand(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.claims.Put(exchangecmd.Claim{ID: c.ID, Operation: c.Operation, Address: "ad.soyad@yildizskylab.com", Version: c.Version})
+	}
+	// The examples' commands expire at 15:00 on the day of the examples.
+	h.now = time.Date(2026, 12, 4, 12, 0, 1, 0, time.UTC)
+	for _, ex := range examples {
+		h.results.msgs, h.order = nil, nil
+		h.worker.Handle(context.Background(), amqp.Delivery{
+			Acknowledger: &acker{order: &h.order}, Exchange: exchangecmd.CommandExchange,
+			Headers: asTable(ex.Headers), ContentType: "application/json", Body: ex.Payload,
+		})
+		r := h.result(t)
+		if r.Outcome == exchangecmd.OutcomeFailed {
+			t.Fatalf("%s: %+v", ex.Name, r)
+		}
+	}
+	if h.fake.Has("ad.soyad@yildizskylab.com") {
+		t.Fatal("added, then removed: still there")
 	}
 }

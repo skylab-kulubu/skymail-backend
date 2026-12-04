@@ -162,6 +162,12 @@ jobs:
         run: |
           npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
           node scripts/asyncapi/check.cjs asyncapi.json exchange-worker/asyncapi.json
+          # The Exchange commands and results both ways (consumer-driven,
+          # e-skylab's contracts.cjs rule): the backend's commands against
+          # the worker's receive, the worker's results against the
+          # backend's receive, and each receive example against the send.
+          node scripts/asyncapi/pair.cjs asyncapi.json#sendAliasCommands exchange-worker/asyncapi.json#receiveAliasCommands
+          node scripts/asyncapi/pair.cjs exchange-worker/asyncapi.json#sendAliasResults asyncapi.json#receiveAliasResults
           node scripts/asyncapi/upstream.cjs contracts/producers.json
 
       # internal/events is core-backend's consumer, copied: it must be what
