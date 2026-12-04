@@ -1,6 +1,6 @@
 # Üçüncü taraf bildirimleri
 
-Bu depodaki bazı dosyalar [skylab-kulubu/skynotify-backend](https://github.com/skylab-kulubu/skynotify-backend) deposunun `de5251439eeb2f0346735f8fa058c0c80e4eee57` commit'inden kopyalanmış ya da uyarlanmıştır. Her birinin başında kaynağı ve telif satırı yazar. O dosyalar aşağıdaki MIT lisansı altındadır:
+Bu depodaki bazı dosyalar [skylab-kulubu/skynotify-backend](https://github.com/skylab-kulubu/skynotify-backend) deposunun `de5251439eeb2f0346735f8fa058c0c80e4eee57` commit'inden (hesap silme ucu ve token doğrulayıcısı `dffbfcf87ea996de32e4b08a9e26e61c916f272d` commit'inden) kopyalanmış ya da uyarlanmıştır. Her birinin başında kaynağı ve telif satırı yazar. O dosyalar aşağıdaki MIT lisansı altındadır:
 
 ```text
 MIT License

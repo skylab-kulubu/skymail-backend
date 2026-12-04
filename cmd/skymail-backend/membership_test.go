@@ -7,9 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
+	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
@@ -60,6 +62,9 @@ func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, 
 		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
 		// SKYMAIL_CLUB_EMAIL_SYNC=off: the outbox fills, nothing is called.
 		ClubEmailMetrics: clubemail.NewMetrics(clubemail.ModeOff, db.Pool, now),
+		// core's Erasure command: a person's token is refused (403) like
+		// everywhere else without a role.
+		AccountErasure: handlers.NewAccountErasure(erasure.NewService(db.Pool, members, nil, now, zerolog.Nop()), erasureTokens{}),
 	})
 	return client{t: t, app: app}, store, db
 }
@@ -193,6 +198,13 @@ func TestAnAddressOpensOnlyTheOwnersOwnRoutes(t *testing.T) {
 	}
 	tried := sweepRoutes(t, c, subPlain, func(key, path string, status int, body string) {
 		if path == "/v1/me" || strings.HasPrefix(path, "/v1/me/") {
+			return
+		}
+		// core's Erasure command answers in the contract's codes.
+		if strings.HasPrefix(path, "/v1/account-erasures/") {
+			if status != 403 || !strings.Contains(body, "erasure_forbidden") {
+				t.Errorf("%s with an address and no role: %d %s", key, status, body)
+			}
 			return
 		}
 		if status != 403 || !strings.Contains(body, "server.forbidden") {

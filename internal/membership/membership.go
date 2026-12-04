@@ -1,7 +1,9 @@
 // Package membership asks core who the owners of club addresses are (core
 // docs/club-members.md): whether a person may be given an address, and
-// every night whether the owners of active addresses still are Members
-// (ticket 35; the club e-mail design, ADR-0100's 2026-12-03 addendum).
+// every hour whether the owners of active addresses still are Members
+// (ticket 35; the club e-mail design, ADR-0100's 2026-12-03 addendum;
+// hourly since ticket 20, the RabbitMQ review's S3: a departure reaches
+// SkyMail within the hour, not the next night, until an event wakes it).
 package membership
 
 import (
@@ -72,32 +74,26 @@ func Check(ctx context.Context, r Resolver, sub string) (addresses.Membership, e
 	return Of(answers[0]), nil
 }
 
-// The nightly check's schedule: it runs once a day, the first tick after
-// RunHour (Turkey time) that finds it has not run since; a run core does
-// not answer is tried again at the next tick.
+// The check's schedule: it runs once an hour, the first tick in an hour
+// that finds it has not run in it (every owner, in one run: a whole round
+// each time); a run core does not answer is tried again at the next tick.
+// An owner is one question in a hundred to core (POST /v1/members/resolve
+// takes core.MaxResolve at a time): a few hundred owners are a handful of
+// calls an hour, far inside core's 60 a minute.
 const (
 	// JobName is the check's row in job_runs.
 	JobName = "membership"
 	// LockName names the session advisory lock a run holds: with several
 	// tasks, one runs.
 	LockName = "skymail-backend membership"
-	// RunHour is when the day's run is due, in Turkey (UTC+3 all year).
-	RunHour = 4
-	// TickInterval is how often a task looks whether the day's run is due.
+	// TickInterval is how often a task looks whether the hour's run is due.
 	TickInterval = 15 * time.Minute
 )
 
-var turkey = time.FixedZone("TRT", 3*60*60)
-
-// DueSince is when the run of the day now is in became due: RunHour of
-// today in Turkey; the zero time before it.
+// DueSince is when the run of the hour now is in became due: the hour's
+// start (Turkey is UTC+3 all year, so its hours start with UTC's).
 func DueSince(now time.Time) time.Time {
-	day := now.In(turkey)
-	due := time.Date(day.Year(), day.Month(), day.Day(), RunHour, 0, 0, 0, turkey)
-	if now.Before(due) {
-		return time.Time{}
-	}
-	return due
+	return now.Truncate(time.Hour)
 }
 
 // Mode is SKYMAIL_MEMBERSHIP_CHECK: off (no check), dry-run (core is asked
@@ -120,7 +116,7 @@ type Config struct {
 }
 
 // ConfigFromEnv reads SKYMAIL_MEMBERSHIP_CHECK (default dry-run: the first
-// nights only count) and SKYMAIL_MEMBERSHIP_MAX_RELEASES (a whole number,
+// runs only count, until YK has seen their numbers) and SKYMAIL_MEMBERSHIP_MAX_RELEASES (a whole number,
 // 0 or more); anything else stops startup.
 func ConfigFromEnv(value func(string) string) (Config, error) {
 	cfg := Config{Mode: ModeDryRun}
@@ -178,7 +174,7 @@ type Report struct {
 // OutcomeHeld is a release the brake did not apply.
 const OutcomeHeld = "release_held"
 
-// Job is the nightly membership check.
+// Job is the hourly membership check.
 type Job struct {
 	db      *pgxpool.Pool
 	store   *addresses.Store
@@ -197,7 +193,7 @@ func NewJob(db *pgxpool.Pool, store *addresses.Store, core Resolver, now func() 
 }
 
 // runName is the run's row in job_runs: a dry run's is its own, so turning
-// the check on the same day still runs it.
+// the check on in the same hour still runs it.
 func (j *Job) runName() string {
 	if j.cfg.Mode == ModeDryRun {
 		return JobName + ":" + string(ModeDryRun)
@@ -205,7 +201,7 @@ func (j *Job) runName() string {
 	return JobName
 }
 
-// Run ticks every interval until ctx ends: the day's check when it is due.
+// Run ticks every interval until ctx ends: the hour's check when it is due.
 func (j *Job) Run(ctx context.Context, interval time.Duration) {
 	if j.cfg.Mode == ModeOff {
 		return
@@ -220,15 +216,15 @@ func (j *Job) Run(ctx context.Context, interval time.Duration) {
 		switch {
 		case err != nil:
 			j.logger.Warn().Str("event", "membership_check_failed").Str("error", err.Error()).
-				Msg("the nightly membership check did not run through; nothing core did not answer for was changed, it is tried again")
+				Msg("the membership check did not run through; nothing core did not answer for was changed, it is tried again")
 		case ran && report.Held:
 			j.logger.Error().Str("event", "membership_check_held").Str("mode", string(report.Mode)).Int("asked", report.Asked).
 				Int("releases", report.Releases).Int("limit", report.Limit).Interface("outcomes", report.Outcomes).
-				Msg("the nightly membership check would release more addresses than its limit: none was released (SKYMAIL_MEMBERSHIP_MAX_RELEASES lets a meant cleanup through)")
+				Msg("the membership check would release more addresses than its limit: none was released (SKYMAIL_MEMBERSHIP_MAX_RELEASES lets a meant cleanup through)")
 		case ran:
 			j.logger.Info().Str("event", "membership_check").Str("mode", string(report.Mode)).Int("asked", report.Asked).
 				Int("skipped", report.Skipped).Int("releases", report.Releases).Int("limit", report.Limit).
-				Interface("outcomes", report.Outcomes).Msg("nightly membership check")
+				Interface("outcomes", report.Outcomes).Msg("membership check")
 		}
 		select {
 		case <-ctx.Done():
@@ -238,10 +234,11 @@ func (j *Job) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Tick runs the day's check when it is due and has not run yet, holding
-// the check's lock; ran is false when it was not due, already ran, the
-// check is off or another task holds the lock. A run the brake held counts
-// as the day's run.
+// Tick runs the hour's check when it is due and has not run yet, holding
+// the check's lock; ran is false when it already ran this hour, the check
+// is off or another task holds the lock. A run the brake held counts as the
+// hour's run (the next hour asks again, and holds again until the limit is
+// raised or core's answers change).
 func (j *Job) Tick(ctx context.Context) (ran bool, report Report, err error) {
 	if j.cfg.Mode == ModeOff {
 		return false, report, nil
@@ -412,8 +409,8 @@ func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var b strings.Builder
-	fmt.Fprintf(&b, "# HELP skymail_membership_check_mode 1 for the nightly membership check's mode.\n# TYPE skymail_membership_check_mode gauge\nskymail_membership_check_mode{mode=%q} 1\n", string(m.mode))
-	b.WriteString("# HELP skymail_membership_check_runs_total The nightly membership check's runs on this task, by result (ok, dry_run, held: more releases than the limit, none applied; failed).\n# TYPE skymail_membership_check_runs_total counter\n")
+	fmt.Fprintf(&b, "# HELP skymail_membership_check_mode 1 for the hourly membership check's mode.\n# TYPE skymail_membership_check_mode gauge\nskymail_membership_check_mode{mode=%q} 1\n", string(m.mode))
+	b.WriteString("# HELP skymail_membership_check_runs_total The hourly membership check's runs on this task, by result (ok, dry_run, held: more releases than the limit, none applied; failed).\n# TYPE skymail_membership_check_runs_total counter\n")
 	for _, result := range []string{"ok", "dry_run", "held", "failed"} {
 		fmt.Fprintf(&b, "skymail_membership_check_runs_total{result=%q} %d\n", result, m.runs[result])
 	}
