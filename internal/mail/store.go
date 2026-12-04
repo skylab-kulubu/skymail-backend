@@ -92,7 +92,9 @@ func (s *Store) KnownPerson(ctx context.Context, sub string) (bool, error) {
 // unless includeHidden (DK). mine marks what the view sent (a sent item it
 // sees as its own send; the team's: every sent item it sees, info@ sent
 // it); a copy delivered back into info@ is received, even with the view's
-// address as From. assigned: given to someone (ticket 18). $1 is the view.
+// address as From. assigned: given to someone (ticket 18). access_at: when
+// the view got it (access.created_at, the database's clock; ticket 19's
+// notices). $1 is the view.
 func visible(includeHidden bool) string {
 	hidden := ` AND s.hidden_at IS NULL`
 	if includeHidden {
@@ -103,6 +105,7 @@ func visible(includeHidden bool) string {
 			m.to_recipients, m.cc_recipients, m.has_attachments, m.junk,
 			(m.direction = 'sent' AND (a.via IN ('sent', 'from') OR a.view = 'team')) AS mine,
 			a.via,
+			a.created_at AS access_at,
 			EXISTS (SELECT 1 FROM assignments g WHERE g.message_id = m.id AND ` + liveAssignment + `) AS assigned,
 			s.read_at IS NOT NULL AS read,
 			s.starred_at IS NOT NULL AS starred,

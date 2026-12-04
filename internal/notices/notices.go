@@ -9,6 +9,11 @@
 // is tried again; its Idempotency-Key (the address, the transition and its
 // version) keeps SkyNotify from sending it twice. The address stays as it
 // is whatever happens to its notice.
+//
+// The new mail notices (ticket 19, package mailnotify) go through the same
+// queue, worker and client: the person's daily digest, their instant notice
+// and YK's daily count of info@ / Sahipsiz, each with its variables (counts,
+// senders and subjects: never a body or an attachment).
 package notices
 
 import (
@@ -39,12 +44,40 @@ const (
 	TypeRemoved = "skymail.club-address-removed"
 )
 
-// TypeOf is the Notification type of a notice of kind (addresses.Notice…).
+// The new mail notices' kinds (address_notices.kind) and Notification types
+// (ticket 19; SkyNotify's Template seed, skynotify-frontend
+// emails/skymail-*.tsx): optional, e-mail only, the system lane. SkyMail
+// keeps the person's choice (mailnotify): a notice queued is one the person
+// asked for, sent with allowed_channels ["email"].
+const (
+	KindDigest     = "mail_digest"
+	KindNew        = "mail_new"
+	KindTeamDigest = "team_digest"
+
+	TypeDigest     = "skymail.digest"
+	TypeNew        = "skymail.new"
+	TypeTeamDigest = "skymail.team-digest"
+)
+
+// TypeOf is the Notification type of a notice of kind (addresses.Notice…,
+// Kind…).
 func TypeOf(kind string) string {
-	if kind == addresses.NoticeReleased {
+	switch kind {
+	case addresses.NoticeReleased:
 		return TypeRemoved
+	case KindDigest:
+		return TypeDigest
+	case KindNew:
+		return TypeNew
+	case KindTeamDigest:
+		return TypeTeamDigest
 	}
 	return TypeAdded
+}
+
+// isMail says kind is a new mail notice (ticket 19), not an address one.
+func isMail(kind string) bool {
+	return kind == KindDigest || kind == KindNew || kind == KindTeamDigest
 }
 
 // NotifyPath is SkyNotify's route for a service's Notification.
@@ -105,15 +138,41 @@ func FromEnv(value func(string) string, realmURL string) (*Client, error) {
 	return NewClient(base, core.ServiceTokens(value, realmURL, httpClient, time.Now), httpClient), nil
 }
 
-// Notice is one queued notice.
+// Notice is one queued notice. Address is an address notice's; Variables a
+// mail notice's (ticket 19).
 type Notice struct {
 	ID        int64
 	Key       string
 	Kind      string
 	Address   string
 	Owner     string
+	Variables map[string]any
 	CreatedAt time.Time
 	Attempts  int
+}
+
+// body is the Notification of n (docs/notifications.md): an address notice
+// is a required type with the address alone; a mail notice an optional type
+// the person asked for, its variables as queued.
+func body(n Notice) map[string]any {
+	if isMail(n.Kind) {
+		variables := n.Variables
+		if variables == nil {
+			variables = map[string]any{}
+		}
+		return map[string]any{
+			"type":       TypeOf(n.Kind),
+			"recipients": []map[string]any{{"sub": n.Owner, "allowed_channels": []string{"email"}}},
+			"variables":  variables,
+			"source":     map[string]string{"kind": TypeOf(n.Kind), "ref": n.Key},
+		}
+	}
+	return map[string]any{
+		"type":       TypeOf(n.Kind),
+		"recipients": []map[string]string{{"sub": n.Owner}},
+		"variables":  map[string]string{"ClubAddress": n.Address},
+		"source":     map[string]string{"kind": "skymail.club-address", "ref": n.Address},
+	}
 }
 
 // Send asks SkyNotify to send n: nil once it took it (or took it before:
@@ -123,16 +182,11 @@ func (c *Client) Send(ctx context.Context, n Notice) error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]any{
-		"type":       TypeOf(n.Kind),
-		"recipients": []map[string]string{{"sub": n.Owner}},
-		"variables":  map[string]string{"ClubAddress": n.Address},
-		"source":     map[string]string{"kind": "skymail.club-address", "ref": n.Address},
-	})
+	raw, err := json.Marshal(body(n))
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+NotifyPath, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+NotifyPath, bytes.NewReader(raw))
 	if err != nil {
 		return errors.New("notice: the request could not be built")
 	}
@@ -186,6 +240,9 @@ const (
 	// GiveUpAfter: a notice not sent this long after its transition is not
 	// sent (an old "added" or "removed" misleads more than it tells).
 	GiveUpAfter = 72 * time.Hour
+	// MailGiveUpAfter: a new mail notice not sent this long after it was
+	// queued is not sent (yesterday's digest tells less than today's).
+	MailGiveUpAfter = 12 * time.Hour
 	// lease is how long a claimed notice is the claiming task's: it is not
 	// claimed again before, by any task.
 	lease = 5 * time.Minute
@@ -258,21 +315,33 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 					WHERE e.owner_sub = d.owner_sub AND e.id < d.id AND e.sent_at IS NULL AND e.given_up_at IS NULL)
 			ORDER BY id LIMIT $3
 			FOR UPDATE SKIP LOCKED)
-		RETURNING id, idempotency_key, kind, address, owner_sub, created_at, attempts`,
+		RETURNING id, idempotency_key, kind, coalesce(address, ''), owner_sub, variables, created_at, attempts`,
 		now, now.Add(lease), batch)
 	if err != nil {
 		return result, err
 	}
 	notices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Notice, error) {
 		var n Notice
-		err := row.Scan(&n.ID, &n.Key, &n.Kind, &n.Address, &n.Owner, &n.CreatedAt, &n.Attempts)
-		return n, err
+		var variables []byte
+		if err := row.Scan(&n.ID, &n.Key, &n.Kind, &n.Address, &n.Owner, &variables, &n.CreatedAt, &n.Attempts); err != nil {
+			return n, err
+		}
+		if variables != nil {
+			if err := json.Unmarshal(variables, &n.Variables); err != nil {
+				return n, err
+			}
+		}
+		return n, nil
 	})
 	if err != nil {
 		return result, err
 	}
 	for _, n := range notices {
-		if now.Sub(n.CreatedAt) > GiveUpAfter {
+		giveUpAfter := GiveUpAfter
+		if isMail(n.Kind) {
+			giveUpAfter = MailGiveUpAfter
+		}
+		if now.Sub(n.CreatedAt) > giveUpAfter {
 			result.GivenUp++
 			if err := w.giveUp(ctx, n, "expired", now); err != nil {
 				return result, err
@@ -297,7 +366,10 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 		switch {
 		case err == nil:
 			result.Sent++
-			if _, err := w.db.Exec(ctx, `UPDATE address_notices SET sent_at = $2, last_error = NULL WHERE id = $1`, n.ID, w.now()); err != nil {
+			// Sent: a newer notice that gave it up while it went is wrong
+			// about it. Its variables are not kept.
+			if _, err := w.db.Exec(ctx, `UPDATE address_notices SET sent_at = $2, given_up_at = NULL, last_error = NULL, variables = NULL
+				WHERE id = $1`, n.ID, w.now()); err != nil {
 				return result, err
 			}
 		case errors.As(err, &refused) && refused.Permanent:
@@ -325,6 +397,6 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 }
 
 func (w *Worker) giveUp(ctx context.Context, n Notice, why string, now time.Time) error {
-	_, err := w.db.Exec(ctx, `UPDATE address_notices SET given_up_at = $2, last_error = $3 WHERE id = $1`, n.ID, now, why)
+	_, err := w.db.Exec(ctx, `UPDATE address_notices SET given_up_at = $2, last_error = $3, variables = NULL WHERE id = $1`, n.ID, now, why)
 	return err
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
@@ -89,6 +90,10 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid club e-mail sync configuration")
 	}
+	mailNoticesConfig, err := mailnotify.ConfigFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid new mail notices configuration")
+	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
 	var clubEmail *clubemail.Client
@@ -122,7 +127,7 @@ func main() {
 	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
 		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).
-		Str("club_email_sync", string(clubEmailConfig.Mode)).Msg("starting SkyMail")
+		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -201,6 +206,10 @@ func main() {
 		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
 
 	mailStore := mail.NewStore(db)
+	// New mail notices (ticket 19): each person's daily digest or instant
+	// notice and YK's daily count, queued for the notice worker above
+	// (SKYMAIL_MAIL_NOTICES; on by default).
+	go mailnotify.NewJob(db, mailStore, time.Now, log.Logger, mailNoticesConfig).Run(stop, mailnotify.TickInterval)
 	mailHandler := handlers.NewMail(mailStore, graphClient, addresses.Mailbox, imageproxy.New(), time.Now)
 	if names != nil {
 		mailHandler.WithNames(names)
@@ -214,6 +223,7 @@ func main() {
 		Mail:              mailHandler,
 		Send:              handlers.NewSend(sendService, mailStore),
 		Signatures:        handlers.NewSignatures(signature.NewStore(db), time.Now),
+		Preferences:       handlers.NewPreferences(mailnotify.NewStore(db), time.Now),
 		SendMetrics:       sendMetrics,
 		MembershipMetrics: membershipMetrics,
 		ClubEmailMetrics:  clubEmailMetrics,
