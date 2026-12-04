@@ -46,6 +46,7 @@ SOFTWARE.
 | `internal/migrations/runner.go` | `internal/migrations/runner.go` | uyarlama |
 | `internal/migrations/config.go` | `internal/migrations/config.go` | uyarlama |
 | `internal/middlewares/auth.go` | `internal/middlewares/auth.go` | uyarlama |
+| `internal/oidc/keyset.go` (`jsonWebKey.publicKey`) | `internal/erasuretoken/verifier.go` | uyarlama |
 | `internal/config/config.go` | `internal/config/config.go` | uyarlama |
 | `pkg/validator/validator.go` | `pkg/validator/validator.go` | uyarlama |
 | `cmd/skymail-backend/serve.go` | `serve.go` | uyarlama |

@@ -2,10 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -18,6 +15,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
+	"github.com/skylab-kulubu/skymail-backend/internal/oidc/oidctest"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -71,41 +69,32 @@ var (
 
 // bearer is an unsigned JWT for sub with its roles; fakeKeycloak accepts it
 // as the real one accepts a token it signed.
+// keycloak is the realm every test here shares: SkyMail verifies the tokens
+// it signs locally, against its published keys, as it does the real realm's.
+var keycloak = oidctest.StartRealm("e-skylab")
+
+// bearer is the Authorization header of sub's token: signed by the realm,
+// with their roles, for a person rolesOf lists; for anyone else a token
+// Keycloak never issued (the realm's key did not sign it).
 func bearer(t *testing.T, sub string) string {
 	t.Helper()
 	roles := []any{}
 	for _, r := range rolesOf[sub] {
 		roles = append(roles, r)
 	}
-	enc := func(v any) string {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return base64.RawURLEncoding.EncodeToString(raw)
-	}
-	claims := map[string]any{"sub": sub, "aud": "skymail", "azp": "skymail",
+	claims := map[string]any{"sub": sub, "aud": "skymail", "azp": "skymail", "name": "Test",
 		"resource_access": map[string]any{"skymail": map[string]any{"roles": roles}}}
-	return "Bearer " + enc(map[string]string{"alg": "none", "typ": "JWT"}) + "." + enc(claims) + "."
+	if _, ok := rolesOf[sub]; !ok {
+		return "Bearer " + keycloak.Forged(t, claims)
+	}
+	return "Bearer " + keycloak.Token(t, claims)
 }
 
+// fakeKeycloak is the shared realm's URL (KEYCLOAK_REALM_URL): its tokens'
+// iss, and where SkyMail reads its keys.
 func fakeKeycloak(t *testing.T) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		parts := strings.Split(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), ".")
-		var claims struct{ Sub string }
-		if len(parts) == 3 {
-			raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
-			_ = json.Unmarshal(raw, &claims)
-		}
-		if _, ok := rolesOf[claims.Sub]; !ok {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]string{"sub": claims.Sub, "name": "Test"})
-	}))
-	t.Cleanup(server.Close)
-	return server.URL + "/realms/e-skylab"
+	return keycloak.URL
 }
 
 type client struct {

@@ -5,16 +5,15 @@
 package middlewares
 
 import (
+	"errors"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/client"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/oidc"
 )
 
 // SkyMail's roles on its Keycloak client (SPEC §4; ADR-0076, ADR-0077).
@@ -46,9 +45,9 @@ type Caller struct {
 	Subject string   `json:"sub"`
 	Name    string   `json:"name,omitempty"`
 	Roles   []string `json:"roles"`
-	// FullName is the token's name claim alone, without Name's fallback to
-	// the username (which can be an e-mail address): what a message's From
-	// shows (ticket 15).
+	// FullName is the token's name alone (its name claim, else given_name
+	// and family_name), without Name's fallback to the username (which can
+	// be an e-mail address): what a message's From shows (ticket 15).
 	FullName string `json:"-"`
 }
 
@@ -61,92 +60,94 @@ func CallerOf(c fiber.Ctx) (Caller, bool) {
 	return caller, ok
 }
 
-// Auth authenticates /v1: Keycloak's userinfo must accept the bearer (it is
-// live and the realm's), its aud must name SkyMail's client (RFC 9068 §4: a
-// resource server takes only tokens issued for it; SkyMail is new, so there
-// is no log-only phase) and its azp must be that same client (the API is the
-// BFF's alone: a member's token from another full-scope client carries the
-// SkyMail roles and, through Keycloak's audience resolve, aud skymail too).
-// A SkyMail role is not needed to get in (ticket 35: any Member may have a
-// club address, and the address opens "Benim postalarım"); every other
-// route asks for its role (RequireAnyRole).
+// Auth authenticates /v1: the bearer must be an access token of the realm,
+// verified locally (internal/oidc: the signature against the realm's keys,
+// iss, exp, typ Bearer; no call to Keycloak per request), its aud must name
+// SkyMail's client (RFC 9068 §4: a resource server takes only tokens issued
+// for it; SkyMail is new, so there is no log-only phase) and its azp must be
+// that same client (the API is the BFF's alone: a member's token from
+// another full-scope client carries the SkyMail roles and, through
+// Keycloak's audience resolve, aud skymail too). A SkyMail role is not
+// needed to get in (ticket 35: any Member may have a club address, and the
+// address opens "Benim postalarım"); every other route asks for its role
+// (RequireAnyRole). The name and the roles are the token's claims.
 type Auth struct {
 	clientID string
-	realmURL string
-	client   *client.Client
+	tokens   *oidc.Verifier
 	logger   zerolog.Logger
 }
 
-// UserinfoTimeout bounds one userinfo call: a Keycloak that hangs answers the
-// caller 503 instead of holding the request.
-const UserinfoTimeout = 5 * time.Second
-
-// NewAuth checks tokens against realmURL and reads the roles on clientID.
+// NewAuth checks tokens of the realm at realmURL (their exact iss; its keys
+// at realmURL/protocol/openid-connect/certs) and reads the roles on
+// clientID.
 func NewAuth(clientID, realmURL string) *Auth {
+	logger := log.Logger.With().Str("service", "auth").Logger()
 	return &Auth{
 		clientID: clientID,
-		realmURL: strings.TrimRight(realmURL, "/"),
-		client:   client.New().SetTimeout(UserinfoTimeout),
-		logger:   log.Logger.With().Str("service", "auth").Logger(),
+		tokens: oidc.NewVerifier(oidc.Config{
+			Issuer: strings.TrimRight(realmURL, "/"),
+			OnKeysError: func(err error) {
+				// The keys held go on answering; a token with a key not
+				// held gets 503 until the realm answers again.
+				logger.Error().Err(err).Str("event", KeysUnavailableEvent).Msg("the realm's signing keys could not be read")
+			},
+		}),
+		logger: logger,
 	}
 }
 
-type userInfo struct {
-	Subject           string `json:"sub"`
-	Name              string `json:"name"`
-	PreferredUsername string `json:"preferred_username"`
-}
+// KeysUnavailableEvent is the event of the line written when the realm's
+// signing keys (JWKS) could not be read: at most once in ten seconds.
+const KeysUnavailableEvent = "v1_token_keys_unavailable"
 
 // Authenticate is the check: 401 for a missing, refused or foreign token
-// (another aud or another azp), 503 when Keycloak cannot be asked. A token
-// without a SkyMail role gets in with no roles.
+// (another aud or another azp), 503 when the token's key is not held and the
+// realm cannot be asked for it. A token without a SkyMail role gets in with
+// no roles.
 func (a *Auth) Authenticate(c fiber.Ctx) error {
 	header := c.Get(fiber.HeaderAuthorization)
 	if !strings.HasPrefix(header, "Bearer ") || len(header) == len("Bearer ") {
 		c.Set(fiber.HeaderWWWAuthenticate, "Bearer")
 		return apperrors.ErrUnauthorized
 	}
-	token := header[len("Bearer "):]
-	info, err := a.userinfo(token)
+	claims, err := a.tokens.Verify(c.Context(), header[len("Bearer "):])
+	if errors.Is(err, oidc.ErrKeysUnavailable) {
+		// The caller's token may be good; we could not check it.
+		return apperrors.ErrServiceUnavailable
+	}
 	if err != nil {
-		return err
-	}
-	claims := jwt.MapClaims{}
-	// Keycloak's userinfo has just checked the signature, issuer and expiry;
-	// the claims are read, not verified again.
-	if _, _, err := jwt.NewParser().ParseUnverified(token, claims); err != nil {
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}
-	if sub, _ := claims["sub"].(string); sub != info.Subject {
+	if !claims.HasAudience(a.clientID) {
+		a.logger.Warn().Str("event", AudienceMissingEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token aud does not name SkyMail")
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}
-	if audience, err := claims.GetAudience(); err != nil || !slices.Contains(audience, a.clientID) {
-		azp, _ := claims["azp"].(string)
-		if azp == "" {
-			azp = "none"
-		}
-		a.logger.Warn().Str("event", AudienceMissingEvent).Str("azp", azp).Msg("v1 token aud does not name SkyMail")
+	if claims.AuthorizedParty != a.clientID {
+		a.logger.Warn().Str("event", ForeignClientEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token was not issued to SkyMail's client")
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}
-	if azp, _ := claims["azp"].(string); azp != a.clientID {
-		if azp == "" {
-			azp = "none"
-		}
-		a.logger.Warn().Str("event", ForeignClientEvent).Str("azp", azp).Msg("v1 token was not issued to SkyMail's client")
-		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
-		return apperrors.ErrUnauthorized
-	}
-	roles := skymailRoles(clientRoles(claims, a.clientID))
-	fullName := strings.TrimSpace(info.Name)
+	fullName := claims.FullName()
 	name := fullName
 	if name == "" {
-		name = strings.TrimSpace(info.PreferredUsername)
+		name = strings.TrimSpace(claims.String("preferred_username"))
 	}
-	c.Locals(callerKey, Caller{Subject: info.Subject, Name: name, Roles: roles, FullName: fullName})
+	c.Locals(callerKey, Caller{
+		Subject:  claims.Subject,
+		Name:     name,
+		Roles:    skymailRoles(claims.ClientRoles(a.clientID)),
+		FullName: fullName,
+	})
 	return c.Next()
+}
+
+func orNone(azp string) string {
+	if azp == "" {
+		return "none"
+	}
+	return azp
 }
 
 // RequireAnyRole lets through a caller with one of roles; 403 otherwise.
@@ -163,52 +164,6 @@ func RequireAnyRole(roles ...string) fiber.Handler {
 		}
 		return apperrors.ErrForbidden
 	}
-}
-
-// userinfo asks Keycloak whether the bearer is live and whose it is.
-func (a *Auth) userinfo(token string) (userInfo, error) {
-	req := a.client.R()
-	req.AddHeader(fiber.HeaderAuthorization, "Bearer "+token)
-	req.SetURL(a.realmURL + "/protocol/openid-connect/userinfo")
-	req.SetMethod(fiber.MethodGet)
-	resp, err := req.Send()
-	if err != nil {
-		// The caller's token may be good; we could not ask.
-		a.logger.Error().Err(err).Msg("identity provider unreachable")
-		return userInfo{}, apperrors.ErrServiceUnavailable
-	}
-	defer resp.Close()
-	// Keycloak answers an expired or revoked token with 401 and an empty
-	// body: read the status before the body.
-	switch status := resp.StatusCode(); {
-	case status == fiber.StatusUnauthorized, status == fiber.StatusForbidden:
-		return userInfo{}, apperrors.ErrUnauthorized
-	case status < 200 || status > 299:
-		a.logger.Error().Int("status", status).Msg("unexpected userinfo status")
-		return userInfo{}, apperrors.ErrServiceUnavailable
-	}
-	var info userInfo
-	if err := resp.JSON(&info); err != nil {
-		a.logger.Error().Err(err).Msg("userinfo body could not be read")
-		return userInfo{}, apperrors.ErrStatusInternalServer
-	}
-	if info.Subject == "" {
-		return userInfo{}, apperrors.ErrUnauthorized
-	}
-	return info, nil
-}
-
-func clientRoles(claims jwt.MapClaims, clientID string) []string {
-	access, _ := claims["resource_access"].(map[string]any)
-	ofClient, _ := access[clientID].(map[string]any)
-	raw, _ := ofClient["roles"].([]any)
-	roles := make([]string, 0, len(raw))
-	for _, r := range raw {
-		if s, ok := r.(string); ok {
-			roles = append(roles, s)
-		}
-	}
-	return roles
 }
 
 // skymailRoles keeps SkyMail's own roles, in Roles' order, each once.
