@@ -8,9 +8,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/coreevents"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 )
 
@@ -29,7 +29,7 @@ type coreEventsRun struct {
 // their person by the membership check's rule (membership.Job.Person). On,
 // it needs CORE_URL (members): without it no person can be asked, and SkyMail
 // does not start.
-func startCoreEvents(ctx context.Context, config events.Config, db *pgxpool.Pool, store *addresses.Store,
+func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Pool, store *addresses.Store,
 	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics,
 	more ...events.Subscription) *coreEventsRun {
 	logf := eventsLogf
@@ -45,7 +45,11 @@ func startCoreEvents(ctx context.Context, config events.Config, db *pgxpool.Pool
 	}
 	job := membership.NewJob(db, store, members, time.Now, log.Logger, membershipConfig, membershipMetrics)
 	run.handler = coreevents.NewHandler(job, time.Now, logf)
-	run.consumer = events.NewConsumer(config, records, events.Options{Logf: logf})
+	consumer, err := events.NewConsumer(config.Broker, records, events.Options{RetryExchange: retryExchange, Logf: logf})
+	if err != nil {
+		log.Fatal().Err(err).Msg("core's member events")
+	}
+	run.consumer = consumer
 	if err := run.consumer.Subscribe(run.handler.Subscription()); err != nil {
 		log.Fatal().Err(err).Msg("core's member events")
 	}

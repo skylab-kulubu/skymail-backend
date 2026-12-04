@@ -1,13 +1,13 @@
 // retriesOf, routingKeyOf ve retryCopy skylab-kulubu/core-backend@8e1db17b
-// internal/events/retry.go'daki aynı adlı işlevlerden uyarlanmıştır (SkyMail'in kopyası
-// internal/events'te; işçinin yeniden deneme exchange'i ayrı olduğu için burada,
+// internal/events/retry.go'daki aynı adlı işlevlerden uyarlanmıştır (bugün skykit-go/events'te,
+// dışa kapalı; işçinin yeniden deneme exchange'i ayrı olduğu için burada,
 // başlıklar ve sayım kuralı aynı: events.RetryCountHeader, events.RetryRoutingKeyHeader).
 
 package exchangeworker
 
 import (
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 )
 
 // Delayed retries, the events consumer's rule with the worker's own
