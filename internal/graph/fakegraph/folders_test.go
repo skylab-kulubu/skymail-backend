@@ -87,6 +87,37 @@ func TestMailboxSize(t *testing.T) {
 		}
 	})
 
+	t.Run("a list refusing $expand (400): listed again without it, each folder's own GET", func(t *testing.T) {
+		fake.ListRejectsExpand(true)
+		defer fake.ListRejectsExpand(false)
+		before := len(fake.Requests())
+		got, err := client.MailboxSize(ctx, info)
+		message := int64(len("abc") + len("<p>1234</p>") + 1000)
+		if err != nil || got.Bytes != message+5_000+7_000+11_000 || got.Folders != 10 || got.Unsized != 0 {
+			t.Fatalf("%+v %v", got, err)
+		}
+		var withExpand, without, sized int
+		for _, r := range fake.Requests()[before:] {
+			switch {
+			case strings.HasSuffix(r.Path, "/mailFolders") || strings.HasSuffix(r.Path, "/childFolders"):
+				if r.Query.Get("$expand") != "" {
+					withExpand++
+				} else {
+					without++
+				}
+			case strings.Contains(r.Path, "/mailFolders/"):
+				sized++
+				if r.Query.Get("$expand") != expand {
+					t.Fatalf("expand %q", r.Query.Get("$expand"))
+				}
+			}
+		}
+		// One refused list; the top level and two child lists without it.
+		if withExpand != 1 || without != 3 || sized != 10 {
+			t.Fatalf("lists with $expand %d, without %d, folders read alone %d", withExpand, without, sized)
+		}
+	})
+
 	t.Run("a folder without its size: counted, the sum a lower bound", func(t *testing.T) {
 		fake.Unsized(archive)
 		got, err := client.MailboxSize(ctx, info)

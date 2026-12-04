@@ -93,8 +93,10 @@ type Server struct {
 	folders []*folder
 	unsized map[string]bool
 	// listNoSizes: folder lists do not expand the size property (each
-	// folder's own GET still does).
-	listNoSizes bool
+	// folder's own GET still does). listRejectsExpand: a folder list asked
+	// to $expand is refused (400), as Graph may for a collection.
+	listNoSizes       bool
+	listRejectsExpand bool
 	// graphLikeIDs: new attachments get ids as Graph's are, base64 with
 	// "+", "/" and "=" in them.
 	graphLikeIDs bool
@@ -135,6 +137,13 @@ func (s *Server) ListNoSizes(on bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.listNoSizes = on
+}
+
+// ListRejectsExpand makes a folder list asked to $expand answer 400.
+func (s *Server) ListRejectsExpand(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listRejectsExpand = on
 }
 
 // sizeProperty is folder f's PidTagMessageSizeExtended as Graph answers an
@@ -192,6 +201,10 @@ func (s *Server) folderBytes(f *folder) int64 {
 // next link ($skiptoken: how many were answered before).
 func (s *Server) listFolders(w http.ResponseWriter, r *http.Request, parent string) {
 	q := r.URL.Query()
+	if s.listRejectsExpand && q.Get("$expand") != "" {
+		graphError(w, http.StatusBadRequest, "BadRequest", "Query option 'Expand' is not allowed.")
+		return
+	}
 	hidden := q.Get("includeHiddenFolders") == "true"
 	all := s.allFolders()
 	var list []map[string]any

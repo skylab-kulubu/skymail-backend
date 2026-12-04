@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -82,46 +83,16 @@ var ErrTooManyFolders = errors.New("graph: more folders than SkyMail reads")
 // A folder gone between listing and reading is skipped.
 func (c *Client) MailboxSize(ctx context.Context, mailbox string) (MailboxSize, error) {
 	var out MailboxSize
-	q := url.Values{}
-	q.Set("includeHiddenFolders", "true")
-	q.Set("$top", "100")
-	q.Set("$select", "id,childFolderCount")
-	q.Set("$expand", expandSize)
-	queue := []string{c.user(mailbox) + "/mailFolders?" + q.Encode()}
-	var listed []listedFolder
-	for len(queue) > 0 {
-		link := queue[0]
-		queue = queue[1:]
-		for link != "" {
-			if !strings.HasPrefix(link, c.base+"/") {
-				return out, ErrForeignLink
-			}
-			raw, err := c.get(ctx, link, maxMeta, "")
-			if errors.Is(err, ErrGone) {
-				// A folder whose children were listed is gone.
-				break
-			}
-			if err != nil {
-				return out, err
-			}
-			var page folderPage
-			if err := json.Unmarshal(raw, &page); err != nil {
-				return out, errors.New("graph: a folder page that is not JSON")
-			}
-			for _, f := range page.Folders {
-				if f.ID == "" || f.Type == searchFolderType {
-					continue
-				}
-				listed = append(listed, f)
-				if len(listed) > MaxFolders {
-					return out, ErrTooManyFolders
-				}
-				if f.ChildFolderCount > 0 {
-					queue = append(queue, c.user(mailbox)+"/mailFolders/"+url.PathEscape(f.ID)+"/childFolders?"+q.Encode())
-				}
-			}
-			link = page.Next
-		}
+	listed, err := c.listFolders(ctx, mailbox, true)
+	var refused *Error
+	if errors.As(err, &refused) && refused.Status == http.StatusBadRequest {
+		// $expand on a folder collection is not in Graph's documentation:
+		// refused, the lists go again without it, and each folder's own GET
+		// (the documented form) reads its size.
+		listed, err = c.listFolders(ctx, mailbox, false)
+	}
+	if err != nil {
+		return out, err
 	}
 	for _, f := range listed {
 		size, ok := sizeOf(f.Properties)
@@ -144,6 +115,56 @@ func (c *Client) MailboxSize(ctx context.Context, mailbox string) (MailboxSize, 
 		out.Bytes += size
 	}
 	return out, nil
+}
+
+// listFolders lists every mail folder of mailbox, hidden ones and child
+// folders included, search folders left out; with expand, the lists carry
+// each folder's size.
+func (c *Client) listFolders(ctx context.Context, mailbox string, expand bool) ([]listedFolder, error) {
+	q := url.Values{}
+	q.Set("includeHiddenFolders", "true")
+	q.Set("$top", "100")
+	q.Set("$select", "id,childFolderCount")
+	if expand {
+		q.Set("$expand", expandSize)
+	}
+	queue := []string{c.user(mailbox) + "/mailFolders?" + q.Encode()}
+	var listed []listedFolder
+	for len(queue) > 0 {
+		link := queue[0]
+		queue = queue[1:]
+		for link != "" {
+			if !strings.HasPrefix(link, c.base+"/") {
+				return nil, ErrForeignLink
+			}
+			raw, err := c.get(ctx, link, maxMeta, "")
+			if errors.Is(err, ErrGone) {
+				// A folder whose children were listed is gone.
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			var page folderPage
+			if err := json.Unmarshal(raw, &page); err != nil {
+				return nil, errors.New("graph: a folder page that is not JSON")
+			}
+			for _, f := range page.Folders {
+				if f.ID == "" || f.Type == searchFolderType {
+					continue
+				}
+				listed = append(listed, f)
+				if len(listed) > MaxFolders {
+					return nil, ErrTooManyFolders
+				}
+				if f.ChildFolderCount > 0 {
+					queue = append(queue, c.user(mailbox)+"/mailFolders/"+url.PathEscape(f.ID)+"/childFolders?"+q.Encode())
+				}
+			}
+			link = page.Next
+		}
+	}
+	return listed, nil
 }
 
 // folderSize is folder id's PidTagMessageSizeExtended; ok is false when
