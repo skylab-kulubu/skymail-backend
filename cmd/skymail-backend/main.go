@@ -257,11 +257,18 @@ func main() {
 	if names != nil {
 		mailHandler.WithNames(names)
 	}
+	// The address list names the owners, and YK searches the Members to
+	// give an address to (ticket 25), both from core; without CORE_URL the
+	// list comes without names and the search is 503.
+	addressHandler := handlers.NewAddresses(addressStore, time.Now).WithMembers(members)
+	if names != nil {
+		addressHandler.WithNames(names).WithSearch(names.Client())
+	}
 	app := newApp(appDeps{
 		Auth:               middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:          readiness,
 		TrustedProxies:     trustedProxies,
-		Addresses:          handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
+		Addresses:          addressHandler,
 		ReaderMetrics:      readerMetrics,
 		Mail:               mailHandler,
 		Send:               handlers.NewSend(sendService, mailStore),
