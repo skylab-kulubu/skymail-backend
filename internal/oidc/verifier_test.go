@@ -422,8 +422,8 @@ func TestKeycloakDownWithNoKeys(t *testing.T) {
 }
 
 // Keycloak down (closed) after its keys were read: tokens signed with them
-// still verify, long after KeysMaxAge, and Keycloak is asked at most once in
-// KeysMinRefresh meanwhile.
+// still verify after KeysMaxAge, up to KeysMaxStale, and Keycloak is asked at
+// most once in KeysMinRefresh meanwhile.
 func TestKeycloakDownKeepsTheCachedKeys(t *testing.T) {
 	r := newRealm(t, rsaJWK("k1", rsaKey))
 	c := &clock{now: startOfTheTests}
@@ -450,16 +450,95 @@ func TestKeycloakDownKeepsTheCachedKeys(t *testing.T) {
 	if !failed {
 		t.Fatal("the fetch against the closed server did not fail")
 	}
-	// A day on, still: the keys held answer.
-	c.add(24 * time.Hour)
-	if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); err != nil {
-		t.Fatalf("a day on: %v", err)
-	}
-	wait(v)
 	// A kid not held cannot be judged while Keycloak is down: 503, not 401.
 	c.add(KeysMinRefresh)
 	if _, err := v.Verify(ctx, signRS(t, "k2", otherRSA, claimsAt(r, c.Now()))); !errors.Is(err, ErrKeysUnavailable) {
 		t.Fatalf("unknown kid with Keycloak down: %v", err)
+	}
+	wait(v)
+}
+
+// The keys held answer for KeysMaxStale after their last read, no longer:
+// then, with Keycloak still down, every token is 503 (and Keycloak is asked
+// once in KeysMinRefresh); once it is back, the keys are read again.
+func TestCachedKeysAnswerForAnHourAtMost(t *testing.T) {
+	r := newRealm(t, rsaJWK("k1", rsaKey))
+	c := &clock{now: startOfTheTests}
+	v := verifierFor(r, c)
+	ctx := context.Background()
+	if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); err != nil {
+		t.Fatal(err)
+	}
+	r.set(func(r *realm) { r.status = http.StatusServiceUnavailable })
+
+	c.add(KeysMaxStale - time.Second)
+	if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); err != nil {
+		t.Fatalf("just under an hour: %v", err)
+	}
+	wait(v)
+	c.add(time.Second)
+	for i := 0; i < 3; i++ {
+		if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); !errors.Is(err, ErrKeysUnavailable) {
+			t.Fatalf("an hour on, Keycloak down: %v", err)
+		}
+	}
+	// The first read and the background one; past the hour the gap after
+	// the failed background read still holds.
+	if got := r.fetches(); got != 2 {
+		t.Fatalf("%d fetches", got)
+	}
+	// A day on, still down: the token waits for a read, which fails: 503.
+	c.add(24 * time.Hour)
+	if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); !errors.Is(err, ErrKeysUnavailable) {
+		t.Fatalf("a day on, Keycloak down: %v", err)
+	}
+	if got := r.fetches(); got != 3 {
+		t.Fatalf("%d fetches a day on", got)
+	}
+	// Keycloak back: the next read restores the keys.
+	r.set(func(r *realm) { r.status = 0 })
+	c.add(KeysMinRefresh)
+	if _, err := v.Verify(ctx, signRS(t, "k1", rsaKey, claimsAt(r, c.Now()))); err != nil {
+		t.Fatalf("Keycloak back: %v", err)
+	}
+}
+
+// Only signing keys count, and a JWK's alg, when it has one, must be the
+// token's: an encryption key (use enc) is never one; an RSA key labelled
+// RS384 checks no RS256 signature; a JWK without alg checks one of its type.
+func TestPublishedKeysUseAndAlg(t *testing.T) {
+	enc := rsaJWK("enc", otherRSA)
+	enc["use"] = "enc"
+	rs384 := rsaJWK("rs384", otherRSA)
+	rs384["alg"] = "RS384"
+	noAlg := rsaJWK("no-alg", rsaKey)
+	delete(noAlg, "alg")
+	noUse := rsaJWK("no-use", rsaKey)
+	delete(noUse, "use")
+	r := newRealm(t, enc, rs384, noAlg, noUse, ecJWK("ec-no-alg", "P-256", ecKey))
+	c := &clock{now: startOfTheTests}
+	v := verifierFor(r, c)
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name  string
+		token string
+		want  error
+	}{
+		{"an encryption key", signRS(t, "enc", otherRSA, claimsAt(r, c.Now())), ErrInvalidToken},
+		{"an RS384 key for RS256", signRS(t, "rs384", otherRSA, claimsAt(r, c.Now())), ErrInvalidToken},
+		{"an RSA key without alg", signRS(t, "no-alg", rsaKey, claimsAt(r, c.Now())), nil},
+		{"an RSA key without use", signRS(t, "no-use", rsaKey, claimsAt(r, c.Now())), nil},
+		{"an EC key without alg", signES(t, "ec-no-alg", jwt.SigningMethodES256, ecKey, claimsAt(r, c.Now())), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := v.Verify(ctx, tc.token)
+			if tc.want == nil && err != nil || tc.want != nil && !errors.Is(err, tc.want) {
+				t.Fatalf("err %v, want %v", err, tc.want)
+			}
+		})
+	}
+	if got := r.fetches(); got != 1 {
+		t.Fatalf("%d fetches", got)
 	}
 }
 

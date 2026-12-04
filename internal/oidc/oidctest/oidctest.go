@@ -2,8 +2,9 @@
 // Go modülü kurulunca oraya taşınacak (iki kopya o gün silinir).
 
 // Package oidctest stands in for a Keycloak realm in tests: it publishes its
-// signing key at /realms/<name>/protocol/openid-connect/certs, as Keycloak
-// does, and signs access tokens with it (RS256).
+// signing key at /realms/<name>/protocol/openid-connect/certs and its
+// discovery document at /realms/<name>/.well-known/openid-configuration, as
+// Keycloak does, and signs access tokens with it (RS256).
 package oidctest
 
 import (
@@ -33,10 +34,11 @@ type Realm struct {
 	URL    string
 	server *httptest.Server
 
-	mu      sync.Mutex
-	key     int
-	down    bool
-	fetches int
+	mu        sync.Mutex
+	key       int
+	down      bool
+	fetches   int
+	published string
 }
 
 // NewRealm starts a realm that t's end stops.
@@ -52,7 +54,23 @@ func NewRealm(t testing.TB, name string) *Realm {
 func StartRealm(name string) *Realm {
 	r := &Realm{}
 	certs := "/realms/" + name + "/protocol/openid-connect/certs"
+	discovery := "/realms/" + name + "/.well-known/openid-configuration"
 	r.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Path == discovery {
+			r.mu.Lock()
+			down, issuer := r.down, r.published
+			r.mu.Unlock()
+			if down {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			if issuer == "" {
+				issuer = r.URL
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": r.URL + "/protocol/openid-connect/certs"})
+			return
+		}
 		if req.URL.Path != certs {
 			http.NotFound(w, req)
 			return
@@ -79,7 +97,15 @@ func StartRealm(name string) *Realm {
 // Close stops the realm's server.
 func (r *Realm) Close() { r.server.Close() }
 
-// SetDown makes the realm's JWKS answer 503 (down) or its keys again.
+// PublishIssuer makes the discovery document name issuer instead of the
+// realm's URL ("" for the URL again): a realm reached under another name.
+func (r *Realm) PublishIssuer(issuer string) {
+	r.mu.Lock()
+	r.published = issuer
+	r.mu.Unlock()
+}
+
+// SetDown makes the realm's JWKS and discovery answer 503 (down) or again.
 func (r *Realm) SetDown(down bool) {
 	r.mu.Lock()
 	r.down = down
