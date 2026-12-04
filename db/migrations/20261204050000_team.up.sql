@@ -22,8 +22,10 @@ ALTER TABLE message_states ADD COLUMN updated_by text;
 -- taking the assignment back takes the ones inherited from it. A leaver's messages given to a successor (POST
 -- /v1/team/reassign) are assignments of that reassignment
 -- (reassignment_id), and its revoke takes back exactly those. Account
--- erasure (ticket 20) deletes the erased person's rows and nulls
--- assigned_by.
+-- erasure (ticket 20) deletes the erased person's assignments and the
+-- reassignments they left or took over, and puts the Silinmiş kullanıcı
+-- placeholder in assigned_by and revoked_by (and message_states.updated_by)
+-- where they did it (core's placeholder: null is SkyMail itself here).
 --
 -- reassignments: who gave whose mail to whom, when; revoked_at once it was
 -- taken back.

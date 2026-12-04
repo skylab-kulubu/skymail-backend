@@ -520,7 +520,7 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 	s.logger.Warn().Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
 	s.metrics.count(result)
 	if draftID != "" {
-		if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteMessage(ctx, s.mailbox, draftID) }); err != nil {
+		if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteDraft(ctx, s.mailbox, draftID) }); err != nil {
 			s.logger.Warn().Str("event", "send_draft_left").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the failed send's draft was not deleted")
 			s.metrics.draftLeft()
 		}

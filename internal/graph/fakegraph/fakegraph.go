@@ -484,6 +484,18 @@ func (s *Server) Deliver(in Inbound) string {
 	return s.add(m, s.attachmentsOf(in.Attachments))
 }
 
+// Remove takes an item out of the mailbox, as someone deleting it for good
+// in Outlook; false when there is none.
+func (s *Server) Remove(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[id]; !ok {
+		return false
+	}
+	delete(s.items, id)
+	return true
+}
+
 // Move puts an item in another well-known folder; its id stays (immutable
 // ids).
 func (s *Server) Move(id, folder string) bool {
@@ -735,6 +747,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, id string, rest
 	case len(rest) == 0 && r.Method == http.MethodPatch:
 		s.patch(w, r, it)
 	case len(rest) == 0 && r.Method == http.MethodDelete:
+		// Someone deleting it in Outlook (the tests): gone. SkyMail deletes
+		// only drafts, with permanentDelete.
+		delete(s.items, id)
+		w.WriteHeader(http.StatusNoContent)
+	case len(rest) == 1 && rest[0] == "permanentDelete" && r.Method == http.MethodPost:
+		// Recoverable Items' purges: out of the mailbox's folders.
 		delete(s.items, id)
 		w.WriteHeader(http.StatusNoContent)
 	case len(rest) == 1 && rest[0] == "send" && r.Method == http.MethodPost:

@@ -115,6 +115,20 @@ func newFakeSkyNotify(t *testing.T) *fakeSkyNotify {
 	return f
 }
 
+// internal is SkyMail's own key of the notice SkyNotify was sent under the
+// wire key wire; the wire key itself names nobody (ticket 20).
+func (f *fixture) internal(wire string) string {
+	f.t.Helper()
+	if strings.Contains(wire, ayse) || strings.Contains(wire, ece) || !strings.HasPrefix(wire, "skymail:") {
+		f.t.Fatalf("the key SkyNotify keeps names someone: %q", wire)
+	}
+	var key string
+	if err := f.db.Pool.QueryRow(context.Background(), `SELECT idempotency_key FROM address_notices WHERE 'skymail:' || wire_key = $1`, wire).Scan(&key); err != nil {
+		f.t.Fatalf("%q: %v", wire, err)
+	}
+	return key
+}
+
 func (f *fakeSkyNotify) take() []notification {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -314,7 +328,7 @@ func TestDigests(t *testing.T) {
 		t.Fatalf("%d sent: %+v", len(got), by)
 	}
 	d, ok := by[notices.TypeDigest+" "+ayse]
-	if !ok || d.Key != "skymail:digest:"+ayse+":2026-12-04" {
+	if !ok || f.internal(d.Key) != "skymail:digest:"+ayse+":2026-12-04" {
 		t.Fatalf("Ayşe's digest: %+v", by)
 	}
 	if variable[int](t, d, "UnreadCount") != 6 || variable[int](t, d, "NewCount") != 6 || variable[string](t, d, "MailUrl") != "https://mail.example" {
@@ -412,7 +426,7 @@ func TestDigests(t *testing.T) {
 		var keys []string
 		for _, n := range got {
 			if n.Type == notices.TypeDigest {
-				keys = append(keys, n.Key)
+				keys = append(keys, f.internal(n.Key))
 			}
 		}
 		if len(keys) != 1 || keys[0] != "skymail:digest:"+ayse+":2026-12-08" {
@@ -435,7 +449,7 @@ func TestInstant(t *testing.T) {
 	f.tick(mailnotify.Report{Instant: 1})
 	got := f.send()
 	if len(got) != 1 || got[0].Type != notices.TypeNew || got[0].Recipients[0].Sub != ece || variable[int](t, got[0], "NewCount") != 1 ||
-		!strings.HasPrefix(got[0].Key, "skymail:new:"+ece+":") {
+		!strings.HasPrefix(f.internal(got[0].Key), "skymail:new:"+ece+":") {
 		t.Fatalf("%+v", got)
 	}
 

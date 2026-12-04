@@ -160,7 +160,17 @@ type Notice struct {
 	Variables map[string]any
 	CreatedAt time.Time
 	Attempts  int
+	// Wire is what SkyNotify keeps of the notice: a random id of its own
+	// (address_notices.wire_key), the Idempotency-Key and the source's ref
+	// SkyMail sends. Key names the person or the address and stays in
+	// SkyMail (its own dedup, deleted with the person's account): SkyNotify
+	// keeps a notification's key and source for good, and its account
+	// erasure does not reach them (ticket 20).
+	Wire string
 }
+
+// WireKey is what SkyNotify is given for n: "skymail:<random id>".
+func (n Notice) WireKey() string { return "skymail:" + n.Wire }
 
 // body is the Notification of n (docs/notifications.md): an address notice
 // is a required type with the address alone; a mail notice an optional type
@@ -175,20 +185,24 @@ func body(n Notice) map[string]any {
 			"type":       TypeOf(n.Kind),
 			"recipients": []map[string]any{{"sub": n.Owner, "allowed_channels": []string{"email"}}},
 			"variables":  variables,
-			"source":     map[string]string{"kind": TypeOf(n.Kind), "ref": n.Key},
+			"source":     map[string]string{"kind": TypeOf(n.Kind), "ref": n.WireKey()},
 		}
 	}
 	return map[string]any{
 		"type":       TypeOf(n.Kind),
 		"recipients": []map[string]string{{"sub": n.Owner}},
 		"variables":  map[string]string{"ClubAddress": n.Address},
-		"source":     map[string]string{"kind": "skymail.club-address", "ref": n.Address},
+		"source":     map[string]string{"kind": "skymail.club-address", "ref": n.WireKey()},
 	}
 }
 
 // Send asks SkyNotify to send n: nil once it took it (or took it before:
 // the same key answers again). An *Error says whether to try again.
 func (c *Client) Send(ctx context.Context, n Notice) error {
+	if n.Wire == "" {
+		// Never sent with Key instead: it names the person.
+		return &Error{Code: "no_wire_key", Permanent: true}
+	}
 	token, err := c.tokens.Token(ctx)
 	if err != nil {
 		return err
@@ -204,7 +218,7 @@ func (c *Client) Send(ctx context.Context, n Notice) error {
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Idempotency-Key", n.Key)
+	req.Header.Set("Idempotency-Key", n.WireKey())
 	resp, err := c.http.Do(req)
 	if err != nil {
 		kind := "network"
@@ -326,7 +340,7 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 					WHERE e.owner_sub = d.owner_sub AND e.id < d.id AND e.sent_at IS NULL AND e.given_up_at IS NULL)
 			ORDER BY id LIMIT $3
 			FOR UPDATE SKIP LOCKED)
-		RETURNING id, idempotency_key, kind, coalesce(address, ''), owner_sub, variables, created_at, attempts`,
+		RETURNING id, idempotency_key, kind, coalesce(address, ''), owner_sub, variables, created_at, attempts, wire_key::text`,
 		now, now.Add(lease), batch)
 	if err != nil {
 		return result, err
@@ -334,7 +348,7 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 	notices, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Notice, error) {
 		var n Notice
 		var variables []byte
-		if err := row.Scan(&n.ID, &n.Key, &n.Kind, &n.Address, &n.Owner, &variables, &n.CreatedAt, &n.Attempts); err != nil {
+		if err := row.Scan(&n.ID, &n.Key, &n.Kind, &n.Address, &n.Owner, &variables, &n.CreatedAt, &n.Attempts, &n.Wire); err != nil {
 			return n, err
 		}
 		if variables != nil {

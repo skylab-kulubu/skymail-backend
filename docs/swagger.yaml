@@ -159,6 +159,39 @@ components:
             what SkyMail means is code.
           type: string
       type: object
+    handlers.AccountErasureCommand:
+      properties:
+        emails:
+          description: |-
+            0 to 3 of the person's addresses (school, personal, primary): taken
+            and not used (SkyMail keeps nothing by them).
+          items:
+            type: string
+          type: array
+          uniqueItems: false
+        request_id:
+          description: 'The command''s id: the same as the path''s.'
+          format: uuid
+          type: string
+        subject_id:
+          description: The person's Keycloak subject, a lower-case UUID.
+          format: uuid
+          type: string
+      type: object
+    handlers.AccountErasureReceipt:
+      properties:
+        completed_at:
+          type: string
+        counts:
+          additionalProperties:
+            type: integer
+          type: object
+        request_id:
+          type: string
+        status:
+          example: completed
+          type: string
+      type: object
     handlers.AnswerRequest:
       properties:
         answer:
@@ -1253,6 +1286,17 @@ components:
       in: header
       name: Authorization
       type: apiKey
+    OAuth2Application:
+      description: 'Keycloak client credentials. The "scopes" are client roles of
+        skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase
+        is core-erasure''s. The token must be a service account''s (client_id = azp);
+        a person''s token is refused.'
+      flows:
+        clientCredentials:
+          scopes:
+            skymail:account:erase: ""
+          tokenUrl: https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token
+      type: oauth2
 externalDocs:
   description: ""
   url: ""
@@ -1288,11 +1332,106 @@ paths:
       summary: Readiness
       tags:
       - Health
+  /v1/account-erasures/{request_id}:
+    put:
+      description: 'Application permission (ADR 0101): only core-erasure''s service
+        account token (client credentials; client_id = azp = core-erasure) issued
+        for skymail with SkyMail''s role skymail:account:erase may call it; a person''s
+        token is refused with 403 whatever roles it holds. core must be erasing the
+        person (POST /v1/members/resolve answers erasing, or no longer knows them),
+        or nothing is erased (409). It releases the person''s club addresses (nobody
+        told; the Club e-mail is wanted off their account), deletes their drafts from
+        info@ for good (Graph permanentDelete; a draft whose send may have gone out
+        is the sent copy and stays), their view of the mail and its state, signature,
+        assignments and reassignments; the stretches their addresses were theirs name
+        nobody; a message no person sees any more goes to the team (info@ / Sahipsiz,
+        unowned, archived); their sends'' records stay without them; every row naming
+        them as who did something (the audit log included) names Silinmiş kullanıcı.
+        No message is deleted. The addresses in emails are not used. Idempotent on
+        request_id: a repeat answers the stored 200; 202 with Retry-After while drafts
+        are left to delete from info@. Each caller has 60 calls a minute (429). Errors
+        are RFC 7807 problems with a fixed code and never echo the body.'
+      parameters:
+      - description: The command's id (UUID)
+        in: path
+        name: request_id
+        required: true
+        schema:
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              oneOf:
+              - type: object
+              - $ref: '#/components/schemas/handlers.AccountErasureCommand'
+                description: The command
+                summary: command
+        description: The command
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handlers.AccountErasureReceipt'
+          description: OK
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/handlers.AccountErasureReceipt'
+          description: 'status in_progress: drafts left to delete from info@; try
+            again after Retry-After'
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: invalid_erasure_command
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'erasure_unauthorized: no token, or one not proven'
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: 'erasure_forbidden: not core-erasure''s service account, not
+            for skymail, or without skymail:account:erase (a person''s token included)'
+        "409":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: subject_not_blocked
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: erasure_rate_limited
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: token_keys_unavailable, subject_block_unverifiable, mailbox_unavailable,
+            erasure_store_unavailable (with Retry-After)
+      security:
+      - OAuth2Application:
+        - skymail:account:erase
+      summary: Erase a person's data (core's account erasure command)
+      tags:
+      - Service
   /v1/addresses:
     get:
       description: 'Every club address SkyMail has, by address, with what core last
         said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at:
-        at the assignment and every night), its open release question and, when it
+        at the assignment and every hour), its open release question and, when it
         is active, how far it is written to the owner''s Keycloak account as their
         Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with
         error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta";
@@ -1664,12 +1803,12 @@ paths:
       - Addresses
   /v1/addresses/{address}/release-question:
     post:
-      description: 'Leaving YK does not release an address: the nightly check asks
-        YK instead (release_question on the address). release: active → released,
-        as POST …/release (12 months'' quarantine; the person is told). keep: the
-        question closes and the address stays; it is not asked again until the person
-        is in YK again and leaves again. Unanswered, the question stays open and the
-        address active. Both are written to the audit log. 409 address.no_release_question
+      description: 'Leaving YK does not release an address: the hourly membership
+        check asks YK instead (release_question on the address). release: active →
+        released, as POST …/release (12 months'' quarantine; the person is told).
+        keep: the question closes and the address stays; it is not asked again until
+        the person is in YK again and leaves again. Unanswered, the question stays
+        open and the address active. Both are written to the audit log. 409 address.no_release_question
         when none is open. Needs skymail:manage (DK sees the question, does not answer
         it).'
       parameters:
@@ -6614,3 +6753,8 @@ paths:
       - Team
 servers:
 - url: /
+tags:
+- description: 'Application permission (ADR 0101): routes another SkyLab service calls
+    with its own service account token (client credentials) and a SkyMail role; a
+    person''s token is refused whatever roles it holds'
+  name: Service
