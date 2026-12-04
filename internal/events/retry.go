@@ -1,13 +1,11 @@
-// Bu dosya skylab-kulubu/core-backend@20a67ed7 internal/events/retry.go dosyasından kopyalanmıştır
-// (core'un tüketicisi, gecikmeli yeniden deneme ve tek yayın bağlantısı; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/retry.go dosyasından kopyalanmıştır
+// (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
 
 import (
 	"context"
-	"fmt"
 	"strconv"
-	"sync"
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
@@ -166,70 +164,30 @@ type retryPublisher interface {
 	close()
 }
 
-// brokerRetry publishes on core's publishing connection (PublishConnection,
-// "skymail-backend-publisher"), opened when the first copy needs it and again
-// after it is lost: RabbitMQ blocks a connection that publishes when a
-// resource alarm goes off, and the consumer's connection must keep acking
-// then. Each copy gets a channel of its own in confirm mode, mandatory: a
-// wait queue that is missing comes back as a return, a full one as a nack, a
-// refused permission as the channel's close, and every one of them is an
-// error. owned: the consumer made the connection and closes it when it
-// stops; a connection shared with core's own events is its owner's.
+// brokerRetry publishes the copies on core's publishing connection
+// (PublishConnection, "skymail-backend-publisher"), shared with core's own
+// events, on one long-lived confirm channel of its own (confirmChannel), one
+// copy at a time, mandatory: a wait queue that is missing comes back as a
+// return, a full one as a nack, a refused permission as the channel's close,
+// and every one of them is an error. Nothing waits on the broker for longer
+// than retryPublishTimeout; while the broker blocks the connection (a
+// resource alarm) a copy fails at once and its delivery goes to the DLQ
+// (confirmChannel has the rules). owned: the consumer made the connection
+// and closes it when it stops; a shared one is its owner's to close.
 type brokerRetry struct {
-	conn  *PublishConnection
-	owned bool
-
-	mu sync.Mutex
+	confirm confirmChannel
+	owned   bool
 }
 
 func (r *brokerRetry) publish(ctx context.Context, waitQueue string, msg amqp.Publishing) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, retryPublishTimeout)
 	defer cancel()
-	ch, err := r.conn.Channel()
-	if err != nil {
-		return fmt.Errorf("retry: %w", err)
-	}
-	defer func() { _ = ch.Close() }()
-	closed := ch.NotifyClose(make(chan *amqp.Error, 1))
-	returned := ch.NotifyReturn(make(chan amqp.Return, 1))
-	if err := ch.Confirm(false); err != nil {
-		return fmt.Errorf("retry channel confirm mode: %w", err)
-	}
-	confirm, err := ch.PublishWithDeferredConfirmWithContext(ctx, RetryExchange, waitQueue, true, false, msg)
-	if err != nil {
-		return fmt.Errorf("publish to %s: %w", waitQueue, err)
-	}
-	acked, err := confirm.WaitContext(ctx)
-	if err != nil {
-		return fmt.Errorf("publish to %s: no confirm: %w", waitQueue, err)
-	}
-	// The broker sends a mandatory message's return before its ack, and
-	// the library hands it over before it settles the confirm. A channel
-	// the broker closed closes this one too: that is no return.
-	select {
-	case ret, ok := <-returned:
-		if ok {
-			return fmt.Errorf("publish to %s: unroutable (%d %s): is the wait queue set up?", waitQueue, ret.ReplyCode, ret.ReplyText)
-		}
-	default:
-	}
-	if !acked {
-		select {
-		case amqpErr := <-closed:
-			if amqpErr != nil {
-				return fmt.Errorf("publish to %s: %w", waitQueue, amqpErr)
-			}
-		default:
-		}
-		return fmt.Errorf("publish to %s: the broker refused it (a full wait queue?)", waitQueue)
-	}
-	return nil
+	return r.confirm.publish(ctx, RetryExchange, waitQueue, msg)
 }
 
 func (r *brokerRetry) close() {
+	r.confirm.close()
 	if r.owned {
-		r.conn.Close()
+		r.confirm.conn.Close()
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skymail-backend/internal/coreevents"
 	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
@@ -19,7 +20,7 @@ type fakePerson struct {
 	asked  []string
 }
 
-func (f *fakePerson) Person(_ context.Context, sub string, _ time.Time) (membership.PersonReport, error) {
+func (f *fakePerson) Person(_ context.Context, _ pgx.Tx, sub string, _ time.Time) (membership.PersonReport, error) {
 	f.asked = append(f.asked, sub)
 	return f.report, f.err
 }

@@ -47,9 +47,10 @@ var Types = map[string]bool{
 	"com.yildizskylab.core.account.erasure_started": true,
 }
 
-// Person is one person's check (membership.Job.Person).
+// Person is one person's check (membership.Job.Person), in the
+// transaction that records the event as consumed.
 type Person interface {
-	Person(ctx context.Context, sub string, now time.Time) (membership.PersonReport, error)
+	Person(ctx context.Context, tx pgx.Tx, sub string, now time.Time) (membership.PersonReport, error)
 }
 
 // data is the events' data, schema version 1: the person and the version of
@@ -87,21 +88,18 @@ func (h *Handler) Subscription() events.Subscription {
 	return events.Subscription{Queue: Queue, Handle: h.Handle}
 }
 
-// Handle checks the event's person (events.Handler). The person's check
-// writes through the address store in transactions of its own, not tx: the
-// consumed event's record and the address change are not one transaction
-// (a deviation on purpose, core's core.forms makes the same one). What
-// closes the gap is the rule being safe to repeat: an event handed over
-// again finds the addresses as the first left them and changes nothing.
+// Handle checks the event's person (events.Handler) in tx, the
+// transaction that records the event as consumed: the record and the
+// address changes commit together, or neither (ADR-0071 karar 6).
 //
 //   - Not core's (another source), an unknown schema version, data without a
 //     person: to the DLQ.
 //   - A type SkyMail does not know, a person who owns no active address,
 //     the check off: unrelated.
-//   - core or the database not answering: transient (tried again, then the
-//     delayed retries, then the DLQ); nothing core did not answer for
-//     changed.
-func (h *Handler) Handle(ctx context.Context, _ pgx.Tx, e events.Event) error {
+//   - core or the database not answering, or the release lock another
+//     release holds: transient (tried again, then the delayed retries, then
+//     the DLQ); nothing changed.
+func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 	if e.Source != Source {
 		return events.Permanent(fmt.Errorf("source %q is not core's", e.Source))
 	}
@@ -122,7 +120,7 @@ func (h *Handler) Handle(ctx context.Context, _ pgx.Tx, e events.Event) error {
 	if err != nil || sub == uuid.Nil || sub.String() != d.Sub {
 		return events.Permanent(errors.New("data has no person (sub)"))
 	}
-	report, err := h.person.Person(ctx, d.Sub, h.now())
+	report, err := h.person.Person(ctx, tx, d.Sub, h.now())
 	switch {
 	case errors.Is(err, membership.ErrOff):
 		h.count(e.Type, "check_off")

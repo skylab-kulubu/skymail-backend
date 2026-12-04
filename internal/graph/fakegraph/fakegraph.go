@@ -88,9 +88,158 @@ type Server struct {
 	// attachmentPage: a message's attachment list comes in pages of this
 	// many (0: one page).
 	attachmentPage int
+	// folders are the folders added beyond the well-known ones (AddFolder);
+	// unsized the folders that answer no size (Unsized).
+	folders []*folder
+	unsized map[string]bool
+	// listNoSizes: folder lists do not expand the size property (each
+	// folder's own GET still does). listRejectsExpand: a folder list asked
+	// to $expand is refused (400), as Graph may for a collection.
+	listNoSizes       bool
+	listRejectsExpand bool
 	// graphLikeIDs: new attachments get ids as Graph's are, base64 with
 	// "+", "/" and "=" in them.
 	graphLikeIDs bool
+}
+
+// folder is a folder AddFolder made: its parent (empty: the top level),
+// whether it is hidden, and the bytes it holds beyond its messages.
+type folder struct {
+	id, name, parent string
+	hidden, search   bool
+	extra            int64
+}
+
+// AddFolder adds a folder under parent (a FolderID or AddFolder's id;
+// empty: the top level) holding extra bytes beyond its messages, and
+// answers its id. A hidden one is listed only with includeHiddenFolders.
+func (s *Server) AddFolder(parent, name string, hidden bool, extra int64) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id := "fake-folder-x" + strconv.Itoa(len(s.folders)+1)
+	s.folders = append(s.folders, &folder{id: id, name: name, parent: parent, hidden: hidden, extra: extra})
+	return id
+}
+
+// AddSearchFolder adds a search folder (mailSearchFolder) under parent: a
+// view of other folders' messages, which answers a size (theirs) too.
+func (s *Server) AddSearchFolder(parent, name string, size int64) string {
+	id := s.AddFolder(parent, name, false, size)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.folders[len(s.folders)-1].search = true
+	return id
+}
+
+// ListNoSizes makes folder lists answer without the size property, as a
+// Graph that expands it only on a folder's own GET would.
+func (s *Server) ListNoSizes(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listNoSizes = on
+}
+
+// ListRejectsExpand makes a folder list asked to $expand answer 400.
+func (s *Server) ListRejectsExpand(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listRejectsExpand = on
+}
+
+// sizeProperty is folder f's PidTagMessageSizeExtended as Graph answers an
+// $expand of it (the tag in lower case, no leading zero); nil when f
+// answers none or expand does not ask for it.
+func (s *Server) sizeProperty(f *folder, expand string) []map[string]string {
+	if !strings.Contains(expand, "singleValueExtendedProperties") || !strings.Contains(expand, graph.FolderSizeProperty) || s.unsized[f.id] {
+		return nil
+	}
+	return []map[string]string{{"id": "Long 0xe08", "value": strconv.FormatInt(s.folderBytes(f), 10)}}
+}
+
+// Unsized makes folder id answer without its size (PidTagMessageSizeExtended).
+func (s *Server) Unsized(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unsized == nil {
+		s.unsized = map[string]bool{}
+	}
+	s.unsized[id] = true
+}
+
+// allFolders are the well-known folders (top level) and the added ones.
+func (s *Server) allFolders() []*folder {
+	out := make([]*folder, 0, len(wellKnown)+len(s.folders))
+	for _, name := range wellKnown {
+		out = append(out, &folder{id: FolderID(name), name: name})
+	}
+	return append(out, s.folders...)
+}
+
+// folderBytes is what folder f holds: its messages (subject, body and
+// attachments) and its extra bytes.
+func (s *Server) folderBytes(f *folder) int64 {
+	n := f.extra
+	for _, it := range s.items {
+		if it.msg.ParentFolderID != f.id {
+			continue
+		}
+		if it.msg.Subject != nil {
+			n += int64(len(*it.msg.Subject))
+		}
+		if it.msg.Body != nil {
+			n += int64(len(it.msg.Body.Content))
+		}
+		for _, a := range it.attachments {
+			n += int64(len(a.ContentBytes))
+		}
+	}
+	return n
+}
+
+// listFolders answers the folders under parent (empty: the top level),
+// hidden ones only with includeHiddenFolders=true, $top at a time with a
+// next link ($skiptoken: how many were answered before).
+func (s *Server) listFolders(w http.ResponseWriter, r *http.Request, parent string) {
+	q := r.URL.Query()
+	if s.listRejectsExpand && q.Get("$expand") != "" {
+		graphError(w, http.StatusBadRequest, "BadRequest", "Query option 'Expand' is not allowed.")
+		return
+	}
+	hidden := q.Get("includeHiddenFolders") == "true"
+	all := s.allFolders()
+	var list []map[string]any
+	for _, f := range all {
+		if f.parent != parent || (f.hidden && !hidden) {
+			continue
+		}
+		children := 0
+		for _, c := range all {
+			if c.parent == f.id && (!c.hidden || hidden) {
+				children++
+			}
+		}
+		entry := map[string]any{"id": f.id, "displayName": f.name, "childFolderCount": children, "isHidden": f.hidden}
+		if f.search {
+			entry["@odata.type"] = "#microsoft.graph.mailSearchFolder"
+		}
+		if p := s.sizeProperty(f, q.Get("$expand")); p != nil && !s.listNoSizes {
+			entry["singleValueExtendedProperties"] = p
+		}
+		list = append(list, entry)
+	}
+	skip, _ := strconv.Atoi(q.Get("$skiptoken"))
+	top, err := strconv.Atoi(q.Get("$top"))
+	if err != nil || top <= 0 {
+		top = 10 // Graph's default page of folders
+	}
+	page := list[min(skip, len(list)):min(skip+top, len(list))]
+	out := map[string]any{"value": page}
+	if skip+top < len(list) {
+		next := r.URL.Query()
+		next.Set("$skiptoken", strconv.Itoa(skip+top))
+		out["@odata.nextLink"] = BaseURL + strings.TrimPrefix(r.URL.EscapedPath(), "/v1.0") + "?" + next.Encode()
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 type item struct {
@@ -547,8 +696,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.createDraft(w, r)
 	case len(parts) == 1 && parts[0] == "sendMail" && r.Method == http.MethodPost:
 		s.sendMail(w, r)
+	case len(parts) == 1 && parts[0] == "mailFolders" && r.Method == http.MethodGet:
+		s.listFolders(w, r, "")
+	case len(parts) == 3 && parts[0] == "mailFolders" && parts[2] == "childFolders" && r.Method == http.MethodGet:
+		s.listFolders(w, r, s.folderID(parts[1]))
 	case len(parts) == 2 && parts[0] == "mailFolders" && r.Method == http.MethodGet:
-		s.folder(w, parts[1])
+		s.folder(w, r, parts[1])
 	case len(parts) >= 2 && parts[0] == "messages":
 		s.message(w, r, parts[1], parts[2:])
 	default:
@@ -556,12 +709,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) folder(w http.ResponseWriter, name string) {
+// folderID is the id of the folder name names (a well-known name or an
+// id); "" when there is none.
+func (s *Server) folderID(name string) string {
 	for _, known := range wellKnown {
-		if strings.EqualFold(name, known) || name == FolderID(known) {
-			writeJSON(w, http.StatusOK, map[string]string{"id": FolderID(known), "displayName": known})
-			return
+		if strings.EqualFold(name, known) {
+			return FolderID(known)
 		}
+	}
+	for _, f := range s.allFolders() {
+		if f.id == name {
+			return f.id
+		}
+	}
+	return ""
+}
+
+// folder answers one folder; asked to expand the size property
+// (singleValueExtendedProperties, Long 0x0E08), with its size.
+func (s *Server) folder(w http.ResponseWriter, r *http.Request, name string) {
+	id := s.folderID(name)
+	for _, f := range s.allFolders() {
+		if f.id != id || id == "" {
+			continue
+		}
+		out := map[string]any{"id": f.id, "displayName": f.name}
+		if p := s.sizeProperty(f, r.URL.Query().Get("$expand")); p != nil {
+			out["singleValueExtendedProperties"] = p
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
 	}
 	graphError(w, http.StatusNotFound, "ErrorItemNotFound", "The specified object was not found in the store.")
 }

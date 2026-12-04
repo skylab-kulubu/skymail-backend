@@ -1,5 +1,5 @@
-// Bu dosya skylab-kulubu/core-backend@0fce921f internal/events/postgres_test.go dosyasından kopyalanmıştır
-// (core'un tüketicisinin testleri; Keycloak'a özgü olanlar çıkarıldı).
+// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/postgres_test.go dosyasından uyarlanmıştır
+// (core'un tüketicisinin testleri; Keycloak'a özgü olanlar çıkarıldı, SkyMail'in göçleri).
 
 package events_test
 
@@ -17,7 +17,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
-// migrated is a database with SkyMail's schema and a table for a handler's
+// migrated is a database with core's schema and a table for a handler's
 // effects.
 func migrated(t *testing.T) *pgxpool.Pool {
 	t.Helper()

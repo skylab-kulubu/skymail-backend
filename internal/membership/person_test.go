@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
@@ -56,17 +57,17 @@ func TestPerson(t *testing.T) {
 
 	// Not an owner: core is not asked.
 	f.asked = nil
-	r, err := job(membership.ModeOn).Person(ctx, person(99), clock)
+	r, err := personInTx(t, db.Pool, job(membership.ModeOn), person(99), clock)
 	if err != nil || r.Owner || len(f.asked) != 0 {
 		t.Fatalf("not an owner: %+v %v asked %v", r, err, f.asked)
 	}
 	// Off: nothing.
-	if _, err := job(membership.ModeOff).Person(ctx, person(1), clock); !errors.Is(err, membership.ErrOff) {
+	if _, err := personInTx(t, db.Pool, job(membership.ModeOff), person(1), clock); !errors.Is(err, membership.ErrOff) {
 		t.Fatalf("off: %v", err)
 	}
 	// Left YK, dry run: counted, nothing changes.
 	f.set(person(1), member)
-	r, err = job(membership.ModeDryRun).Person(ctx, person(1), clock)
+	r, err = personInTx(t, db.Pool, job(membership.ModeDryRun), person(1), clock)
 	if err != nil || !r.Owner || r.Outcomes[addresses.OutcomeQuestionOpened] != 1 {
 		t.Fatalf("dry run: %+v %v", r, err)
 	}
@@ -75,19 +76,33 @@ func TestPerson(t *testing.T) {
 		t.Fatalf("a dry run opened %d questions (%v)", questions, err)
 	}
 	// On: YK is asked.
-	r, err = job(membership.ModeOn).Person(ctx, person(1), clock)
+	r, err = personInTx(t, db.Pool, job(membership.ModeOn), person(1), clock)
 	if err != nil || r.Outcomes[addresses.OutcomeQuestionOpened] != 1 {
 		t.Fatalf("left YK: %+v %v", r, err)
 	}
 	// core down: an error, nothing changes.
 	f.set(person(2), outsider)
 	f.down = true
-	if _, err := job(membership.ModeOn).Person(ctx, person(2), clock); err == nil || state("uyelikten.cikan@yildizskylab.com") != addresses.StateActive {
+	if _, err := personInTx(t, db.Pool, job(membership.ModeOn), person(2), clock); err == nil || state("uyelikten.cikan@yildizskylab.com") != addresses.StateActive {
 		t.Fatalf("core down: %v %s", err, state("uyelikten.cikan@yildizskylab.com"))
 	}
 	f.down = false
+	// The check is the event's transaction's: rolled back, nothing changed.
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := job(membership.ModeOn).Person(ctx, tx, person(2), clock); err != nil || r.Outcomes[addresses.OutcomeNotAMember] != 1 {
+		t.Fatalf("in a transaction: %+v %v", r, err)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state("uyelikten.cikan@yildizskylab.com") != addresses.StateActive {
+		t.Fatal("a rolled-back event released the address")
+	}
 	// Left the club: released.
-	r, err = job(membership.ModeOn).Person(ctx, person(2), clock)
+	r, err = personInTx(t, db.Pool, job(membership.ModeOn), person(2), clock)
 	if err != nil || r.Outcomes[addresses.OutcomeNotAMember] != 1 || state("uyelikten.cikan@yildizskylab.com") != addresses.StateReleased {
 		t.Fatalf("left the club: %+v %v", r, err)
 	}
@@ -98,7 +113,7 @@ func TestPerson(t *testing.T) {
 	}
 	held := 0
 	for i := 0; i < 6; i++ {
-		r, err := job(membership.ModeOn).Person(ctx, person(10+i), clock.Add(time.Minute))
+		r, err := personInTx(t, db.Pool, job(membership.ModeOn), person(10+i), clock.Add(time.Minute))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -145,7 +160,7 @@ func TestPersonConcurrentBrake(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		go func(sub string) {
 			<-start
-			r, err := job.Person(ctx, sub, clock)
+			r, err := personInTx(t, db.Pool, job, sub, clock)
 			results <- result{r, err}
 		}(person(20 + i))
 	}
@@ -161,5 +176,29 @@ func TestPersonConcurrentBrake(t *testing.T) {
 	}
 	if released != 5 || held != 1 {
 		t.Fatalf("released %d, held %d; want 5 and 1", released, held)
+	}
+}
+
+// personInTx runs j.Person in a transaction of its own, as the consumer
+// does: committed when it answers, rolled back otherwise; a release lock
+// another holds is tried again, as the consumer tries the event again.
+func personInTx(t *testing.T, pool *pgxpool.Pool, j *membership.Job, sub string, now time.Time) (membership.PersonReport, error) {
+	t.Helper()
+	ctx := context.Background()
+	for {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return membership.PersonReport{}, err
+		}
+		r, err := j.Person(ctx, tx, sub, now)
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			if errors.Is(err, membership.ErrReleaseLockBusy) {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			return r, err
+		}
+		return r, tx.Commit(ctx)
 	}
 }

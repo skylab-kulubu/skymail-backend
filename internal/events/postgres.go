@@ -1,5 +1,5 @@
-// Bu dosya skylab-kulubu/core-backend@0fce921f internal/events/postgres.go dosyasından kopyalanmıştır
-// (core'un tüketicisi, gecikmeli yeniden deneme dalı; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/postgres.go dosyasından kopyalanmıştır
+// (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
 

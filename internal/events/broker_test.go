@@ -1,5 +1,5 @@
-// Bu dosya skylab-kulubu/core-backend@0fce921f internal/events/broker_test.go dosyasından kopyalanmıştır
-// (core'un tüketicisinin testleri; Keycloak'a özgü olanlar çıkarıldı).
+// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/broker_test.go dosyasından uyarlanmıştır
+// (core'un tüketicisinin testleri; Keycloak'a özgü olanlar çıkarıldı, SkyMail'in göçleri).
 
 package events_test
 
@@ -330,6 +330,10 @@ func TestBroker(t *testing.T) {
 		}
 	})
 
+	t.Run("a resource alarm sends the copies to the DLQ and holds up nothing", func(t *testing.T) {
+		testAlarm(t, broker, config, pool)
+	})
+
 	t.Run("a cancelled consumer stops its handlers while every slot is busy", func(t *testing.T) {
 		queue := declare(t, broker, "core.busy")
 		inside := make(chan struct{}, 3)
@@ -373,6 +377,95 @@ func TestBroker(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A memory alarm blocks the connection that publishes the copies: the
+// first copy gives up within the publish's bound, the next fails at once,
+// both deliveries go to the DLQ (retry_unavailable) without holding the
+// handlers, and a shutdown during the alarm ends. Run last: the alarm is
+// the whole node's.
+func testAlarm(t *testing.T, broker *testrabbitmq.Broker, config events.Config, pool *pgxpool.Pool) {
+	queue := declare(t, broker, "core.alarm")
+	inside := make(chan struct{}, 2)
+	release := make(chan struct{})
+	c := events.NewConsumer(config, events.NewPostgres(pool), events.Options{
+		RetryDelays: []time.Duration{10 * time.Millisecond},
+		RetryWaits:  testWaits,
+		MinBackoff:  50 * time.Millisecond, MaxBackoff: 200 * time.Millisecond,
+		Logf: t.Logf,
+	})
+	if err := c.Subscribe(events.Subscription{Queue: queue, Handle: func(ctx context.Context, _ pgx.Tx, _ events.Event) error {
+		select {
+		case inside <- struct{}{}:
+		default:
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return errors.New("Forms answered 503")
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := c.Run(ctx)
+	waitFor(t, c, fmt.Sprintf(`skymail_events_consuming{queue=%q} 1`, queue))
+	publish(t, broker, queue, "alarm-1", cloudEvent("alarm-1"))
+	publish(t, broker, queue, "alarm-2", cloudEvent("alarm-2"))
+	for range 2 {
+		select {
+		case <-inside:
+		case <-time.After(30 * time.Second):
+			t.Fatal("the handlers never ran")
+		}
+	}
+
+	broker.Ctl(t, "set_vm_memory_high_watermark", "0.0000001")
+	t.Cleanup(func() {
+		broker.Ctl(t, "set_vm_memory_high_watermark", "0.6")
+		waitAlarm(t, broker, false)
+	})
+	waitAlarm(t, broker, true)
+
+	started := time.Now()
+	close(release)
+	waitFor(t, c, fmt.Sprintf(`skymail_events_dlq_total{queue=%q,reason="retry_unavailable"} 2`, queue))
+	if took := time.Since(started); took > 15*time.Second {
+		t.Fatalf("the copies took %s to give up", took)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the consumer did not stop during the alarm")
+	}
+
+	broker.Ctl(t, "set_vm_memory_high_watermark", "0.6")
+	waitAlarm(t, broker, false)
+	got := map[string]bool{}
+	for range 2 {
+		got[get(t, broker, queue+".dlq").MessageId] = true
+	}
+	if !got["alarm-1"] || !got["alarm-2"] {
+		t.Fatalf("DLQ holds %v", got)
+	}
+}
+
+// waitAlarm waits until the node's memory alarm is on or off.
+func waitAlarm(t *testing.T, broker *testrabbitmq.Broker, on bool) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		alarms := broker.Ctl(t, "eval", "rabbit_alarm:get_alarms().")
+		if strings.Contains(alarms, "memory") == on {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("memory alarm never %v: %s", on, alarms)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // declare sets up a consumer queue as ops' topology does (SPEC §2.4), bound

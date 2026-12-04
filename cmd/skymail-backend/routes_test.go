@@ -25,6 +25,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/valyala/fasthttp"
@@ -137,9 +138,13 @@ func TestMetricsCarryTheReader(t *testing.T) {
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
 		ReaderMetrics:  reader.NewMetrics(reader.ModeOn),
+		// info@'s size (ticket 20): no measurement yet, the threshold and
+		// the runs all the same.
+		MailboxSizeMetrics: mailboxsize.NewMetrics(nil, "info@yildizskylab.com", 80),
 	})
 	status, body := get(t, app, "/v1/metrics")
-	if status != 200 || !strings.Contains(body, `skymail_reader_reconciliations_total{mode="on"} 0`) || !strings.Contains(body, "skymail_ready 1") {
+	if status != 200 || !strings.Contains(body, `skymail_reader_reconciliations_total{mode="on"} 0`) || !strings.Contains(body, "skymail_ready 1") ||
+		!strings.Contains(body, "skymail_mailbox_size_alert_ratio 0.8\n") || !strings.Contains(body, `skymail_mailbox_size_runs_total{result="ok"} 0`) {
 		t.Fatalf("%d %s", status, body)
 	}
 }

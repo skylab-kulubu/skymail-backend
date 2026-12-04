@@ -1,5 +1,5 @@
-// Bu dosya skylab-kulubu/core-backend@20a67ed7 internal/events/consumer.go dosyasından kopyalanmıştır
-// (core'un tüketicisi, gecikmeli yeniden deneme ve tek yayın bağlantısı; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Bu dosya skylab-kulubu/core-backend@fc8f0f8b internal/events/consumer.go dosyasından kopyalanmıştır
+// (core'un tüketicisi; scripts/events-copy.sh, ADR-0071 eki 2026-12-04: aynı kalıp).
 
 package events
 
@@ -130,9 +130,9 @@ func NewConsumer(config Config, store Store, options Options) *Consumer {
 	}
 	c.metrics = newMetrics(waits)
 	if options.Publishing != nil {
-		c.retry = &brokerRetry{conn: options.Publishing}
+		c.retry = &brokerRetry{confirm: confirmChannel{conn: options.Publishing}}
 	} else {
-		c.retry = &brokerRetry{conn: NewPublishConnection(config), owned: true}
+		c.retry = &brokerRetry{confirm: confirmChannel{conn: NewPublishConnection(config)}, owned: true}
 	}
 	if c.minBackoff <= 0 {
 		c.minBackoff = minBackoff
