@@ -28,21 +28,23 @@ const (
 	// Queue is SkyMail's queue of core's events; ops declares it and binds
 	// it to core.events' core.member.*, core.yk.* and core.account.*.
 	Queue = "skymail.core"
-	// Source is the CloudEvents source of core's events.
-	Source = "/core"
+	// Source is the CloudEvents source of core's events (core's fixed,
+	// absolute URI; ADR-0071's catalogue addendum of 2026-12-04).
+	Source = "https://api.yildizskylab.com"
 	// SchemaVersion is the data's schema version SkyMail reads.
 	SchemaVersion = 1
 )
 
-// Types are the event types SkyMail acts on: every type core publishes
-// today. Any other type core may add later is unrelated (acked, not
-// recorded).
+// Types are the CloudEvents types SkyMail acts on: every type core
+// publishes today (reverse DNS; the routing key is the type without
+// com.yildizskylab.). Any other type core may add later is unrelated
+// (acked, not recorded).
 var Types = map[string]bool{
-	"core.member.joined":           true,
-	"core.member.left":             true,
-	"core.yk.joined":               true,
-	"core.yk.left":                 true,
-	"core.account.erasure_started": true,
+	"com.yildizskylab.core.member.joined":           true,
+	"com.yildizskylab.core.member.left":             true,
+	"com.yildizskylab.core.yk.joined":               true,
+	"com.yildizskylab.core.yk.left":                 true,
+	"com.yildizskylab.core.account.erasure_started": true,
 }
 
 // Person is one person's check (membership.Job.Person).

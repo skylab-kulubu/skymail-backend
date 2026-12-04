@@ -27,7 +27,8 @@ func (f *fakePerson) Person(_ context.Context, sub string, _ time.Time) (members
 const sub = "5f7c2a8e-0000-4000-8000-000000000001"
 
 func event(typ, data string) events.Event {
-	return events.Event{ID: "e-1", Source: "/core", Type: typ, DataSchema: "urn:skylab:schema:" + typ + ":1", Data: []byte(data)}
+	return events.Event{ID: "e-1", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab." + typ,
+		DataSchema: "tag:yildizskylab.com,2026:schema:" + typ + ":1", Data: []byte(data)}
 }
 
 // What SkyMail does with each event: core's five types check their person;
@@ -51,12 +52,12 @@ func TestHandle(t *testing.T) {
 		"check off":        {event("core.yk.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, membership.ErrOff, "unrelated", true},
 		"a later type":     {event("core.team.renamed", `{"team":"x"}`), checked, nil, "unrelated", false},
 		"core down":        {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, errors.New("members resolve: 503"), "transient", true},
-		"another source":   {events.Event{ID: "e", Source: "/forms", Type: "core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
-		"schema 2":         {events.Event{ID: "e", Source: "/core", Type: "core.member.left", DataSchema: "urn:skylab:schema:core.member.left:2", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
+		"the old source":   {events.Event{ID: "e", Source: "/core", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
+		"schema 2":         {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", DataSchema: "tag:yildizskylab.com,2026:schema:core.member.left:2", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
 		"no person":        {event("core.member.left", `{"version":4}`), checked, nil, "permanent", false},
 		"upper-case sub":   {event("core.member.left", `{"sub":"`+strings.ToUpper(sub)+`"}`), checked, nil, "permanent", false},
 		"not an object":    {event("core.member.left", `[]`), checked, nil, "permanent", false},
-		"no dataschema ok": {events.Event{ID: "e", Source: "/core", Type: "core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "ok", true},
+		"no dataschema ok": {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "ok", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &fakePerson{report: tc.report, err: tc.err}
@@ -92,7 +93,7 @@ func TestHandle(t *testing.T) {
 	_ = h.Handle(context.Background(), nil, event("core.member.left", `{"sub":"`+sub+`","version":4}`))
 	metrics := h.Prometheus()
 	for _, want := range []string{
-		`skymail_core_events_total{type="core.member.left",result="checked"} 1`,
+		`skymail_core_events_total{type="com.yildizskylab.core.member.left",result="checked"} 1`,
 		`skymail_core_event_outcomes_total{outcome="released_not_a_member"} 1`,
 	} {
 		if !strings.Contains(metrics, want) {
