@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/auditretention"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
@@ -90,6 +91,10 @@ func main() {
 	readerMode, err := reader.ModeFromEnv(config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid reader configuration")
+	}
+	auditRetentionConfig, err := auditretention.ConfigFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid audit log retention configuration")
 	}
 	sendLimits, err := send.LimitsFromEnv(config.Value)
 	if err != nil {
@@ -229,6 +234,14 @@ func main() {
 			Run(stop, mailboxsize.TickInterval)
 	}
 
+	// The audit log's lines go after 3 years (ticket 27; SPEC §10,
+	// ADR-0062): once a day, in batches, one task at a time.
+	// SKYMAIL_AUDIT_RETENTION: dry-run (the default) only counts; a run
+	// past SKYMAIL_AUDIT_RETENTION_MAX_DELETES deletes none.
+	auditRetentionMetrics := auditretention.NewMetrics(db, auditRetentionConfig.Mode)
+	go auditretention.NewJob(db, time.Now, log.Logger, auditRetentionConfig, auditRetentionMetrics).
+		Run(stop, auditretention.TickInterval)
+
 	// Sending from a person's club address (ticket 15).
 	sendMetrics := send.NewMetrics()
 	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
@@ -263,6 +276,7 @@ func main() {
 		TrustedProxies:     trustedProxies,
 		Addresses:          handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
 		ReaderMetrics:      readerMetrics,
+		AuditRetention:     auditRetentionMetrics,
 		Mail:               mailHandler,
 		Send:               handlers.NewSend(sendService, mailStore),
 		Signatures:         handlers.NewSignatures(signature.NewStore(db), time.Now),

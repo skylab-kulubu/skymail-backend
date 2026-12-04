@@ -17,6 +17,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/docs"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/auditretention"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
@@ -43,6 +44,9 @@ type appDeps struct {
 	// ReaderMetrics are the reader's counts on /v1/metrics; nil leaves them
 	// out.
 	ReaderMetrics *reader.Metrics
+	// AuditRetention are the audit log retention run's numbers on
+	// /v1/metrics (ticket 27); nil leaves them out.
+	AuditRetention *auditretention.Metrics
 	// Mail serves "Benim postalarım", DK's reading of it and the team's
 	// "info@ / Sahipsiz"; nil leaves its routes out.
 	Mail *handlers.Mail
@@ -113,7 +117,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.AuditRetention))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -355,10 +359,11 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 
 // metrics serves the Prometheus text format: whether the task serves,
 // whether its database answers, what the reader did, how sends ended, what
-// the hourly membership check did and how the club e-mail sync stands.
+// the hourly membership check did, how the club e-mail sync stands and what
+// the audit log's retention run did.
 func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics,
 	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics, mailboxSizeMetrics *mailboxsize.Metrics,
-	noticeMetrics *notices.Metrics) fiber.Handler {
+	noticeMetrics *notices.Metrics, auditRetention *auditretention.Metrics) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
@@ -376,6 +381,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 		clubEmailMetrics.Write(c.Context(), &body)
 		mailboxSizeMetrics.Write(c.Context(), &body)
 		noticeMetrics.Write(c.Context(), &body)
+		auditRetention.Write(c.Context(), &body)
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")
 		return c.SendString(body.String())
