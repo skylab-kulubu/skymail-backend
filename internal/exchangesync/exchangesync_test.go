@@ -19,7 +19,6 @@ import (
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
@@ -192,7 +191,7 @@ func TestRelay(t *testing.T) {
 		if _, err := store.AssignMember(ctx, yk, addr, uuid.NewString(), member, now); err != nil {
 			t.Fatal(err)
 		}
-		pub := &recorder{fail: fmt.Errorf("publish: %w", amqppub.ErrReturned)}
+		pub := &recorder{fail: fmt.Errorf("publish: %w", events.ErrReturned)}
 		relay := exchangesync.NewRelay(db, pub, exchangesync.RelayOptions{Now: clock})
 		if _, err := relay.Pass(ctx); err != nil {
 			t.Fatal(err)

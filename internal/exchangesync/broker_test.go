@@ -13,7 +13,6 @@ import (
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skykit-go/testkit/rabbitmq"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
@@ -100,7 +99,10 @@ func (l *logs) text() string {
 // Exchange worker (fake mode) against a real RabbitMQ 4 and PostgreSQL: an
 // address assigned in auto mode becomes active once the worker added it, a
 // removal asked for makes it removed, an alias in use leaves it pending with
-// the reason, and nothing logs an address.
+// the reason, and nothing logs an address. Every connection is AMQP over TLS
+// as RABBITMQ_TLS=true sets it up (the CA file holds the root alone, the
+// broker presents the intermediate and names itself by its DNS name), and
+// the broker sees each of them so.
 func TestEndToEnd(t *testing.T) {
 	db := migrated(t)
 	broker := rabbitmq.Fixture{Name: "skymail"}.Start(t)
@@ -112,16 +114,19 @@ func TestEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	log := &logs{}
 	config := func(user, password string) events.Broker {
-		return events.Broker{Host: broker.Host, Port: broker.Port, Vhost: rabbitmq.Vhost, Username: user, Password: password}
+		return events.Broker{Host: rabbitmq.ServerName, Port: broker.TLSPort, Vhost: rabbitmq.Vhost, Username: user, Password: password,
+			TLS: true, CACertFile: broker.CAFile}
 	}
+	consumerConfig := config(skymailUser, skymailPassword)
+	consumerConfig.ConnectionName = "skymail-backend"
 
 	// SkyMail: the relay and the consumer of skymail.alias.
 	store := addresses.NewStore(db)
-	relayConn := amqppub.NewConnection(config(skymailUser, skymailPassword), "skymail-backend-exchange-relay")
-	relay := exchangesync.NewRelay(db, amqppub.NewPublisher(relayConn, exchangecmd.CommandExchange),
+	relayConn := events.NewNamedPublishConnection(config(skymailUser, skymailPassword), "skymail-backend-exchange-relay")
+	relay := exchangesync.NewRelay(db, events.NewMessagePublisher(relayConn, exchangecmd.CommandExchange),
 		exchangesync.RelayOptions{Poll: 50 * time.Millisecond, Logf: log.logf})
 	handler := exchangesync.NewHandler(eligible, nil, log.logf)
-	consumer, err := events.NewConsumer(config(skymailUser, skymailPassword), events.NewPostgres(db), events.Options{
+	consumer, err := events.NewConsumer(consumerConfig, events.NewPostgres(db), events.Options{
 		RetryExchange: skymailRetryExchange,
 		RetryDelays:   []time.Duration{10 * time.Millisecond}, RetryWaits: waits,
 		MinBackoff: 50 * time.Millisecond, MaxBackoff: 200 * time.Millisecond, Logf: log.logf,
@@ -135,11 +140,11 @@ func TestEndToEnd(t *testing.T) {
 
 	// The worker.
 	fake := exchangeworker.NewFake("info@yildizskylab.com")
-	workerConn := amqppub.NewConnection(config(workerUser, workerPassword), "skymail-exchange-worker-publisher")
+	workerConn := events.NewNamedPublishConnection(config(workerUser, workerPassword), "skymail-exchange-worker-publisher")
 	// The worker, reading each command's record from SkyMail's database as
 	// GET /v1/exchange-commands/{id} does.
 	worker := exchangeworker.NewWorker(config(workerUser, workerPassword), dbClaims{exchangesync.NewClaims(db, time.Now)}, "yildizskylab.com", fake,
-		amqppub.NewPublisher(workerConn, exchangecmd.ResultExchange), amqppub.NewPublisher(workerConn, exchangecmd.WorkerRetryExchange),
+		events.NewMessagePublisher(workerConn, exchangecmd.ResultExchange), events.NewMessagePublisher(workerConn, exchangecmd.WorkerRetryExchange),
 		exchangeworker.NewMetrics(fake.Up, workerConn), exchangeworker.Options{
 			RetryDelays: []time.Duration{10 * time.Millisecond}, RetryWaits: waits,
 			MinBackoff: 50 * time.Millisecond, MaxBackoff: 200 * time.Millisecond, Logf: log.logf,
@@ -215,6 +220,19 @@ func TestEndToEnd(t *testing.T) {
 		relay.Wake()
 		wait(addr, addresses.StateActive, "succeeded")
 	})
+
+	connections := broker.Ctl(t, "list_connections", "-p", rabbitmq.Vhost, "client_properties", "ssl")
+	for _, name := range []string{"skymail-backend", "skymail-backend-exchange-relay", "skymail-exchange-worker", "skymail-exchange-worker-publisher"} {
+		overTLS := false
+		for _, line := range strings.Split(connections, "\n") {
+			if strings.Contains(line, `"`+name+`"`) && strings.HasSuffix(strings.TrimSpace(line), "true") {
+				overTLS = true
+			}
+		}
+		if !overTLS {
+			t.Fatalf("the broker does not see %s over TLS:\n%s", name, connections)
+		}
+	}
 
 	text := log.text()
 	for _, part := range []string{"@yildizskylab.com", "uctan", "baska.alicida", skymailPassword, workerPassword} {

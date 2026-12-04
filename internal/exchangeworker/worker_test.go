@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
@@ -74,7 +73,7 @@ func newHarness(t *testing.T) *harness {
 		now: time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)}
 	h.results = &recorder{order: &h.order}
 	h.retries = &recorder{order: &h.order}
-	h.metrics = exchangeworker.NewMetrics(h.fake.Up, amqppub.NewConnection(events.Broker{}, "test"))
+	h.metrics = exchangeworker.NewMetrics(h.fake.Up, events.NewNamedPublishConnection(events.Broker{}, "test"))
 	h.worker = exchangeworker.NewWorker(events.Broker{}, h.claims, "yildizskylab.com", h.fake,
 		h.results, h.retries, h.metrics, exchangeworker.Options{
 			RetryDelays: []time.Duration{time.Millisecond, time.Millisecond},
@@ -333,7 +332,7 @@ func TestHandle(t *testing.T) {
 	t.Run("no wait queue takes the copy: to the DLQ", func(t *testing.T) {
 		h := newHarness(t)
 		h.fake.Fail[alias] = errors.New("anything")
-		h.retries.fail = amqppub.ErrReturned
+		h.retries.fail = events.ErrReturned
 		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 		h.settled(t, "reject")
 		if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_publish_failures_total{target="retry",reason="returned"} 1`) {
@@ -343,7 +342,7 @@ func TestHandle(t *testing.T) {
 
 	t.Run("a result the broker does not take: the command waits and comes again", func(t *testing.T) {
 		h := newHarness(t)
-		h.results.fail = amqppub.ErrNacked
+		h.results.fail = events.ErrNacked
 		h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
 		h.settled(t, "publish skymail.exchange.retry.10s", "ack")
 	})

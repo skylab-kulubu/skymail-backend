@@ -10,7 +10,6 @@ import (
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
@@ -21,8 +20,8 @@ import (
 // connection, the handler of the worker's results (subscribed to the events
 // consumer) and the sweeper; nothing in manual mode.
 type exchangeRun struct {
-	publishing *amqppub.Connection
-	publisher  *amqppub.Publisher
+	publishing *events.PublishConnection
+	publisher  *events.MessagePublisher
 	relay      *exchangesync.Relay
 	handler    *exchangesync.Handler
 	sweeper    *exchangesync.Sweeper
@@ -39,14 +38,10 @@ func startExchange(ctx context.Context, config exchangesync.Config, eventsConfig
 		log.Info().Str("exchange_alias_mode", config.String()).Msg("Exchange aliases by hand (exchange plan, confirm-exchange, confirm-removed)")
 		return nil
 	}
-	// The relay dials plain AMQP itself (amqppub.Dial): TLS is refused
-	// until it dials through skykit-go's events, rather than sent as plain
-	// AMQP to the TLS port.
-	if eventsConfig.Broker.TLS {
-		log.Fatal().Msgf("%s=true is not supported with EXCHANGE_ALIAS_MODE=auto yet", events.TLSEnv)
-	}
-	run := &exchangeRun{publishing: amqppub.NewConnection(eventsConfig.Broker, "skymail-backend-exchange-relay")}
-	run.publisher = amqppub.NewPublisher(run.publishing, exchangecmd.CommandExchange)
+	// The relay's publishing connection is its own, dialed as the events
+	// consumer's is (over TLS with RABBITMQ_TLS=true).
+	run := &exchangeRun{publishing: events.NewNamedPublishConnection(eventsConfig.Broker, "skymail-backend-exchange-relay")}
+	run.publisher = events.NewMessagePublisher(run.publishing, exchangecmd.CommandExchange)
 	run.relay = exchangesync.NewRelay(db, run.publisher, exchangesync.RelayOptions{Logf: eventsLogf})
 	run.handler = exchangesync.NewHandler(func(ctx context.Context, owner string) (addresses.Membership, error) {
 		return membership.Check(ctx, members, owner)

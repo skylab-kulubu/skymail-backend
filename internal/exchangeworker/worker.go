@@ -9,12 +9,11 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
 // Publisher sends one message and waits for the broker's confirm
-// (amqppub.Publisher).
+// (events.MessagePublisher).
 type Publisher interface {
 	Publish(ctx context.Context, key string, msg amqp.Publishing) error
 }
@@ -81,7 +80,7 @@ func NewWorker(broker events.Broker, claims Claims, domain string, exchange Exch
 		opts.Logf = func(string, ...any) {}
 	}
 	if opts.Dial == nil {
-		opts.Dial = func(c events.Broker) (*amqp.Connection, error) { return amqppub.Dial(c, "skymail-exchange-worker") }
+		opts.Dial = func(c events.Broker) (*amqp.Connection, error) { return events.Dial(c, "skymail-exchange-worker") }
 	}
 	return &Worker{broker: broker, claims: claims, domain: domain, exchange: exchange,
 		results: results, retries: retries, metrics: metrics, opts: opts}
@@ -297,7 +296,7 @@ func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Resu
 			return
 		}
 		w.metrics.publishFailed("result", err)
-		w.opts.Logf(`{"event":"exchange_result_unpublished","level":"warn","id":%q,"reason":%q}`, r.CommandID, amqppub.Failure(err))
+		w.opts.Logf(`{"event":"exchange_result_unpublished","level":"warn","id":%q,"reason":%q}`, r.CommandID, events.PublishFailure(err))
 		w.retryLater(ctx, d, exchangecmd.Command{ID: r.CommandID, Operation: operationOfResult(r), Version: r.Version}, "result_unpublished")
 		return
 	}

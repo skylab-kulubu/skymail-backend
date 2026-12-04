@@ -20,12 +20,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
 // Publisher sends one message and says whether the broker confirmed it
-// (amqppub.Publisher on skymail.commands).
+// (events.MessagePublisher on skymail.commands).
 type Publisher interface {
 	Publish(ctx context.Context, key string, msg amqp.Publishing) error
 }
@@ -105,7 +105,7 @@ func NewRelay(db *pgxpool.Pool, publisher Publisher, options RelayOptions) *Rela
 	for _, op := range []string{string(exchangecmd.OperationAdd), string(exchangecmd.OperationRemove)} {
 		r.published[op] = 0
 	}
-	for _, reason := range amqppub.Failures {
+	for _, reason := range events.PublishFailures {
 		r.failures[reason] = 0
 	}
 	return r
@@ -215,7 +215,7 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 			r.logf(`{"event":"exchange_command_published","id":%q,"type":%q,"version":%d}`, x.id, x.op, x.version)
 			continue
 		}
-		reason := amqppub.Failure(err)
+		reason := events.PublishFailure(err)
 		r.count(r.failures, reason)
 		wait := RetryWait(x.attempts + 1)
 		if _, dbErr := tx.Exec(ctx, `UPDATE exchange_commands
@@ -256,7 +256,7 @@ func (r *Relay) Prometheus() string {
 		fmt.Fprintf(&b, "skymail_exchange_commands_published_total{type=%q} %d\n", op, r.published[op])
 	}
 	b.WriteString("# TYPE skymail_exchange_command_publish_failures_total counter\n")
-	for _, reason := range amqppub.Failures {
+	for _, reason := range events.PublishFailures {
 		fmt.Fprintf(&b, "skymail_exchange_command_publish_failures_total{reason=%q} %d\n", reason, r.failures[reason])
 	}
 	return b.String()
