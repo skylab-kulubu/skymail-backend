@@ -49,7 +49,7 @@ func ConfigFromEnv(value func(string) string) (Config, error) {
 	return cfg, nil
 }
 
-// The brake on mass changes (as the nightly membership check's, ticket 35;
+// The brake on mass changes (as the membership check's, ticket 35;
 // Microsoft Entra Connect's "prevent accidental deletes"): a reconciliation
 // whose changes would pass ChangeLimit applies none of them.
 const (

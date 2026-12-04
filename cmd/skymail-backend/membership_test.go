@@ -16,6 +16,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
@@ -60,6 +61,7 @@ func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, 
 		Mail:           handlers.NewMail(mailStore, nil, addresses.Mailbox, imageproxy.New(), now),
 		Send:           handlers.NewSend(send.NewService(send.NewStore(db.Pool), nil, addresses.Mailbox, send.DefaultLimits(), now), mailStore),
 		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
+		Preferences:    handlers.NewPreferences(mailnotify.NewStore(db.Pool), now),
 		// SKYMAIL_CLUB_EMAIL_SYNC=off: the outbox fills, nothing is called.
 		ClubEmailMetrics: clubemail.NewMetrics(clubemail.ModeOff, db.Pool, now),
 		// core's Erasure command: a person's token is refused (403) like

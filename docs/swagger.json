@@ -509,6 +509,21 @@
                 },
                 "type": "object"
             },
+            "handlers.PreferenceRequest": {
+                "properties": {
+                    "mode": {
+                        "description": "Mode: daily, instant or off.",
+                        "enum": [
+                            "daily",
+                            "instant",
+                            "off"
+                        ],
+                        "example": "instant",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "handlers.ReassignRequest": {
                 "properties": {
                     "from_sub": {
@@ -1027,6 +1042,25 @@
                     "unread_count": {
                         "example": 1,
                         "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "mailnotify.Preference": {
+                "properties": {
+                    "mode": {
+                        "description": "Mode: daily (the default: one digest a day at 08:00), instant (at\nmost every 10 minutes) or off.",
+                        "enum": [
+                            "daily",
+                            "instant",
+                            "off"
+                        ],
+                        "example": "daily",
+                        "type": "string"
+                    },
+                    "updated_at": {
+                        "description": "UpdatedAt: when the person chose it; absent while it is the default.",
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -4980,6 +5014,126 @@
                 "summary": "Change my state of a message",
                 "tags": [
                     "Mail"
+                ]
+            }
+        },
+        "/v1/me/notification-preference": {
+            "get": {
+                "description": "How the caller is told of new mail in \"Benim postalarım\", by SkyNotify to their Primary e-mail: daily (the default; at 08:00 Istanbul, when new mail came in and is unread: how many conversations are unread and the sender and subject of the newest five, never a body or an attachment), instant (the same, at most every 10 minutes) or off. A YK member's daily count of info@ / Sahipsiz follows it too: off stops it. updated_at is absent while it is the default. Needs an active club address.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mailnotify.Preference"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "My new mail notices",
+                "tags": [
+                    "Notifications"
+                ]
+            },
+            "put": {
+                "description": "Keeps the caller's choice: daily, instant or off (400 notification_preference.bad_request otherwise). Turning instant on, or turning notices back on after off, tells of mail that comes from then on; off also stops the notices queued for the caller and not sent yet. Answers it as kept. Needs an active club address.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.PreferenceRequest",
+                                        "summary": "body",
+                                        "description": "The choice"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The choice",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mailnotify.Preference"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "notification_preference.bad_request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_active_address"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Set my new mail notices",
+                "tags": [
+                    "Notifications"
                 ]
             }
         },
