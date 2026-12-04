@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
-	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
 // The audit log's actions for an address; the target is the address.
@@ -339,8 +338,7 @@ func (s *Store) assign(ctx context.Context, actor, address, owner string, m *Mem
 		if state == StateActive {
 			return becameActive(ctx, tx, address, owner, now)
 		}
-		// Pending: the alias must be added in Exchange (auto mode).
-		return enqueueCommand(ctx, tx, address, exchangecmd.OperationAdd, now)
+		return becamePending(ctx, tx, address, now)
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -396,7 +394,7 @@ func confirmChange(ctx context.Context, address, owner string, m *Membership, de
 		if err != nil {
 			return a, nil, err
 		}
-		if err := settleLive(ctx, tx, address, exchangecmd.OperationAdd, now); err != nil {
+		if err := confirmedIn(ctx, tx, address, now); err != nil {
 			return a, nil, err
 		}
 		return a, details, becameActive(ctx, tx, address, *a.OwnerSub, now)
@@ -424,7 +422,7 @@ func (s *Store) Cancel(ctx context.Context, actor, address string) error {
 // It answers the state restored, "" when the row went. The restored state
 // is never pending or active, so it keeps nothing core said of an owner.
 func cancel(ctx context.Context, tx pgx.Tx, address string, now time.Time) (string, error) {
-	if err := cancelExchange(ctx, tx, address, now); err != nil {
+	if err := pendingTakenBack(ctx, tx, address, now); err != nil {
 		return "", err
 	}
 	var restored string
@@ -490,8 +488,7 @@ func (s *Store) RequestRemoval(ctx context.Context, actor, address string, now t
 		if err != nil {
 			return a, nil, err
 		}
-		// The alias goes off Exchange (auto mode).
-		return a, nil, enqueueCommand(ctx, tx, address, exchangecmd.OperationRemove, now)
+		return a, nil, removalAsked(ctx, tx, address, now)
 	})
 }
 
@@ -516,7 +513,7 @@ func removedChange(ctx context.Context, address string, details map[string]any, 
 		if err != nil {
 			return a, nil, err
 		}
-		if err := settleLive(ctx, tx, address, exchangecmd.OperationRemove, now); err != nil {
+		if err := confirmedOff(ctx, tx, address, now); err != nil {
 			return a, nil, err
 		}
 		out := map[string]any{"from": current.State}
