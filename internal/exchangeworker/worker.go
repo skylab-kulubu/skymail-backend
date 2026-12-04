@@ -8,8 +8,8 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/amqppub"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
@@ -36,12 +36,12 @@ type Options struct {
 	Now                    func() time.Time
 	Logf                   func(format string, args ...any)
 	// Dial opens the consumer's connection; tests point it elsewhere.
-	Dial func(events.Config) (*amqp.Connection, error)
+	Dial func(events.Broker) (*amqp.Connection, error)
 }
 
 // Worker reads the commands and applies them.
 type Worker struct {
-	broker   events.Config
+	broker   events.Broker
 	claims   Claims
 	domain   string
 	exchange Exchange
@@ -54,7 +54,7 @@ type Worker struct {
 // NewWorker applies the commands of broker's queue to exchange (the
 // mailbox's, on domain), each with the address its record in claims names,
 // publishing results and retry copies through results and retries.
-func NewWorker(broker events.Config, claims Claims, domain string, exchange Exchange,
+func NewWorker(broker events.Broker, claims Claims, domain string, exchange Exchange,
 	results, retries Publisher, metrics *Metrics, opts Options) *Worker {
 	if opts.Queue == "" {
 		opts.Queue = exchangecmd.CommandQueue
@@ -81,7 +81,7 @@ func NewWorker(broker events.Config, claims Claims, domain string, exchange Exch
 		opts.Logf = func(string, ...any) {}
 	}
 	if opts.Dial == nil {
-		opts.Dial = func(c events.Config) (*amqp.Connection, error) { return amqppub.Dial(c, "skymail-exchange-worker") }
+		opts.Dial = func(c events.Broker) (*amqp.Connection, error) { return amqppub.Dial(c, "skymail-exchange-worker") }
 	}
 	return &Worker{broker: broker, claims: claims, domain: domain, exchange: exchange,
 		results: results, retries: retries, metrics: metrics, opts: opts}

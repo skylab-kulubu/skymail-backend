@@ -1,10 +1,10 @@
 // Bu dosya skylab-kulubu/core-backend@8e1db17b internal/events/publish_conn.go ve
 // internal/events/publisher.go dosyalarından uyarlanmıştır (bağlantı, onay kanalı ve
-// yayıncı aynı; SkyMail'in internal/events kopyası bunları dışa açmadığı için ayrı paket,
-// bağlantı adı ve exchange çağıranın; ADR-0071 eki 2026-12-04: aynı kalıp).
+// yayıncı aynı; bağlantı adı ve exchange çağıranın; ADR-0071 eki 2026-12-04: aynı kalıp).
+// Aynı kod artık skykit-go/events'te (PublishConnection, Publisher); oraya geçiş ayrı iş.
 
-// Package amqppub publishes to RabbitMQ the way core's events package does
-// (internal/events keeps its own copy unexported): one publishing
+// Package amqppub publishes to RabbitMQ the way skykit-go's events package
+// does: one publishing
 // connection of its own, a long-lived confirm channel per publisher, one
 // message at a time, mandatory, each waited for until the broker confirms it.
 // SkyMail's Exchange commands (the backend's relay) and the Exchange worker's
@@ -22,7 +22,7 @@ import (
 	"time"
 
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 )
 
 const (
@@ -45,9 +45,9 @@ const (
 // first needs it and again after it is lost; while the broker says it is
 // blocked (connection.blocked) every publish on it fails at once.
 type Connection struct {
-	config events.Config
+	config events.Broker
 	name   string
-	dial   func(events.Config, string) (*amqp.Connection, error)
+	dial   func(events.Broker, string) (*amqp.Connection, error)
 
 	mu      sync.Mutex
 	conn    *amqp.Connection
@@ -55,13 +55,13 @@ type Connection struct {
 }
 
 // NewConnection publishes with config's broker and user, as name.
-func NewConnection(config events.Config, name string) *Connection {
+func NewConnection(config events.Broker, name string) *Connection {
 	return &Connection{config: config, name: name, dial: Dial}
 }
 
 // Dial connects as name with the user's credentials passed as SASL PLAIN,
 // never in a URL, so no error or log line can carry the password.
-func Dial(config events.Config, name string) (*amqp.Connection, error) {
+func Dial(config events.Broker, name string) (*amqp.Connection, error) {
 	properties := amqp.NewConnectionProperties()
 	properties.SetClientConnectionName(name)
 	return amqp.DialConfig("amqp://"+net.JoinHostPort(config.Host, strconv.Itoa(config.Port))+"/", amqp.Config{

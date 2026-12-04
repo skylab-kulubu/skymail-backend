@@ -34,7 +34,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 )
 
 // The worker's variables. The broker's are events' (RABBITMQ_HOST,
@@ -86,7 +86,7 @@ type Config struct {
 	Mailbox string
 	// Domain is the mailbox's: every alias is on it.
 	Domain string
-	Broker events.Config
+	Broker events.Broker
 	API    API
 	Port   int
 	EXO    EXO
@@ -116,16 +116,15 @@ func ConfigFromEnv(getenv func(string) string) (Config, error) {
 		return Config{}, fmt.Errorf("%s must be the mailbox's address", MailboxEnv)
 	}
 	c.Domain = domain
-	// The broker is always needed: the events reader with EVENTS_ENABLED
-	// taken as true.
-	broker, err := events.ConfigFromEnv(func(name string) string {
-		if name == events.EnabledEnv {
-			return "true"
-		}
-		return getenv(name)
-	})
+	// The broker is always needed (RABBITMQ_*). The worker dials plain AMQP
+	// itself (amqppub.Dial): TLS is refused until it dials through
+	// skykit-go's events, rather than sent as plain AMQP to the TLS port.
+	broker, err := events.BrokerFromEnv(getenv)
 	if err != nil {
 		return Config{}, err
+	}
+	if broker.TLS {
+		return Config{}, fmt.Errorf("%s=true is not supported by the Exchange worker yet", events.TLSEnv)
 	}
 	c.Broker = broker
 	if c.API, err = APIFromEnv(getenv); err != nil {

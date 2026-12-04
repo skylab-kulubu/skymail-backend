@@ -23,7 +23,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
@@ -124,7 +123,7 @@ func main() {
 	}
 	// core's member events on skymail.core (docs/core-events.md):
 	// EVENTS_ENABLED (off by default) and the broker's RABBITMQ_*.
-	eventsConfig, err := events.ConfigFromEnv(config.Value)
+	eventsConfig, err := eventsSettingsFromEnv(config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid events configuration")
 	}

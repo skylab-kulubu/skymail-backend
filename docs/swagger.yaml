@@ -1,11 +1,6 @@
 components:
   schemas:
     addresses.AccountSync:
-      description: |-
-        Active: how far it is written to the owner's account as their Club
-        e-mail (the Adresler screen's "Hesaba yazılıyor", "Hesaba yazılamadı:
-        adres başka bir hesapta"); null for the other states, and while the
-        sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
       properties:
         error_class:
           description: |-
@@ -26,6 +21,11 @@ components:
       properties:
         account_sync:
           $ref: '#/components/schemas/addresses.AccountSync'
+          description: |-
+            Active: how far it is written to the owner's account as their Club
+            e-mail (the Adresler screen's "Hesaba yazılıyor", "Hesaba yazılamadı:
+            adres başka bir hesapta"); null for the other states, and while the
+            sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
         address:
           example: kagan.kivanc@yildizskylab.com
           type: string
@@ -36,6 +36,11 @@ components:
           type: string
         exchange:
           $ref: '#/components/schemas/addresses.Exchange'
+          description: |-
+            The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null
+            in manual mode, and when it has none): on its way, done, failed for
+            good with its reason ("Exchange'e eklenemedi: …"; POST
+            …/exchange-retry), or expired.
         exchange_confirmed_at:
           description: When a YK member said the alias was added in Exchange.
           type: string
@@ -63,6 +68,9 @@ components:
           type: string
         release_question:
           $ref: '#/components/schemas/addresses.ReleaseQuestion'
+          description: |-
+            The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
+            when there is none.
         released_at:
           description: When it was released, and until when nobody else may be given
             it.
@@ -87,11 +95,6 @@ components:
           type: string
       type: object
     addresses.Exchange:
-      description: |-
-        The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null
-        in manual mode, and when it has none): on its way, done, failed for
-        good with its reason ("Exchange'e eklenemedi: …"; POST
-        …/exchange-retry), or expired.
       properties:
         reason:
           enum:
@@ -149,9 +152,6 @@ components:
           type: string
       type: object
     addresses.ReleaseQuestion:
-      description: |-
-        The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
-        when there is none.
       properties:
         id:
           type: integer
@@ -490,6 +490,7 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: Body is the sender's own text; the original goes below it.
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -909,7 +910,6 @@ components:
           type: string
       type: object
     send.Body:
-      description: Body is the sender's own text; the original goes below it.
       properties:
         content:
           example: <p>Merhaba</p>
@@ -1045,9 +1045,6 @@ components:
           type: string
       type: object
     send.DraftAnswers:
-      description: |-
-        Answers (a new draft only): the draft is a reply, a reply to all or a
-        forward of a message the caller sees.
       properties:
         message_id:
           example: 42
@@ -1101,6 +1098,7 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: Body is the draft's body as saved (made safe when it was).
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1191,6 +1189,9 @@ components:
       properties:
         answers:
           $ref: '#/components/schemas/send.DraftAnswers'
+          description: |-
+            Answers (a new draft only): the draft is a reply, a reply to all or a
+            forward of a message the caller sees.
         bcc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1198,6 +1199,12 @@ components:
           uniqueItems: false
         body:
           $ref: '#/components/schemas/send.Body'
+          description: |-
+            Body: HTML made safe on the server (the allow-list of a sent body)
+            or text: the person's text alone. At most 1 MB when a quote goes
+            below it as it is sent (quote reply or forward); else MaxDraftBody (a
+            draft made before ticket 24 has its quote in it). Left out, or the
+            same as the one last written, the body is not saved again.
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1412,11 +1419,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AccountErasureCommand'
-                description: The command
-                summary: command
+              $ref: '#/components/schemas/handlers.AccountErasureCommand'
+              description: The command
+              summary: command
         description: The command
         required: true
       responses:
@@ -1557,11 +1562,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignRequest'
-                description: Address and person
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignRequest'
+              description: Address and person
+              summary: body
         description: Address and person
         required: true
       responses:
@@ -1938,11 +1941,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AnswerRequest'
-                description: The answer
-                summary: body
+              $ref: '#/components/schemas/handlers.AnswerRequest'
+              description: The answer
+              summary: body
         description: The answer
         required: true
       responses:
@@ -2088,11 +2089,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SuggestRequest'
-                description: Names
-                summary: body
+              $ref: '#/components/schemas/handlers.SuggestRequest'
+              description: Names
+              summary: body
         description: Names
         required: true
       responses:
@@ -2369,11 +2368,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What the draft says (revision and quote are a save's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What the draft says (revision and quote are a save's)
+              summary: body
         description: What the draft says (revision and quote are a save's)
         required: true
       responses:
@@ -2593,11 +2590,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What changes (answers is a new draft's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What changes (answers is a new draft's)
+              summary: body
         description: What changes (answers is a new draft's)
         required: true
       responses:
@@ -2691,12 +2686,15 @@ paths:
           type: integer
       requestBody:
         content:
-          application/x-www-form-urlencoded:
-            schema:
-              title: attachments
-              type: file
           multipart/form-data:
             schema:
+              properties:
+                attachments:
+                  description: The files (one part each)
+                  format: binary
+                  type: string
+              required:
+              - attachments
               type: object
         description: The files (one part each)
         required: true
@@ -3021,12 +3019,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SendRequest'
-                description: 'The message (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.SendRequest'
+              description: 'The message (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3398,12 +3394,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The forward (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The forward (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3581,12 +3575,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The reply (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The reply (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3697,12 +3689,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: 'The reply (multipart/form-data: this JSON as the part
-                  message, the files as parts attachments)'
-                summary: body
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: 'The reply (multipart/form-data: this JSON as the part
+                message, the files as parts attachments)'
+              summary: body
           multipart/form-data:
             schema:
               type: object
@@ -3797,11 +3787,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.BatchRequest'
-                description: The change and the messages
-                summary: body
+              $ref: '#/components/schemas/handlers.BatchRequest'
+              description: The change and the messages
+              summary: body
         description: The change and the messages
         required: true
       responses:
@@ -3882,11 +3870,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.PreferenceRequest'
-                description: The choice
-                summary: body
+              $ref: '#/components/schemas/handlers.PreferenceRequest'
+              description: The choice
+              summary: body
         description: The choice
         required: true
       responses:
@@ -4166,11 +4152,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SignatureRequest'
-                description: The signature
-                summary: body
+              $ref: '#/components/schemas/handlers.SignatureRequest'
+              description: The signature
+              summary: body
         description: The signature
         required: true
       responses:
@@ -4967,11 +4951,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What the draft says (revision and quote are a save's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What the draft says (revision and quote are a save's)
+              summary: body
         description: What the draft says (revision and quote are a save's)
         required: true
       responses:
@@ -5187,12 +5169,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/send.DraftRequest'
-                description: What changes and the revision it changes (answers is
-                  a new draft's)
-                summary: body
+              $ref: '#/components/schemas/send.DraftRequest'
+              description: What changes and the revision it changes (answers is a
+                new draft's)
+              summary: body
         description: What changes and the revision it changes (answers is a new draft's)
         required: true
       responses:
@@ -5283,12 +5263,15 @@ paths:
           type: integer
       requestBody:
         content:
-          application/x-www-form-urlencoded:
-            schema:
-              title: attachments
-              type: file
           multipart/form-data:
             schema:
+              properties:
+                attachments:
+                  description: The files (one part each)
+                  format: binary
+                  type: string
+              required:
+              - attachments
               type: object
         description: The files (one part each)
         required: true
@@ -5573,12 +5556,10 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SendRequest'
-                description: The message (JSON; in multipart/form-data the part message,
-                  with parts attachments)
-                summary: message
+              $ref: '#/components/schemas/handlers.SendRequest'
+              description: The message (JSON; in multipart/form-data the part message,
+                with parts attachments)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -5791,11 +5772,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignmentRequest'
-                description: The addresses
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignmentRequest'
+              description: The addresses
+              summary: body
         description: The addresses
         required: true
       responses:
@@ -5984,11 +5963,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The forward (to is required)
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The forward (to is required)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -6109,11 +6086,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -6189,11 +6164,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReplyRequest'
-                description: The reply
-                summary: message
+              $ref: '#/components/schemas/handlers.ReplyRequest'
+              description: The reply
+              summary: message
           multipart/form-data:
             schema:
               type: object
@@ -6263,11 +6236,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.AssignmentRequest'
-                description: The addresses
-                summary: body
+              $ref: '#/components/schemas/handlers.AssignmentRequest'
+              description: The addresses
+              summary: body
         description: The addresses
         required: true
       responses:
@@ -6315,11 +6286,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.BatchRequest'
-                description: The change and the ids
-                summary: body
+              $ref: '#/components/schemas/handlers.BatchRequest'
+              description: The change and the ids
+              summary: body
         description: The change and the ids
         required: true
       responses:
@@ -6375,11 +6344,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.ReassignRequest'
-                description: The leaver and the successor
-                summary: body
+              $ref: '#/components/schemas/handlers.ReassignRequest'
+              description: The leaver and the successor
+              summary: body
         description: The leaver and the successor
         required: true
       responses:
@@ -6708,11 +6675,9 @@ paths:
         content:
           application/json:
             schema:
-              oneOf:
-              - type: object
-              - $ref: '#/components/schemas/handlers.SignatureRequest'
-                description: The signature
-                summary: body
+              $ref: '#/components/schemas/handlers.SignatureRequest'
+              description: The signature
+              summary: body
         description: The signature
         required: true
       responses:

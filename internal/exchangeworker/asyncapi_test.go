@@ -12,7 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	amqp "github.com/rabbitmq/amqp091-go"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
 )
@@ -170,7 +170,7 @@ func TestBackendCommandsAreReadByTheWorker(t *testing.T) {
 		t.Fatalf("%d command examples", len(examples))
 	}
 	h := newHarness(t)
-	h.worker = exchangeworker.NewWorker(events.Config{}, h.claims, "yildizskylab.com", h.fake,
+	h.worker = exchangeworker.NewWorker(events.Broker{}, h.claims, "yildizskylab.com", h.fake,
 		h.results, h.retries, h.metrics, exchangeworker.Options{Now: func() time.Time { return h.now }, Logf: h.log.logf})
 	for _, ex := range examples {
 		e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: "application/json", Headers: asTable(ex.Headers)})
