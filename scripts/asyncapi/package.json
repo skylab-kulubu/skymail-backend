@@ -2,7 +2,7 @@
   "name": "asyncapi-check",
   "private": true,
   "description": "Validates the AsyncAPI event contracts: the document, every message example against its schemas, and the CloudEvents rule (ADR-0071, 2026-12-04 addendum).",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "scripts": {
     "check": "node check.cjs"
   },
