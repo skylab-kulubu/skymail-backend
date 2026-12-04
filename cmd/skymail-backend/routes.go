@@ -119,7 +119,7 @@ func newApp(deps appDeps) *fiber.App {
 	// permission (ADR 0101), core-erasure's service account token with
 	// skymail:account:erase, checked by the route itself. Registered before
 	// the /v1 group: a service account's token never goes through the
-	// people's check below (userinfo, SkyMail's own client).
+	// people's check below (a person's token of SkyMail's own client).
 	if h := deps.AccountErasure; h != nil {
 		app.Put("/v1/account-erasures/:request_id", h.Erase)
 	}
