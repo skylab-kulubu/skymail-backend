@@ -119,6 +119,19 @@ func Predict(a Address, m Membership) string {
 func (s *Store) ApplyMembership(ctx context.Context, o Owner, m Membership, now time.Time) (string, error) {
 	outcome := OutcomeUnchanged
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		var err error
+		outcome, err = s.ApplyMembershipIn(ctx, tx, o, m, now)
+		return err
+	})
+	return outcome, err
+}
+
+// ApplyMembershipIn is ApplyMembership in tx: for core's member events, the
+// consumed event's record and the address change commit together
+// (ADR-0071 karar 6).
+func (s *Store) ApplyMembershipIn(ctx context.Context, tx pgx.Tx, o Owner, m Membership, now time.Time) (string, error) {
+	outcome := OutcomeUnchanged
+	err := func() error {
 		current, err := lockRow(ctx, tx, o.Address)
 		if errors.Is(err, ErrNotFound) {
 			outcome = OutcomeMoved
@@ -175,7 +188,7 @@ func (s *Store) ApplyMembership(ctx context.Context, o Owner, m Membership, now 
 			return err
 		}
 		return nil
-	})
+	}()
 	return outcome, err
 }
 
