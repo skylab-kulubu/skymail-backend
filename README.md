@@ -154,7 +154,8 @@ ADR-0051 (core silmeyi yönetir), ADR-0100 karar 9 ve 2026-12-03 eki, ADR 0101 (
 - **Denetim:** `/v1` grubunda token'dan hemen sonra, her istekte birincil anahtarla tek okuma (en çok 1 sn). Erişim kaydı veritabanında olduğu için yeni altyapı yok; çoklu görevde de tutarlı.
 - **`ACCOUNT_ACCESS_GATE_MODE`:** `enforce` (varsayılan) engellenene 401 (reddedilen token'la aynı yanıt, `WWW-Authenticate: Bearer error="invalid_token"`), kayıt okunamazsa 503 `server.access_gate_unavailable` (`Retry-After: 1`); `log` okur ve sayar, kimseyi durdurmaz; `off` okumaz. Kayıt her kipte yazılır.
 - **Günlük ve metrik:** ret ve okunamama satırı `account_access_gate` (istek kimliği, karar, kip; kişi yok); `skymail_account_access_gate_total{mode,decision="allowed|blocked|unavailable"}`, seriler 0'dan.
-- **Kapsam:** yalnız silinmekte olan hesap. Girişi kapatılan (Keycloak'ta devre dışı) hesap için core olay yayımlamıyor; onun token'ı süresi dolana dek geçer. Oturum kapanışı arayüzde arka kanal çıkışıyla düşer (skymail-frontend).
+- **Girişi kapatılan hesap:** core Keycloak'ta kapatılan ve yeniden açılan hesap için `core.account.disabled` / `core.account.enabled` yayımlar (Microsoft Entra'nın sürekli erişim değerlendirmesi kalıbı). SkyMail olayı ipucu sayar, core'a sorar (`POST /v1/members/resolve`): hesap kapalıysa engeller (`reason = 'disabled'`), açıksa bu engeli kaldırır; silme engeli kalıcıdır ve kapalı hesap engelini ezer. Sıra önemsiz; core'un saatlik turu kaçan değişikliği yeniden yayımlar. Göç `20261204230000_account_blocks_disabled`.
+- **Kapsam dışı:** oturum kapanışı (arayüzde arka kanal çıkışıyla düşer, skymail-frontend) ve Keycloak'ın geçici kilidi (hesap açık kalır).
 
 ### Okuyucu
 

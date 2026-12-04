@@ -43,7 +43,7 @@ func startCoreEvents(ctx context.Context, config events.Config, db *pgxpool.Pool
 		log.Fatal().Msg("EVENTS_ENABLED=true needs CORE_URL: an event's person is asked of core")
 	}
 	job := membership.NewJob(db, store, members, time.Now, log.Logger, membershipConfig, membershipMetrics)
-	run.handler = coreevents.NewHandler(job, time.Now, logf)
+	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members)
 	run.consumer = events.NewConsumer(config, records, events.Options{Logf: logf})
 	if err := run.consumer.Subscribe(run.handler.Subscription()); err != nil {
 		log.Fatal().Err(err).Msg("core's member events")

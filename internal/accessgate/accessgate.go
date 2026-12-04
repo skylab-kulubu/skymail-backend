@@ -15,8 +15,11 @@
 //     person's lands after their erasure whatever the order the event and
 //     the command come in.
 //
-// An erasure is not undone and a Keycloak subject is never given again, so a
-// block has no end. A row holds the subject's SHA-256 digest (as core's
+// core.account.disabled and core.account.enabled (Keycloak's account turned
+// off and on again; the consumer asks core before it acts) add and take away
+// a block of their own (reason disabled); an erasure overrides it. An
+// erasure is not undone and a Keycloak subject is never given again, so an
+// erasure's block has no end. A row holds the subject's SHA-256 digest (as core's
 // account access markers), when and from where it was blocked: the erasure
 // leaves the subject itself nowhere in SkyMail, and no name or address.
 //
@@ -88,12 +91,37 @@ type Execer interface {
 // Block records that sub's account is being erased, from source, at now.
 // A repeat (the event and the command, or a redelivery) keeps the first
 // row.
+//
+// An erasure overrides a block for a disabled account (the row becomes the
+// erasure's, for good).
 func Block(ctx context.Context, db Execer, sub, source string, now time.Time) error {
 	if _, err := db.Exec(ctx, `
-		INSERT INTO account_blocks (sub_digest, source, blocked_at) VALUES ($1, $2, $3)
-		ON CONFLICT (sub_digest) DO NOTHING`, Digest(sub), source, now); err != nil {
+		INSERT INTO account_blocks (sub_digest, reason, source, blocked_at) VALUES ($1, 'erasure', $2, $3)
+		ON CONFLICT (sub_digest) DO UPDATE SET reason = 'erasure', source = EXCLUDED.source, blocked_at = EXCLUDED.blocked_at
+		WHERE account_blocks.reason = 'disabled'`, Digest(sub), source, now); err != nil {
 		// pgx's error may quote the arguments: the subject is left out.
 		return errors.New("accessgate: the block could not be recorded")
+	}
+	return nil
+}
+
+// BlockDisabled records that sub's account is turned off in Keycloak
+// (core.account.disabled, core's answer confirming it). A row already there
+// (an erasure, or the same block again) stays as it is.
+func BlockDisabled(ctx context.Context, db Execer, sub string, now time.Time) error {
+	if _, err := db.Exec(ctx, `
+		INSERT INTO account_blocks (sub_digest, reason, source, blocked_at) VALUES ($1, 'disabled', $2, $3)
+		ON CONFLICT (sub_digest) DO NOTHING`, Digest(sub), SourceCoreEvent, now); err != nil {
+		return errors.New("accessgate: the block could not be recorded")
+	}
+	return nil
+}
+
+// Unblock takes away sub's block for a disabled account (core.account.enabled,
+// core's answer confirming it). An erasure's block stays: it has no end.
+func Unblock(ctx context.Context, db Execer, sub string) error {
+	if _, err := db.Exec(ctx, `DELETE FROM account_blocks WHERE sub_digest = $1 AND reason = 'disabled'`, Digest(sub)); err != nil {
+		return errors.New("accessgate: the block could not be taken away")
 	}
 	return nil
 }
