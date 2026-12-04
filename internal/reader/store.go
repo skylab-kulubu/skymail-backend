@@ -379,10 +379,19 @@ const AccessOpens = `(a.via <> 'assigned' OR EXISTS (SELECT 1 FROM assignments g
 // origin (the message given, whose unassign takes it back), marked
 // inherited, and the access through it (via assigned) unless they see it
 // already. Only when the team sees the new message (teamSees); a leaver's
-// mail given to a successor also when one of the leaver's addresses (not
-// someone else's now) is among its recipients (lower-case, ClubAddress).
-// Each is written to the audit log.
+// mail given to a successor also when one of the leaver's addresses that
+// is nobody's now (not pending or active, the leaver's own included) is
+// among its recipients (lower-case, ClubAddress). Each is written to the
+// audit log. The parent's assignment rows are locked first (FOR KEY SHARE):
+// an unassign at the same time waits, then sees the inherited rows, or
+// went first and there is nothing to inherit.
 func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string, teamSees bool, recipients []string) error {
+	if _, err := tx.Exec(ctx, `
+		SELECT 1 FROM assignments g JOIN messages m ON m.id = g.message_id
+		WHERE m.internet_message_id = $1 AND m.duplicate_of IS NULL
+		FOR KEY SHARE OF g`, parent); err != nil {
+		return err
+	}
 	rows, err := tx.Query(ctx, `
 		WITH taken AS (
 			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, period_id, inherited,
@@ -395,8 +404,8 @@ func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string,
 				AND ($3 OR (g.reassignment_id IS NOT NULL AND EXISTS (
 					SELECT 1 FROM reassignments r JOIN address_periods lp ON lp.owner_sub = r.from_sub
 					WHERE r.id = g.reassignment_id AND lp.address = ANY($4::text[])
-						AND NOT EXISTS (SELECT 1 FROM address_periods op
-							WHERE op.address = lp.address AND op.active_until IS NULL AND op.owner_sub IS DISTINCT FROM r.from_sub))))
+						AND NOT EXISTS (SELECT 1 FROM addresses ad
+							WHERE ad.address = lp.address AND ad.state IN ('pending', 'active')))))
 			ORDER BY g.assignee_sub, g.assigned_at DESC
 			ON CONFLICT (message_id, assignee_sub) DO NOTHING
 			RETURNING assignee_sub),

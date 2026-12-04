@@ -177,6 +177,12 @@ func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses 
 				return err
 			}
 			details := map[string]any{"assignee_sub": owner}
+			// The message given, when it was not this one, is named apart
+			// from the ones inherited from it.
+			if origin != id {
+				details["origin_message"] = origin
+				inherited = slices.DeleteFunc(inherited, func(m int64) bool { return m == origin })
+			}
 			if len(inherited) > 0 {
 				details["inherited_messages"] = inherited
 			}

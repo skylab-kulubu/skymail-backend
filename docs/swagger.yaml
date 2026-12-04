@@ -4878,11 +4878,15 @@ paths:
       - Team
   /v1/team/messages/{id}/unassign:
     post:
-      description: 'Takes the message back from the addresses it was given to: it
-        leaves their "Benim postalarım" (with their state of it) unless they saw it
-        for another reason (they were a recipient). An address it was not given to
-        changes nothing. Each one taken back is written to the audit log (mail.unassigned).
-        A message the team does not see: 404. Needs skymail:manage.'
+      description: 'Takes the conversation''s assignment back from the addresses:
+        the assignment the message carries, the one it came from when a reply took
+        it over (its origin), and every one replies took over from that origin. The
+        person loses each of those messages from their "Benim postalarım" (with their
+        state of it) unless they see it for another reason (they were a recipient),
+        and later replies no longer reach them. An address it was not given to changes
+        nothing. Each one taken back is written to the audit log (mail.unassigned:
+        origin_message when it was not this message, inherited_messages). A message
+        the team does not see: 404. Needs skymail:manage.'
       parameters:
       - description: Message id
         in: path

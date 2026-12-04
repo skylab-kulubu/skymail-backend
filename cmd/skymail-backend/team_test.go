@@ -432,6 +432,23 @@ func TestTeamMailbox(t *testing.T) {
 		if len(f.audits(mail.AuditAssigned)) != before+1 {
 			t.Fatal("the assignment over the reassignment's was not counted")
 		}
+		// The leaver gets the address back: mail to them alone, as a reply,
+		// is theirs again, not the successor's.
+		back, err := store.Assign(context.Background(), subYK, yeniUye, subMember, f.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back.State != addresses.StateActive {
+			if _, err := store.ConfirmExchange(context.Background(), subYK, yeniUye, f.clock); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.clock = f.clock.Add(time.Minute)
+		rBack := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: yeniUye}}, Subject: "Re: Yeni üyeye (döndü)",
+			InReplyTo: "<yeni@example.com>"})
+		if f.sees(subUse, rBack) || !f.sees(subMember, rBack) {
+			t.Fatal("mail to the leaver, back with the address, reached the successor")
+		}
 		// Not a message of the team's: only the revoke takes it back.
 		f.want(f.postJSON(teamPath("/messages/%d/unassign", f.mYeni), subYK, `{"addresses": ["`+ayse+`"]}`), 404, "mail.not_found")
 		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID), subDK, nil, nil), 403, "server.forbidden")
@@ -624,6 +641,22 @@ func TestTeamMailbox(t *testing.T) {
 		f.get(teamPath("/messages/%d", r2), subYK, &m)
 		if len(m.AssignedTo) != 0 {
 			t.Fatalf("the reply is assigned %+v", m.AssignedTo)
+		}
+
+		// Taken back from a reply that took it over: up to its origin.
+		f.want(f.postJSON(teamPath("/messages/%d/assign", q), subYK, `{"addresses": ["`+kagan+`"]}`), 200, "")
+		r3 := f.deliver(fakegraph.Inbound{To: []graph.EmailAddress{{Address: addresses.Mailbox}}, Subject: "Re: Soru 3",
+			InReplyTo: "<soru@example.com>"})
+		if !f.sees(subYK, r3) {
+			t.Fatal("the reply did not take the assignment over")
+		}
+		f.want(f.postJSON(teamPath("/messages/%d/unassign", r3), subYK, `{"addresses": ["`+kagan+`"]}`), 200, "")
+		if f.sees(subYK, q) || f.sees(subYK, r3) {
+			t.Fatal("unassigning the reply left its origin")
+		}
+		lines := f.audits(mail.AuditUnassigned)
+		if last := lines[len(lines)-1]; !strings.Contains(last, fmt.Sprintf(`"origin_message": %d`, q)) || strings.Contains(last, "inherited_messages") {
+			t.Fatalf("unassign audit %v", last)
 		}
 	})
 
