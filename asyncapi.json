@@ -1146,7 +1146,7 @@
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz (`failed`, `expired`)."
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; süpürücü `expired` yapar)."
           }
         }
       },
@@ -1168,7 +1168,7 @@
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz (`failed`, `expired`)."
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; süpürücü `expired` yapar)."
           }
         }
       },
@@ -1392,12 +1392,9 @@
               "address_in_use",
               "primary_address",
               "invalid_alias",
-              "expired",
-              "forbidden",
-              "mailbox_not_found",
               "rejected"
             ],
-            "description": "Kalıcı hata: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `expired` `expires_at` geçti; `forbidden` yazma kapsamı dışı; `mailbox_not_found` kutu yok; `rejected` komut okunamadı, kaydı komutun kendisi değil ya da Exchange başka kalıcı nedenle reddetti. Geçici hata sonuç değildir, yeniden denenir."
+            "description": "Kalıcı hata, yalnız adrese ya da komutun kendisine özgü: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `rejected` komut okunamadı ya da kaydı komutun kendisi değil. Oturum ve yapılandırma hataları işçide kalır (DLQ, alarm); süresi geçmiş komut cevaplanmaz (süpürücü `expired` yapar). Bilinmeyen neden olduğu gibi kaydedilir (tolerant reader)."
           }
         }
       }

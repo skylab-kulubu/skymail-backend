@@ -75,7 +75,7 @@ const (
 // failed for good with its reason, or expired with no result.
 type Exchange struct {
 	State  string  `json:"state" enums:"pending,published,succeeded,failed,expired"`
-	Reason *string `json:"reason" enums:"address_in_use,primary_address,invalid_alias,expired,forbidden,mailbox_not_found,rejected"`
+	Reason *string `json:"reason" enums:"address_in_use,primary_address,invalid_alias,rejected"`
 }
 
 var (

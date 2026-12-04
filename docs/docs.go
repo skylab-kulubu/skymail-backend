@@ -109,9 +109,6 @@ const docTemplate = `{
                             "address_in_use",
                             "primary_address",
                             "invalid_alias",
-                            "expired",
-                            "forbidden",
-                            "mailbox_not_found",
                             "rejected"
                         ],
                         "type": "string"
