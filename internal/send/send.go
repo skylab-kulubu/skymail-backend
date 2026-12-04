@@ -157,6 +157,8 @@ type Prepared struct {
 	asMailbox   bool
 	teamKind    string
 	teamMessage int64
+	// teamDraft is the team's draft sent (ticket 41), for the audit log.
+	teamDraft int64
 }
 
 // AsMailbox says p is sent as info@ itself (from the team's mailbox).
@@ -221,6 +223,13 @@ func PrepareTeam(m Message, files []File, own, mailbox string, limits Limits) (P
 // it may have no recipient yet.
 func PrepareDraft(m Message, own string, limits Limits) (Prepared, error) {
 	return prepare(m, nil, own, "", limits, true)
+}
+
+// PrepareTeamDraft checks m as PrepareTeam does for a team's draft being
+// saved (ticket 41): from info@ (also when m leaves it out) or own; it may
+// have no recipient yet.
+func PrepareTeamDraft(m Message, own, mailbox string, limits Limits) (Prepared, error) {
+	return prepare(m, nil, own, mailbox, limits, true)
 }
 
 // prepare is Prepare, and PrepareTeam when mailbox is the team's (info@).

@@ -192,6 +192,16 @@ func newApp(deps appDeps) *fiber.App {
 			v1.Post("/team/messages", teamWrite, h.Team, sh.TeamCreate)
 			v1.Get("/team/sends", teamWrite, sh.TeamSends)
 			v1.Get("/team/sends/:id", teamWrite, sh.TeamSend)
+			// The team's drafts (ticket 41): every YK member's; DK reads
+			// them, each list and opening logged.
+			v1.Post("/team/drafts", teamWrite, h.Team, sh.TeamCreateDraft)
+			v1.Get("/team/drafts", teamRead, h.Team, sh.TeamDrafts)
+			v1.Get("/team/drafts/:id", teamRead, h.Team, sh.TeamDraft)
+			v1.Patch("/team/drafts/:id", teamWrite, h.Team, sh.TeamSaveDraft)
+			v1.Delete("/team/drafts/:id", teamWrite, h.Team, sh.TeamDeleteDraft)
+			v1.Post("/team/drafts/:id/attachments", teamWrite, h.Team, sh.TeamAddDraftAttachments)
+			v1.Delete("/team/drafts/:id/attachments/:aid", teamWrite, h.Team, sh.TeamRemoveDraftAttachment)
+			v1.Post("/team/drafts/:id/send", teamWrite, h.Team, sh.TeamSendDraft)
 		}
 		v1.Post("/team/messages/batch", teamWrite, h.Team, h.TeamBatch)
 		v1.Post("/team/messages/:id/assign", teamWrite, h.Team, h.Assign)
@@ -217,8 +227,11 @@ var largeBodies = []bodyRoute{
 	{fiber.MethodPost, "/v1/team/messages/:id/reply", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/team/messages/:id/reply-all", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/team/messages/:id/forward", handlers.MaxSendRequest},
+	{fiber.MethodPost, "/v1/team/drafts/:id/attachments", handlers.MaxSendRequest},
 	{fiber.MethodPost, "/v1/me/drafts", handlers.MaxDraftRequest},
 	{fiber.MethodPatch, "/v1/me/drafts/:id", handlers.MaxDraftRequest},
+	{fiber.MethodPost, "/v1/team/drafts", handlers.MaxDraftRequest},
+	{fiber.MethodPatch, "/v1/team/drafts/:id", handlers.MaxDraftRequest},
 }
 
 type bodyRoute struct {

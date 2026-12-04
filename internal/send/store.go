@@ -306,11 +306,14 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 		}
 		if p.asMailbox && retry == uuid.Nil {
 			// Every send as info@ is in the audit log (SPEC §8): who, when,
-			// which send, what kind and which message it answers. No
-			// content, no recipient.
+			// which send, what kind, which message it answers and which
+			// team's draft it was (ticket 41). No content, no recipient.
 			details := map[string]any{"kind": p.teamKind}
 			if p.teamMessage > 0 {
 				details["message_id"] = p.teamMessage
+			}
+			if p.teamDraft > 0 {
+				details["draft_id"] = p.teamDraft
 			}
 			if err := audit.Write(ctx, tx, audit.Entry{Actor: sub, Action: AuditTeamSent,
 				Target: "send:" + out.Send.ID.String(), Details: details}); err != nil {
