@@ -160,10 +160,10 @@ func newMailFixture(t *testing.T) *mailFixture {
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	for address, owner := range map[string]string{ayse: subUse, kagan: subYK, eskiUye: subMember} {
-		if _, err := store.Assign(ctx, subYK, address, owner, f.clock); err != nil {
+		if _, err := store.AssignMember(ctx, subYK, address, owner, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ConfirmExchange(ctx, subYK, address, f.clock); err != nil {
+		if _, err := store.ConfirmMember(ctx, subYK, address, owner, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -285,7 +285,9 @@ func TestMailRoutes(t *testing.T) {
 		reads := []string{me("/threads"), me("/threads/%d", f.t1), me("/messages/%d", f.m1), me("/search?q=sponsor"), me("/counts")}
 		for _, path := range reads {
 			f.status("GET", path, "", "", 401, "")
-			f.status("GET", path, subNoRole, "", 403, "server.forbidden")
+			// No role and no address: nothing of their own (the address,
+			// not a role, opens it; ticket 35).
+			f.status("GET", path, subNoRole, "", 403, "mail.no_active_address")
 			// DK has no address: no "Benim postalarım" of their own.
 			f.status("GET", path, subDK, "", 403, "mail.no_active_address")
 			f.json(path, subUse, &json.RawMessage{})
@@ -798,10 +800,10 @@ func TestMailRoutes(t *testing.T) {
 		const deniz = "deniz.kurul@yildizskylab.com"
 		ctx := context.Background()
 		store := addresses.NewStore(f.db.Pool)
-		if _, err := store.Assign(ctx, subYK, deniz, subDK, f.clock); err != nil {
+		if _, err := store.AssignMember(ctx, subYK, deniz, subDK, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ConfirmExchange(ctx, subYK, deniz, f.clock); err != nil {
+		if _, err := store.ConfirmMember(ctx, subYK, deniz, subDK, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
 		f.fake.Deliver(fakegraph.Inbound{From: graph.EmailAddress{Address: "dis@example.com"}, To: []graph.EmailAddress{{Address: deniz}},

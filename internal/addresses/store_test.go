@@ -323,7 +323,7 @@ func TestStore(t *testing.T) {
 	})
 
 	t.Run("list and lookup", func(t *testing.T) {
-		all, err := store.List(ctx, nil)
+		all, err := store.List(ctx, addresses.Filter{})
 		if err != nil || len(all) == 0 {
 			t.Fatalf("%v %v", all, err)
 		}
@@ -332,7 +332,7 @@ func TestStore(t *testing.T) {
 				t.Fatal("not by address")
 			}
 		}
-		pending, err := store.List(ctx, []string{addresses.StatePending})
+		pending, err := store.List(ctx, addresses.Filter{States: []string{addresses.StatePending}})
 		if err != nil {
 			t.Fatal(err)
 		}

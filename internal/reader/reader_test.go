@@ -96,13 +96,16 @@ func (e *env) metric(want ...string) {
 	}
 }
 
+// ykMember is what core says of the owners of these tests: YK, a Member.
+var ykMember = addresses.Membership{Found: true, Member: true, YK: true, Enabled: true}
+
 func (e *env) activate(address, owner string, at time.Time) {
 	e.t.Helper()
 	ctx := context.Background()
-	if _, err := e.addrs.Assign(ctx, yk, address, owner, at); err != nil {
+	if _, err := e.addrs.AssignMember(ctx, yk, address, owner, ykMember, at); err != nil {
 		e.t.Fatal(err)
 	}
-	if _, err := e.addrs.ConfirmExchange(ctx, yk, address, at); err != nil {
+	if _, err := e.addrs.ConfirmMember(ctx, yk, address, owner, ykMember, at); err != nil {
 		e.t.Fatal(err)
 	}
 }
@@ -394,7 +397,7 @@ func TestReader(t *testing.T) {
 		late := e.deliver(fakegraph.Inbound{To: addr(eski), Subject: "Gec", ReceivedAt: now0.Add(-2 * time.Hour)})
 		// YK gives the address to someone new (available: straight to active).
 		e.clock = now0.Add(time.Hour)
-		if a, err := e.addrs.Assign(ctx, yk, eski, subNew, e.clock); err != nil || a.State != addresses.StateActive {
+		if a, err := e.addrs.AssignMember(ctx, yk, eski, subNew, ykMember, e.clock); err != nil || a.State != addresses.StateActive {
 			t.Fatalf("assign: %+v %v", a, err)
 		}
 		after := e.deliver(fakegraph.Inbound{To: addr(eski), Subject: "Sonra", ReceivedAt: now0.Add(2 * time.Hour)})

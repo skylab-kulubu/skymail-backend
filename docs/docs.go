@@ -25,13 +25,28 @@ const docTemplate = `{
                         "description": "When a YK member said the alias was added in Exchange.",
                         "type": "string"
                     },
+                    "in_yk": {
+                        "description": "Pending or active: whether core last said the owner is in YK (the\nAdresler list's \"YK'da değil\" is false); null when core was not asked\nyet, and for the other states.",
+                        "type": "boolean"
+                    },
+                    "owner_checked_at": {
+                        "description": "When core last said what in_yk and owner_erasing say.",
+                        "type": "string"
+                    },
+                    "owner_erasing": {
+                        "description": "Pending or active: core is erasing the owner. The address is kept\nuntil the account deletion releases it.",
+                        "type": "boolean"
+                    },
                     "owner_sub": {
-                        "description": "The Keycloak subject of the person it is (or last was) assigned to;\nnull only after that person's account erasure.",
+                        "description": "The Keycloak subject of the person it is (or last was) assigned to;\nErasedOwner (Silinmiş kullanıcı) after that person's account erasure.",
                         "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
                         "type": "string"
                     },
                     "quarantine_until": {
                         "type": "string"
+                    },
+                    "release_question": {
+                        "$ref": "#/components/schemas/addresses.ReleaseQuestion"
                     },
                     "released_at": {
                         "description": "When it was released, and until when nobody else may be given it.",
@@ -119,6 +134,18 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "addresses.ReleaseQuestion": {
+                "description": "The open \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\" question; null\nwhen there is none.",
+                "properties": {
+                    "id": {
+                        "type": "integer"
+                    },
+                    "opened_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "apperrors.Problem": {
                 "properties": {
                     "code": {
@@ -153,6 +180,18 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "handlers.AnswerRequest": {
+                "properties": {
+                    "answer": {
+                        "enum": [
+                            "release",
+                            "keep"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "handlers.AssignRequest": {
                 "properties": {
                     "address": {
@@ -161,7 +200,7 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "owner_sub": {
-                        "description": "The YK member's Keycloak subject.",
+                        "description": "The Member's Keycloak subject.",
                         "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
                         "type": "string"
                     }
@@ -1501,7 +1540,7 @@ const docTemplate = `{
         },
         "/v1/addresses": {
             "get": {
-                "description": "Every club address SkyMail has, by address; state keeps the ones in the listed states. YK members without an address come from core with ticket 11. Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "description": "Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night) and its open release question. state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
                 "parameters": [
                     {
                         "description": "Comma-separated states",
@@ -1509,6 +1548,25 @@ const docTemplate = `{
                         "in": "query",
                         "name": "state",
                         "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "true or false",
+                        "in": "query",
+                        "name": "in_yk",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "open",
+                        "in": "query",
+                        "name": "release_question",
+                        "schema": {
+                            "enum": [
+                                "open"
+                            ],
                             "type": "string"
                         }
                     }
@@ -1535,7 +1593,7 @@ const docTemplate = `{
                                 }
                             }
                         },
-                        "description": "address.bad_state_filter"
+                        "description": "address.bad_state_filter, address.bad_filter"
                     },
                     "401": {
                         "content": {
@@ -1569,7 +1627,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Gives the address to a YK member. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. Written to the audit log. Needs skymail:manage.",
+                "description": "Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -1640,6 +1698,26 @@ const docTemplate = `{
                             }
                         },
                         "description": "address.taken, address.quarantined (params.quarantine_until), address.owner_has_address (params.address)"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_a_member (params.reason)"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.membership_unavailable"
                     }
                 },
                 "security": [
@@ -1858,7 +1936,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-exchange": {
             "post": {
-                "description": "pending → active, after the alias wizard added it to info@ (exchange plan). Written to the audit log. Needs skymail:manage.",
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -1931,6 +2009,26 @@ const docTemplate = `{
                             }
                         },
                         "description": "address.wrong_state (params.state)"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_a_member (params.reason)"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.membership_unavailable"
                     }
                 },
                 "security": [
@@ -2034,7 +2132,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/release": {
             "post": {
-                "description": "active → released: the person left YK, or YK lets the address go. The alias stays in Exchange; mail to it is unowned (\"bırakılmış adres\") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.",
+                "description": "active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned (\"bırakılmış adres\") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's \"Benim postalarım\" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2115,6 +2213,114 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "Release an address",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/release-question": {
+            "post": {
+                "description": "Leaving YK does not release an address: the nightly check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.AnswerRequest",
+                                        "summary": "body",
+                                        "description": "The answer"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The answer",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid, address.bad_answer"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.no_release_question, address.wrong_state"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Answer \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\"",
                 "tags": [
                     "Addresses"
                 ]
@@ -2210,7 +2416,7 @@ const docTemplate = `{
         },
         "/v1/me": {
             "get": {
-                "description": "The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read).",
+                "description": "The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read; none for a Member outside YK and DK, whose club address alone opens \"Benim postalarım\").",
                 "responses": {
                     "200": {
                         "content": {
@@ -2266,7 +2472,7 @@ const docTemplate = `{
         },
         "/v1/me/address": {
             "get": {
-                "description": "The caller's pending or active address. \"Benim postalarım\" opens only when it is active. 404 address.not_assigned (\"Adresin henüz atanmadı.\") when there is none. Needs skymail:use.",
+                "description": "The caller's pending or active address. \"Benim postalarım\" opens only when it is active. 404 address.not_assigned (\"Adresin henüz atanmadı.\") when there is none. Any SkyMail token, with a role or none (the address, not a role, opens \"Benim postalarım\").",
                 "responses": {
                     "200": {
                         "content": {
@@ -9197,7 +9403,7 @@ const docTemplate = `{
 var SwaggerInfo = &swag.Spec{
 	Version:          "1.0",
 	Title:            "SkyMail",
-	Description:      "SkyMail: YK üyelerinin kulüp adresleri ve ortak info@ kutusu (e-skylab ADR-0100).",
+	Description:      "SkyMail: üyelerin (Member) kulüp adresleri ve ortak info@ kutusu (e-skylab ADR-0100).",
 	InfoInstanceName: "swagger",
 	SwaggerTemplate:  docTemplate,
 	LeftDelim:        "{{",

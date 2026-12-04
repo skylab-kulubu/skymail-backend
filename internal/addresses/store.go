@@ -21,6 +21,31 @@ const (
 	ActionRemovalRequested  = "address.removal_requested"
 	ActionRemoved           = "address.removed"
 	ActionQuarantineEnded   = "address.quarantine_ended"
+	// The release question (ticket 35): opened by the nightly check when the
+	// owner left YK, answered by YK, closed by SkyMail when the owner came
+	// back to YK or the address was released another way.
+	ActionQuestionOpened   = "address.release_question_opened"
+	ActionQuestionAnswered = "address.release_question_answered"
+	ActionQuestionClosed   = "address.release_question_closed"
+	// The nightly check found core erasing the owner: the address is marked,
+	// not released.
+	ActionOwnerErasing = "address.owner_erasing"
+	// The owner's account was erased: the row names ErasedOwner from now on.
+	ActionOwnerErased = "address.owner_erased"
+)
+
+// Why an active address was released (the audit line's details.reason).
+const (
+	// YK released it (POST /v1/addresses/{address}/release).
+	ReleasedByYK = "yk"
+	// YK answered the release question with release.
+	ReleasedByQuestion = "release_question"
+	// The nightly check: the owner is no longer a Member.
+	ReleasedNotAMember = "not_a_member"
+	// The nightly check: core has no account for the owner any more.
+	ReleasedAccountGone = "account_gone"
+	// The owner's account erasure (the Erasure command).
+	ReleasedAccountErased = "account_erased"
 )
 
 // Store is the mapping in PostgreSQL. Every change takes the row's lock and
@@ -35,15 +60,17 @@ func NewStore(db *pgxpool.Pool) *Store {
 }
 
 const columns = `address, owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at,
-	released_at, quarantine_until, removal_requested_at, removal_requested_by, removed_at`
+	released_at, quarantine_until, removal_requested_at, removal_requested_by, removed_at,
+	in_yk, owner_erasing, owner_checked_at`
 
 func scan(row pgx.Row) (Address, error) {
 	var a Address
 	err := row.Scan(&a.Address, &a.OwnerSub, &a.State, &a.AssignedBy, &a.AssignedAt, &a.ExchangeConfirmedAt,
-		&a.ReleasedAt, &a.QuarantineUntil, &a.RemovalRequestedAt, &a.RemovalRequestedBy, &a.RemovedAt)
+		&a.ReleasedAt, &a.QuarantineUntil, &a.RemovalRequestedAt, &a.RemovalRequestedBy, &a.RemovedAt,
+		&a.InYK, &a.OwnerErasing, &a.OwnerCheckedAt)
 	// Served in UTC, whatever the session's time zone.
 	a.AssignedAt = a.AssignedAt.UTC()
-	for _, t := range []**time.Time{&a.ExchangeConfirmedAt, &a.ReleasedAt, &a.QuarantineUntil, &a.RemovalRequestedAt, &a.RemovedAt} {
+	for _, t := range []**time.Time{&a.ExchangeConfirmedAt, &a.ReleasedAt, &a.QuarantineUntil, &a.RemovalRequestedAt, &a.RemovedAt, &a.OwnerCheckedAt} {
 		if *t != nil {
 			u := (*t).UTC()
 			*t = &u
@@ -65,17 +92,78 @@ func collect(rows pgx.Rows) ([]Address, error) {
 	return out, rows.Err()
 }
 
-// List is every address in one of states (all of them when states is
-// empty), by address.
-func (s *Store) List(ctx context.Context, states []string) ([]Address, error) {
+// Filter is which addresses List answers; the zero Filter is all of them.
+type Filter struct {
+	// States keeps the addresses in one of them; empty: every state.
+	States []string
+	// InYK keeps the pending and active addresses whose owner core last
+	// said is (true) or is not (false) in YK; nil: no such filter.
+	InYK *bool
+	// OpenQuestion keeps the addresses with an open release question.
+	OpenQuestion bool
+}
+
+// List is every address f keeps, by address, with its open release
+// question.
+func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
+	states := f.States
 	if len(states) == 0 {
 		states = States
 	}
-	rows, err := s.db.Query(ctx, `SELECT `+columns+` FROM addresses WHERE state = ANY($1) ORDER BY address`, states)
+	rows, err := s.db.Query(ctx, `SELECT `+columns+` FROM addresses a
+		WHERE state = ANY($1)
+			AND ($2::boolean IS NULL OR in_yk = $2)
+			AND (NOT $3 OR EXISTS (SELECT 1 FROM release_questions q WHERE q.address = a.address AND q.answered_at IS NULL))
+		ORDER BY address`, states, f.InYK, f.OpenQuestion)
 	if err != nil {
 		return nil, err
 	}
-	return collect(rows)
+	list, err := collect(rows)
+	if err != nil {
+		return nil, err
+	}
+	return list, withQuestions(ctx, s.db, list)
+}
+
+// withQuestions puts on each of list its open release question.
+func withQuestions(ctx context.Context, q Querier, list []Address) error {
+	if len(list) == 0 {
+		return nil
+	}
+	addrs := make([]string, len(list))
+	for i, a := range list {
+		addrs[i] = a.Address
+	}
+	rows, err := q.Query(ctx, `SELECT address, id, opened_at FROM release_questions
+		WHERE answered_at IS NULL AND address = ANY($1)`, addrs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	open := map[string]*ReleaseQuestion{}
+	for rows.Next() {
+		var address string
+		var question ReleaseQuestion
+		if err := rows.Scan(&address, &question.ID, &question.OpenedAt); err != nil {
+			return err
+		}
+		question.OpenedAt = question.OpenedAt.UTC()
+		open[address] = &question
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range list {
+		list[i].ReleaseQuestion = open[list[i].Address]
+	}
+	return nil
+}
+
+// withQuestion is a with its open release question.
+func (s *Store) withQuestion(ctx context.Context, a Address) (Address, error) {
+	list := []Address{a}
+	err := withQuestions(ctx, s.db, list)
+	return list[0], err
 }
 
 // Lookup is the rows SkyMail has of addresses; an address it has never had is
@@ -118,12 +206,31 @@ func Availability(address string, row *Address, owner string, now time.Time) err
 	return err
 }
 
-// Assign gives address to owner for actor at now (see assignment for the
-// state it takes). The person must not already have a pending or active
-// address.
-func (s *Store) Assign(ctx context.Context, actor, address, owner string, now time.Time) (Address, error) {
+// AssignMember gives address to owner for actor at now (see assignment for
+// the state it takes), m being what core has just said of the person: they
+// must be a Member who may be given one (Membership.Ineligible is "", else
+// ErrNotAMember), and what core said is kept with the address (in_yk). The
+// person must not already have a pending or active address. There is no
+// assignment without core's answer (the tests' Assign aside).
+func (s *Store) AssignMember(ctx context.Context, actor, address, owner string, m Membership, now time.Time) (Address, error) {
+	if reason := m.Ineligible(); reason != "" {
+		return Address{}, ErrNotAMember.WithParams(map[string]any{"reason": reason})
+	}
+	return s.assign(ctx, actor, address, owner, &m, now)
+}
+
+// assign is AssignMember; m nil (the tests alone) keeps no answer of core's.
+func (s *Store) assign(ctx context.Context, actor, address, owner string, m *Membership, now time.Time) (Address, error) {
 	if err := Validate(address); err != nil {
 		return Address{}, err
+	}
+	if owner == ErasedOwner {
+		return Address{}, ErrNotAMember.WithParams(map[string]any{"reason": ReasonAccountGone})
+	}
+	var inYK *bool
+	var checkedAt *time.Time
+	if m != nil {
+		inYK, checkedAt = &m.YK, &now
 	}
 	var out Address
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -151,9 +258,9 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 		}
 		if row == nil {
 			out, err = scan(tx.QueryRow(ctx, `
-				INSERT INTO addresses (address, owner_sub, state, assigned_by, assigned_at)
-				VALUES ($1, $2, $3, $4, $5)
-				RETURNING `+columns, address, owner, state, actor, now))
+				INSERT INTO addresses (address, owner_sub, state, assigned_by, assigned_at, in_yk, owner_checked_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7)
+				RETURNING `+columns, address, owner, state, actor, now, inYK, checkedAt))
 		} else {
 			// Back to active keeps when Exchange was confirmed; back to
 			// pending waits for a new confirmation and keeps the row as it
@@ -163,20 +270,22 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 					exchange_confirmed_at = CASE WHEN $3 = 'active' THEN coalesce(a.exchange_confirmed_at, $5) END,
 					released_at = NULL, quarantine_until = NULL,
 					removal_requested_at = NULL, removal_requested_by = NULL, removed_at = NULL,
+					in_yk = $6, owner_erasing = false, owner_checked_at = $7,
 					previous = CASE WHEN $3 = 'pending' THEN to_jsonb(a) - 'previous' END
 				WHERE address = $1
-				RETURNING `+columns, address, owner, state, actor, now))
+				RETURNING `+columns, address, owner, state, actor, now, inYK, checkedAt))
 		}
 		if err != nil {
 			return err
 		}
-		if state == StateActive {
-			if err := openPeriod(ctx, tx, address, owner, now); err != nil {
-				return err
-			}
+		if err := audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: ActionAssigned, Target: address,
+			Details: map[string]any{"owner_sub": owner, "from": from, "state": state}}); err != nil {
+			return err
 		}
-		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: ActionAssigned, Target: address,
-			Details: map[string]any{"owner_sub": owner, "from": from, "state": state}})
+		if state == StateActive {
+			return becameActive(ctx, tx, address, owner, now)
+		}
+		return nil
 	})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -186,20 +295,44 @@ func (s *Store) Assign(ctx context.Context, actor, address, owner string, now ti
 		}
 		return Address{}, ErrTaken
 	}
-	return out, err
+	if err != nil {
+		return Address{}, err
+	}
+	return s.withQuestion(ctx, out)
 }
 
-// ConfirmExchange marks a pending address active: a YK member says the alias
-// is in Exchange.
-func (s *Store) ConfirmExchange(ctx context.Context, actor, address string, now time.Time) (Address, error) {
-	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, _ Address) (Address, map[string]any, error) {
+// ConfirmMember marks a pending address active: a YK member says the alias
+// is in Exchange. owner is the person core was just asked about and m what
+// it said: the address must still be pending for owner (else
+// ErrWrongState), and the person still a Member who may have it (else
+// ErrNotAMember; YK cancels it). What core said is kept (in_yk).
+func (s *Store) ConfirmMember(ctx context.Context, actor, address, owner string, m Membership, now time.Time) (Address, error) {
+	if reason := m.Ineligible(); reason != "" {
+		return Address{}, ErrNotAMember.WithParams(map[string]any{"reason": reason})
+	}
+	return s.confirm(ctx, actor, address, owner, &m, now)
+}
+
+// confirm is ConfirmMember; m nil (the tests alone) keeps no answer of
+// core's and owner "" takes the row's.
+func (s *Store) confirm(ctx context.Context, actor, address, owner string, m *Membership, now time.Time) (Address, error) {
+	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
+		if owner != "" && (current.OwnerSub == nil || *current.OwnerSub != owner) {
+			return Address{}, nil, wrongState(current, "owner changed")
+		}
+		var inYK *bool
+		var checkedAt *time.Time
+		if m != nil {
+			inYK, checkedAt = &m.YK, &now
+		}
 		a, err := scan(tx.QueryRow(ctx, `
-			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL
-			WHERE address = $1 RETURNING `+columns, address, now))
+			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL,
+				in_yk = coalesce($3, in_yk), owner_checked_at = coalesce($4, owner_checked_at), owner_erasing = false
+			WHERE address = $1 RETURNING `+columns, address, now, inYK, checkedAt))
 		if err != nil {
 			return a, nil, err
 		}
-		return a, nil, openPeriod(ctx, tx, address, *a.OwnerSub, now)
+		return a, nil, becameActive(ctx, tx, address, *a.OwnerSub, now)
 	})
 }
 
@@ -210,43 +343,67 @@ func (s *Store) ConfirmExchange(ctx context.Context, actor, address string, now 
 func (s *Store) Cancel(ctx context.Context, actor, address string) error {
 	_, err := s.step(ctx, actor, address, []string{StatePending}, ActionCancelled, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
 		details := map[string]any{"owner_sub": current.OwnerSub}
-		var restored *string
-		err := tx.QueryRow(ctx, `
-			UPDATE addresses a SET (owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at,
-					quarantine_until, removal_requested_at, removal_requested_by, removed_at, previous) =
-				(SELECT p.owner_sub, p.state, p.assigned_by, p.assigned_at, p.exchange_confirmed_at, p.released_at,
-					p.quarantine_until, p.removal_requested_at, p.removal_requested_by, p.removed_at, NULL::jsonb
-				 FROM jsonb_populate_record(NULL::addresses, a.previous) p)
-			WHERE address = $1 AND previous IS NOT NULL
-			RETURNING state`, address).Scan(&restored)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			_, err = tx.Exec(ctx, `DELETE FROM addresses WHERE address = $1`, address)
-		case err == nil:
-			details["restored"] = *restored
+		restored, err := cancel(ctx, tx, address)
+		if err == nil && restored != "" {
+			details["restored"] = restored
 		}
 		return current, details, err
 	})
 	return err
 }
 
-// Release lets an active address go: its owner left YK, or YK let it go. The
-// alias stays in Exchange; nobody else is given it until QuarantineEnd(now).
-// actor is audit.System for the nightly YK check.
+// cancel takes back the pending assignment of address, its row locked: the
+// row it was before (previous) comes back, owner and all, or the row goes.
+// It answers the state restored, "" when the row went. The restored state
+// is never pending or active, so it keeps nothing core said of an owner.
+func cancel(ctx context.Context, tx pgx.Tx, address string) (string, error) {
+	var restored string
+	err := tx.QueryRow(ctx, `
+		UPDATE addresses a SET (owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at,
+				quarantine_until, removal_requested_at, removal_requested_by, removed_at, previous,
+				in_yk, owner_erasing, owner_checked_at) =
+			(SELECT p.owner_sub, p.state, p.assigned_by, p.assigned_at, p.exchange_confirmed_at, p.released_at,
+				p.quarantine_until, p.removal_requested_at, p.removal_requested_by, p.removed_at, NULL::jsonb,
+				NULL::boolean, false, NULL::timestamptz
+			 FROM jsonb_populate_record(NULL::addresses, a.previous) p)
+		WHERE address = $1 AND previous IS NOT NULL
+		RETURNING state`, address).Scan(&restored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, err = tx.Exec(ctx, `DELETE FROM addresses WHERE address = $1`, address)
+		return "", err
+	}
+	return restored, err
+}
+
+// Release lets an active address go: YK let it go. The alias stays in
+// Exchange; nobody else is given it until QuarantineEnd(now). The owner is
+// told (a notice), an open release question is closed.
 func (s *Store) Release(ctx context.Context, actor, address string, now time.Time) (Address, error) {
 	return s.step(ctx, actor, address, []string{StateActive}, ActionReleased, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
-		until := QuarantineEnd(now)
-		a, err := scan(tx.QueryRow(ctx, `
-			UPDATE addresses SET state = 'released', released_at = $2, quarantine_until = $3
-			WHERE address = $1 RETURNING `+columns, address, now, until))
-		if err != nil {
-			return a, nil, err
-		}
-		if err := closePeriod(ctx, tx, address, now); err != nil {
-			return a, nil, err
-		}
-		return a, map[string]any{"owner_sub": current.OwnerSub, "quarantine_until": until.UTC()}, nil
+		return release(ctx, tx, current, ReleasedByYK, now)
 	})
+}
+
+// release lets current, active and locked, go at now for reason (one of
+// the Released… reasons) and answers the row and its audit line's details.
+func release(ctx context.Context, tx pgx.Tx, current Address, reason string, now time.Time) (Address, map[string]any, error) {
+	until := QuarantineEnd(now)
+	a, err := scan(tx.QueryRow(ctx, `
+		UPDATE addresses SET state = 'released', released_at = $2, quarantine_until = $3,
+			in_yk = NULL, owner_erasing = false, owner_checked_at = NULL
+		WHERE address = $1 RETURNING `+columns, current.Address, now, until))
+	if err != nil {
+		return a, nil, err
+	}
+	if err := wasReleased(ctx, tx, current, reason, now); err != nil {
+		return a, nil, err
+	}
+	details := map[string]any{"owner_sub": current.OwnerSub, "quarantine_until": until.UTC(), "reason": reason}
+	if reason == ReleasedAccountErased {
+		// The person is being erased: the line does not name them.
+		delete(details, "owner_sub")
+	}
+	return a, details, nil
 }
 
 // RequestRemoval asks for the alias of a released or available address to be
@@ -434,18 +591,25 @@ func queryPeriods(ctx context.Context, q Querier, where string, arg []string) ([
 	return out, rows.Err()
 }
 
-// openPeriod starts the stretch an address is active for owner, at now.
-func openPeriod(ctx context.Context, tx pgx.Tx, address, owner string, now time.Time) error {
-	_, err := tx.Exec(ctx, `INSERT INTO address_periods (address, owner_sub, active_from) VALUES ($1, $2, $3)`,
-		address, owner, now)
-	return err
+// openPeriod starts the stretch an address is active for owner, at now,
+// and answers its id.
+func openPeriod(ctx context.Context, tx pgx.Tx, address, owner string, now time.Time) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `INSERT INTO address_periods (address, owner_sub, active_from) VALUES ($1, $2, $3) RETURNING id`,
+		address, owner, now).Scan(&id)
+	return id, err
 }
 
-// closePeriod ends the address's open stretch at now.
-func closePeriod(ctx context.Context, tx pgx.Tx, address string, now time.Time) error {
-	_, err := tx.Exec(ctx, `UPDATE address_periods SET active_until = greatest($2, active_from)
-		WHERE address = $1 AND active_until IS NULL`, address, now)
-	return err
+// closePeriod ends the address's open stretch at now and answers its id;
+// 0 when none was open.
+func closePeriod(ctx context.Context, tx pgx.Tx, address string, now time.Time) (int64, error) {
+	var id int64
+	err := tx.QueryRow(ctx, `UPDATE address_periods SET active_until = greatest($2, active_from)
+		WHERE address = $1 AND active_until IS NULL RETURNING id`, address, now).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return id, err
 }
 
 // errUnchanged ends a step that has nothing to do: the row is answered as it
@@ -476,7 +640,10 @@ func (s *Store) step(ctx context.Context, actor, address string, from []string, 
 		}
 		return audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: action, Target: address, Details: details})
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	return s.withQuestion(ctx, out)
 }
 
 func wrongState(current Address, why string) error {
