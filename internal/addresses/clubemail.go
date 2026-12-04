@@ -40,7 +40,10 @@ const ClubEmailSyncLock = "skymail-backend club-email sync"
 // transaction (the design §5): address when it became owner's active
 // address, "" when it was let go. A want that does not change touches
 // nothing; a new one is due at once, its predecessor's failures forgotten.
-// A row with nothing wanted and nothing on the account goes (dropIfEmpty).
+// A new address forgets what is synced too: every request is written once
+// more (an idempotent PUT), so an address given back after a write whose
+// outcome was unknown is never taken as on the account when it is not. A
+// row with nothing wanted and nothing on the account goes (dropIfEmpty).
 func setWant(ctx context.Context, tx pgx.Tx, owner, address string, now time.Time) error {
 	if owner == "" || owner == ErasedOwner {
 		return nil
@@ -58,7 +61,8 @@ func setWant(ctx context.Context, tx pgx.Tx, owner, address string, now time.Tim
 			INSERT INTO club_email_sync AS s (owner_sub, want_address, want_version, next_attempt_at, updated_at)
 			VALUES ($1, $2, 1, $3, $3)
 			ON CONFLICT (owner_sub) DO UPDATE SET want_address = EXCLUDED.want_address,
-				want_version = s.want_version + 1, attempts = 0, last_error_class = NULL,
+				want_version = s.want_version + 1, synced_address = NULL, synced_version = 0,
+				attempts = 0, last_error_class = NULL,
 				next_attempt_at = EXCLUDED.next_attempt_at, updated_at = EXCLUDED.updated_at,
 				owner_erased = false
 			WHERE s.want_address IS DISTINCT FROM EXCLUDED.want_address`, owner, address, now)

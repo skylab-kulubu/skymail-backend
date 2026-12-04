@@ -137,7 +137,7 @@ func TestClubEmailOutbox(t *testing.T) {
 		}
 	})
 
-	t.Run("release then the same address back in the same minute: the last request is wanted", func(t *testing.T) {
+	t.Run("release then the same address back in the same minute: the last request is wanted, written once more", func(t *testing.T) {
 		const addr = "esitleme.bir@yildizskylab.com"
 		p := person(1)
 		if _, err := store.Release(ctx, yk1, addr, at(2)); err != nil {
@@ -151,11 +151,13 @@ func TestClubEmailOutbox(t *testing.T) {
 		if err != nil || a.State != addresses.StateActive {
 			t.Fatalf("back: %+v %v", a, err)
 		}
-		// Wanted again as it is on the account: nothing left to write.
-		expect(t, p, syncRow{Want: addr, Version: 3, Synced: addr})
-		if a.AccountSync == nil || a.AccountSync.State != addresses.AccountSynced {
+		// Wanted again: written once more (an idempotent PUT), whatever the
+		// outbox thought was on the account.
+		expect(t, p, syncRow{Want: addr, Version: 3})
+		if a.AccountSync == nil || a.AccountSync.State != addresses.AccountPending {
 			t.Fatalf("back: %+v", a.AccountSync)
 		}
+		markSynced(t, p, addr)
 	})
 
 	t.Run("let go, then another address: pending wants nothing, its confirmation the new one", func(t *testing.T) {
@@ -178,7 +180,7 @@ func TestClubEmailOutbox(t *testing.T) {
 		if _, err := store.ConfirmMember(ctx, yk1, other, p, plainMember, at(4)); err != nil {
 			t.Fatal(err)
 		}
-		expect(t, p, syncRow{Want: other, Version: 5, Synced: addr})
+		expect(t, p, syncRow{Want: other, Version: 5})
 	})
 
 	t.Run("the steps of a released address leave the want alone", func(t *testing.T) {

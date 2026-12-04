@@ -199,8 +199,10 @@ func TestWorker(t *testing.T) {
 		if _, err := f.store.AssignMember(ctx, yk, addr, kagan, member, f.clock); err != nil {
 			t.Fatal(err)
 		}
-		f.process(t, w, clubemail.Result{})
-		if got := f.kc.took(); !slicesEqual(got, []string{"PUT " + kagan}) {
+		// The new request is written once more: one idempotent PUT, no
+		// deletion.
+		f.process(t, w, clubemail.Result{Written: 1})
+		if got := f.kc.took(); !slicesEqual(got, []string{"PUT " + kagan, "PUT " + kagan}) || !slicesEqual(f.kc.valuesOf(kagan), []string{addr}) {
 			t.Fatalf("requests %q", got)
 		}
 		// Released again; given back while the deletion is on its way: the
@@ -360,6 +362,37 @@ func TestWorker(t *testing.T) {
 		f.process(t, w, clubemail.Result{})
 		if _, ok := f.row(q); ok {
 			t.Fatal("the empty row stays")
+		}
+	})
+
+	t.Run("a write of unknown outcome, let go and given back before the next pass: written again", func(t *testing.T) {
+		const p, addr = "b8b8b8b8-b8b8-4b8b-8b8b-b8b8b8b8b8b8", "geri.verilen@yildizskylab.com"
+		f.activate(addr, p)
+		// Keycloak fails without writing; the address is let go meanwhile.
+		f.kc.answer("500")
+		f.kc.onNext("PUT", func() {
+			if _, err := f.store.Release(ctx, yk, addr, f.clock); err != nil {
+				t.Error(err)
+			}
+		})
+		f.process(t, w, clubemail.Result{Failed: 1})
+		if r, _ := f.row(p); r.Want != "" || r.Synced != addr {
+			t.Fatalf("after the unknown write: %+v", r)
+		}
+		// Given back to the same person within the 30 seconds.
+		if _, err := f.store.AssignMember(ctx, yk, addr, p, member, f.clock); err != nil {
+			t.Fatal(err)
+		}
+		if r, _ := f.row(p); r.Want != addr || r.Synced != "" {
+			t.Fatalf("given back: %+v", r)
+		}
+		f.kc.took()
+		f.process(t, w, clubemail.Result{Written: 1})
+		if got := f.kc.valuesOf(p); !slicesEqual(got, []string{addr}) || !slicesEqual(f.kc.took(), []string{"PUT " + p}) {
+			t.Fatalf("keycloak %q", got)
+		}
+		if r, _ := f.row(p); r.Want != addr || r.Synced != addr {
+			t.Fatalf("written: %+v", r)
 		}
 	})
 
