@@ -27,6 +27,20 @@ func (f *fakePerson) Person(_ context.Context, _ pgx.Tx, sub string, _ time.Time
 	return f.report, f.err
 }
 
+// fakeBlocker is accessgate.Block: the people blocked, or err.
+type fakeBlocker struct {
+	err     error
+	blocked []string
+}
+
+func (f *fakeBlocker) block(_ context.Context, _ pgx.Tx, sub string, _ time.Time) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.blocked = append(f.blocked, sub)
+	return nil
+}
+
 const sub = "5f7c2a8e-0000-4000-8000-000000000001"
 
 func event(typ, data string) events.Event {
@@ -38,34 +52,44 @@ func event(typ, data string) events.Event {
 // a person without an active address, the check off and a type SkyMail does
 // not know are unrelated; another source, another schema version or data
 // without a person go to the DLQ; core or the database not answering is
-// transient.
+// transient. core.account.erasure_started blocks its person on /v1 first,
+// whoever they are, and is then always recorded (its block commits).
 func TestHandle(t *testing.T) {
 	checked := membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{"released_not_a_member": 1}}
+	erasureStarted := event("core.account.erasure_started", `{"sub":"`+sub+`","version":5}`)
 	for name, tc := range map[string]struct {
-		e      events.Event
-		report membership.PersonReport
-		err    error
-		want   string // ok, unrelated, permanent, transient
-		asked  bool
+		e        events.Event
+		report   membership.PersonReport
+		err      error
+		want     string // ok, unrelated, permanent, transient
+		asked    bool
+		blocked  bool
+		blockErr error
 	}{
-		"left the club":    {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true},
-		"left YK":          {event("core.yk.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true},
-		"erasure started":  {event("core.account.erasure_started", `{"sub":"`+sub+`","version":5}`), checked, nil, "ok", true},
-		"no address":       {event("core.member.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, nil, "unrelated", true},
-		"check off":        {event("core.yk.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, membership.ErrOff, "unrelated", true},
-		"a later type":     {event("core.team.renamed", `{"team":"x"}`), checked, nil, "unrelated", false},
-		"core down":        {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, errors.New("members resolve: 503"), "transient", true},
-		"the old source":   {events.Event{ID: "e", Source: "/core", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
-		"schema 2":         {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", DataSchema: "tag:yildizskylab.com,2026:schema:core.member.left:2", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
-		"no person":        {event("core.member.left", `{"version":4}`), checked, nil, "permanent", false},
-		"upper-case sub":   {event("core.member.left", `{"sub":"`+strings.ToUpper(sub)+`"}`), checked, nil, "permanent", false},
-		"not an object":    {event("core.member.left", `[]`), checked, nil, "permanent", false},
-		"no dataschema ok": {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "ok", true},
+		"erasure started, no address": {e: erasureStarted, want: "ok", asked: true, blocked: true},
+		"erasure started, check off":  {e: erasureStarted, err: membership.ErrOff, want: "ok", asked: true, blocked: true},
+		"erasure started, core down":  {e: erasureStarted, report: checked, err: errors.New("members resolve: 503"), want: "transient", asked: true, blocked: true},
+		"erasure started, no record":  {e: erasureStarted, report: checked, blockErr: errors.New("accessgate: the block could not be recorded"), want: "transient"},
+		"left the club":               {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true, false, nil},
+		"left YK":                     {event("core.yk.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true, false, nil},
+		"erasure started":             {erasureStarted, checked, nil, "ok", true, true, nil},
+		"no address":                  {event("core.member.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, nil, "unrelated", true, false, nil},
+		"check off":                   {event("core.yk.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, membership.ErrOff, "unrelated", true, false, nil},
+		"a later type":                {event("core.team.renamed", `{"team":"x"}`), checked, nil, "unrelated", false, false, nil},
+		"core down":                   {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, errors.New("members resolve: 503"), "transient", true, false, nil},
+		"the old source":              {events.Event{ID: "e", Source: "/core", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false, false, nil},
+		"schema 2":                    {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", DataSchema: "tag:yildizskylab.com,2026:schema:core.member.left:2", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false, false, nil},
+		"no person":                   {event("core.member.left", `{"version":4}`), checked, nil, "permanent", false, false, nil},
+		"upper-case sub":              {event("core.member.left", `{"sub":"`+strings.ToUpper(sub)+`"}`), checked, nil, "permanent", false, false, nil},
+		"not an object":               {event("core.member.left", `[]`), checked, nil, "permanent", false, false, nil},
+		"no dataschema ok":            {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "ok", true, false, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &fakePerson{report: tc.report, err: tc.err}
+			b := &fakeBlocker{err: tc.blockErr}
 			var logs []string
-			h := coreevents.NewHandler(p, nil, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+			h := coreevents.NewHandler(p, nil, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }).
+				WithBlocker(b.block)
 			if h.Subscription().Queue != "skymail.core" {
 				t.Fatal("queue")
 			}
@@ -84,6 +108,9 @@ func TestHandle(t *testing.T) {
 			}
 			if asked := len(p.asked) == 1 && p.asked[0] == sub; asked != tc.asked {
 				t.Fatalf("asked %v", p.asked)
+			}
+			if blocked := len(b.blocked) == 1 && b.blocked[0] == sub; blocked != tc.blocked {
+				t.Fatalf("blocked %v", b.blocked)
 			}
 			for _, line := range logs {
 				if strings.Contains(line, sub) {
@@ -165,7 +192,7 @@ func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
 					t.Fatalf("%s: %v", ex.Name, err)
 				}
 				p := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
-				if err := coreevents.NewHandler(p, nil, nil).Handle(context.Background(), nil, e); err != nil || len(p.asked) != 1 {
+				if err := coreevents.NewHandler(p, nil, nil).WithBlocker((&fakeBlocker{}).block).Handle(context.Background(), nil, e); err != nil || len(p.asked) != 1 {
 					t.Fatalf("%s: %v, asked %v", ex.Name, err, p.asked)
 				}
 				read++
@@ -252,7 +279,7 @@ func TestProducerExamplesAreReadBySkyMail(t *testing.T) {
 						t.Fatalf("%s %s: %+v %v", p.File, ex.Name, e, err)
 					}
 					person := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
-					if err := coreevents.NewHandler(person, nil, nil).Handle(context.Background(), nil, e); err != nil || len(person.asked) != 1 {
+					if err := coreevents.NewHandler(person, nil, nil).WithBlocker((&fakeBlocker{}).block).Handle(context.Background(), nil, e); err != nil || len(person.asked) != 1 {
 						t.Fatalf("%s %s: %v, asked %v", p.File, ex.Name, err, person.asked)
 					}
 					read++
