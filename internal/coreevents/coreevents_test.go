@@ -338,6 +338,8 @@ func TestProducerExamplesAreReadBySkyMail(t *testing.T) {
 func TestAccountEvents(t *testing.T) {
 	disabled := event("core.account.disabled", `{"sub":"`+sub+`","version":6}`)
 	enabled := event("core.account.enabled", `{"sub":"`+sub+`","version":7}`)
+	joined := event("core.member.joined", `{"sub":"`+sub+`","version":8}`)
+	ykJoined := event("core.yk.joined", `{"sub":"`+sub+`","version":9}`)
 	off := core.Member{Found: true, Member: true}
 	on := core.Member{Found: true, Member: true, Enabled: true}
 	for name, tc := range map[string]struct {
@@ -357,6 +359,12 @@ func TestAccountEvents(t *testing.T) {
 		"gone":                           {e: enabled, answer: fakeAccounts{}, want: "ok"},
 		"core down":                      {e: disabled, answer: fakeAccounts{err: errors.New("members resolve: 503")}, want: "transient"},
 		"no record":                      {e: disabled, answer: fakeAccounts{m: off}, accessErr: errors.New("accessgate: the block could not be recorded"), want: "transient"},
+		// One turned off, gone from every Group and turned on again gets no
+		// core.account.enabled (core no longer records them): joining
+		// again asks core and takes the block away.
+		"joins again, turned on meanwhile": {e: joined, answer: fakeAccounts{m: on}, want: "ok", done: []string{"enable " + sub}},
+		"joins YK turned off":              {e: ykJoined, answer: fakeAccounts{m: off}, want: "ok", done: []string{"disable " + sub}},
+		"joins, core down":                 {e: joined, answer: fakeAccounts{err: errors.New("members resolve: 503")}, want: "transient"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			access := &fakeAccess{err: tc.accessErr}
@@ -378,8 +386,13 @@ func TestAccountEvents(t *testing.T) {
 			}
 		})
 	}
-	// Without core (no CORE_URL) the event waits: transient, nothing done.
+	// A join without core to ask is the check's alone.
 	access := &fakeAccess{}
+	if err := coreevents.NewHandler(&fakePerson{}, nil, nil).WithAccess(access).Handle(context.Background(), nil, joined); !errors.Is(err, events.ErrUnrelated) || len(access.done) > 0 {
+		t.Fatalf("a join without core: %v %v", err, access.done)
+	}
+	// Without core (no CORE_URL) the event waits: transient, nothing done.
+	access = &fakeAccess{}
 	if err := coreevents.NewHandler(&fakePerson{}, nil, nil).WithAccess(access).Handle(context.Background(), nil, disabled); err == nil || events.IsPermanent(err) || len(access.done) > 0 {
 		t.Fatalf("without core: %v %v", err, access.done)
 	}

@@ -43,6 +43,13 @@ const (
 // (accessgate).
 const TypeErasureStarted = "com.yildizskylab.core.account.erasure_started"
 
+// TypeMemberJoined and TypeYKJoined are a person joining the club or YK;
+// besides the check, SkyMail asks core about their account (accountAccess).
+const (
+	TypeMemberJoined = "com.yildizskylab.core.member.joined"
+	TypeYKJoined     = "com.yildizskylab.core.yk.joined"
+)
+
 // TypeAccountDisabled and TypeAccountEnabled are Keycloak's account turned
 // off and on again (core's normalised event; Microsoft Entra's continuous
 // access evaluation pattern). SkyMail asks core what holds now and blocks
@@ -58,13 +65,13 @@ const (
 // com.yildizskylab.). Any other type core may add later is unrelated
 // (acked, not recorded).
 var Types = map[string]bool{
-	"com.yildizskylab.core.member.joined": true,
-	"com.yildizskylab.core.member.left":   true,
-	"com.yildizskylab.core.yk.joined":     true,
-	"com.yildizskylab.core.yk.left":       true,
-	TypeErasureStarted:                    true,
-	TypeAccountDisabled:                   true,
-	TypeAccountEnabled:                    true,
+	TypeMemberJoined:                    true,
+	"com.yildizskylab.core.member.left": true,
+	TypeYKJoined:                        true,
+	"com.yildizskylab.core.yk.left":     true,
+	TypeErasureStarted:                  true,
+	TypeAccountDisabled:                 true,
+	TypeAccountEnabled:                  true,
 }
 
 // results are what an event of a type SkyMail knows can come to (Prometheus'
@@ -194,7 +201,9 @@ func (h *Handler) Subscription() events.Subscription {
 //   - A type SkyMail does not know, a person who owns no active address,
 //     the check off: unrelated.
 //   - core.account.disabled and core.account.enabled block or unblock the
-//     person by core's answer (accountAccess), and are always recorded.
+//     person by core's answer (accountAccess), and are always recorded;
+//     core.member.joined and core.yk.joined do the same when SkyMail can
+//     ask core (WithAccounts).
 //   - core.account.erasure_started blocks the person on /v1 first
 //     (accessgate.Block, in tx), whoever they are and whatever the check's
 //     mode: that event is always recorded, its person checked as any
@@ -229,7 +238,13 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 			return fmt.Errorf("blocking the event's person: %w", err)
 		}
 	}
-	account := e.Type == TypeAccountDisabled || e.Type == TypeAccountEnabled
+	// A person who joins again is asked about their account too: core
+	// publishes core.account.enabled only while it records them, so one
+	// turned off, gone from every Group and turned on again before coming
+	// back would otherwise keep their block (the record holds digests only:
+	// SkyMail cannot ask core about it on its own).
+	joined := e.Type == TypeMemberJoined || e.Type == TypeYKJoined
+	account := e.Type == TypeAccountDisabled || e.Type == TypeAccountEnabled || (joined && h.accounts != nil)
 	if account {
 		if err := h.accountAccess(ctx, tx, d.Sub); err != nil {
 			return err
