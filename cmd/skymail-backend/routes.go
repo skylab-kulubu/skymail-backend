@@ -155,6 +155,9 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Get("/addresses", read, h.List)
 		v1.Get("/addresses/exchange-plan", read, h.ExchangePlan)
 		v1.Post("/addresses/suggestions", manage, h.Suggest)
+		// Whom an address may be given to: core's Members by name (ticket
+		// 25), YK's alone.
+		v1.Get("/members", manage, h.Members)
 		v1.Post("/addresses", manage, h.Assign)
 		v1.Delete("/addresses/:address", manage, h.Cancel)
 		v1.Post("/addresses/:address/confirm-exchange", manage, h.ConfirmExchange)
@@ -274,6 +277,7 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/team/trash/empty", teamWrite, h.Team, h.TeamEmptyTrash)
 		v1.Post("/team/reassign", teamWrite, h.Reassign)
 		v1.Post("/team/reassign/:id/revoke", teamWrite, h.Revoke)
+		v1.Get("/team/reassignments", teamRead, h.Reassignments)
 	}
 	return app
 }

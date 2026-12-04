@@ -39,6 +39,10 @@ type Addresses struct {
 	store   *addresses.Store
 	now     func() time.Time
 	members membership.Resolver
+	search  MemberSearcher
+	names   NameSource
+	// searches is each YK member's search budget (GET /v1/members).
+	searches searchBudget
 }
 
 // NewAddresses serves store; now is the clock (time.Now outside tests).
@@ -83,7 +87,7 @@ func noStore(c fiber.Ctx) {
 // List godoc
 //
 //	@Summary		List the club addresses
-//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	Every club address SkyMail has, by address, with its owner's name ("Ad Soyad", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -127,6 +131,7 @@ func (h *Addresses) List(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	h.ownerNames(c.Context(), list)
 	noStore(c)
 	return c.JSON(list)
 }

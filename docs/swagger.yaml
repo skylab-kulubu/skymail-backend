@@ -58,6 +58,14 @@ components:
             Pending or active: core is erasing the owner. The address is kept
             until the account deletion releases it.
           type: boolean
+        owner_name:
+          description: |-
+            The owner's name ("Ad Soyad") as core gives it now, on GET
+            /v1/addresses only: never stored, left out when core gives none (a
+            person being erased, erased or no longer a Member, or core not
+            answering).
+          example: Kağan Kıvanç
+          type: string
         owner_sub:
           description: |-
             The Keycloak subject of the person it is (or last was) assigned to;
@@ -342,6 +350,45 @@ components:
           description: The address's command sequence; the result carries it back.
           example: 3
           type: integer
+      type: object
+    handlers.Member:
+      properties:
+        address:
+          description: |-
+            Their pending or active club address, if they have one (a second is
+            refused: 409 address.owner_has_address); null otherwise.
+          example: kagan.kivanc@yildizskylab.com
+          type: string
+        address_state:
+          enum:
+          - pending
+          - active
+          type: string
+        family_name:
+          example: Kıvanç
+          type: string
+        given_name:
+          description: |-
+            The names as core has them: POST /v1/addresses/suggestions takes them
+            as they are.
+          example: Kağan
+          type: string
+        in_yk:
+          description: Whether core says they are in YK now.
+          type: boolean
+        name:
+          description: '"Ad Soyad".'
+          example: Kağan Kıvanç
+          type: string
+        school_email:
+          description: |-
+            Their school e-mail masked by core (the first letter and the domain),
+            to tell two people of the same name apart; null when core holds none.
+          example: k***@std.yildiz.edu.tr
+          type: string
+        sub:
+          example: 6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e
+          type: string
       type: object
     handlers.MessageDetail:
       properties:
@@ -765,6 +812,39 @@ components:
         id:
           example: 3
           type: integer
+      type: object
+    mail.ReassignmentRecord:
+      properties:
+        assigned_at:
+          type: string
+        assigned_by:
+          description: |-
+            The YK member who gave it, and when; null by: SkyMail itself, or
+            Silinmiş kullanıcı's subject after their account erasure.
+          type: string
+        from_sub:
+          description: The leaver and the successor.
+          example: 6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e
+          type: string
+        id:
+          example: 3
+          type: integer
+        messages:
+          description: How many messages it still gives the successor (0 once revoked).
+          example: 42
+          type: integer
+        revoked_at:
+          type: string
+        revoked_by:
+          description: Who took it back, and when; null while it is open.
+          type: string
+        to_address:
+          description: The successor's active address it was given to.
+          example: kagan.kivanc@yildizskylab.com
+          type: string
+        to_sub:
+          example: 0b7d3c1a-2e4f-4a6b-8c9d-0e1f2a3b4c5d
+          type: string
       type: object
     mail.State:
       properties:
@@ -1484,16 +1564,20 @@ paths:
       - Service
   /v1/addresses:
     get:
-      description: 'Every club address SkyMail has, by address, with what core last
-        said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at:
-        at the assignment and every hour), its open release question and, when it
-        is active, how far it is written to the owner''s Keycloak account as their
-        Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with
-        error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta";
-        tried again by itself). state keeps the ones in the listed states; in_yk=false
-        the pending and active ones whose owner is not in YK ("YK''da değil"); release_question=open
-        the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK)
-        or skymail:read (DK, read-only).'
+      description: 'Every club address SkyMail has, by address, with its owner''s
+        name ("Ad Soyad", owner_name) as core gives it now (asked with SkyMail''s
+        service account, kept 10 minutes in memory, never stored: left out for an
+        owner core gives none, being erased, erased or no longer a Member, and for
+        everyone while core does not answer; the list itself always comes), with what
+        core last said of the owner of a pending or active one (in_yk, owner_erasing,
+        owner_checked_at: at the assignment and every hour), its open release question
+        and, when it is active, how far it is written to the owner''s Keycloak account
+        as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed
+        with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir
+        hesapta"; tried again by itself). state keeps the ones in the listed states;
+        in_yk=false the pending and active ones whose owner is not in YK ("YK''da
+        değil"); release_question=open the ones with an open question ("Karar bekleyen").
+        Needs skymail:manage (YK) or skymail:read (DK, read-only).'
       parameters:
       - description: Comma-separated states
         example: pending,active
@@ -4371,6 +4455,82 @@ paths:
       summary: Empty my trash
       tags:
       - Mail
+  /v1/members:
+    get:
+      description: 'For choosing whom to give a club address (ticket 25): the enabled
+        Members (anyone in UYELER whose account is open, in YK or not) whose given
+        and family names hold every word of q, asked of core now with SkyMail''s service
+        account (core GET /v1/members, permission members:read; nothing is kept).
+        By family name, then given name; at most limit (1–20, default 10). Only the
+        names are searched, with or without the Turkish letters ("kivanc" finds "Kıvanç";
+        a person core has no row for yet only as written). Each says whether core
+        has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr,
+        to tell two people of the same name apart; null when core holds none) and
+        their pending or active club address, if any. q: at most 64 characters with
+        a word of at least 2 letters or digits (400 members.bad_query). core not answering:
+        503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited
+        with Retry-After (each YK member 20 a minute, so core''s budget stays for
+        the assignments; core''s own 429 too). Wait at least 300 ms after the last
+        key and 2 characters before searching. The search is not logged, only how
+        many were found. Needs skymail:manage.'
+      parameters:
+      - description: Part of the name
+        example: Kağan
+        in: query
+        name: q
+        required: true
+        schema:
+          type: string
+      - description: 1 to 20
+        in: query
+        name: limit
+        schema:
+          default: 10
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/handlers.Member'
+                type: array
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: members.bad_query
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+        "429":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: members.rate_limited
+        "503":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: members.unavailable
+      security:
+      - BearerAuth: []
+      summary: Search the Members by name
+      tags:
+      - Addresses
   /v1/people:
     get:
       description: 'Everyone with an active club address, by address (the club e-mail
@@ -6429,6 +6589,73 @@ paths:
       security:
       - BearerAuth: []
       summary: Take a leaver's mail back from the successor
+      tags:
+      - Team
+  /v1/team/reassignments:
+    get:
+      description: 'The leavers'' mail given to successors (POST /v1/team/reassign),
+        newest first: from_sub keeps one leaver''s, to_sub one successor''s, state=open
+        the ones not taken back (revoked the others); at most limit (1–100, default
+        50). Each says how many messages it still gives. When a leaver takes their
+        address back (it is theirs, pending or active, again), an open reassignment
+        of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke):
+        the Adresler screen asks for state=open once and matches from_sub with the
+        owners. Needs skymail:manage (YK) or skymail:read (DK, read-only).'
+      parameters:
+      - description: The leaver
+        in: query
+        name: from_sub
+        schema:
+          type: string
+      - description: The successor
+        in: query
+        name: to_sub
+        schema:
+          type: string
+      - description: open or revoked
+        in: query
+        name: state
+        schema:
+          enum:
+          - open
+          - revoked
+          type: string
+      - description: 1 to 100
+        in: query
+        name: limit
+        schema:
+          default: 50
+          type: integer
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/mail.ReassignmentRecord'
+                type: array
+          description: OK
+        "400":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: mail.bad_reassignment_filter
+        "401":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Unauthorized
+        "403":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/apperrors.Problem'
+          description: Forbidden
+      security:
+      - BearerAuth: []
+      summary: List the reassignments
       tags:
       - Team
   /v1/team/search:
