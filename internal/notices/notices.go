@@ -33,7 +33,7 @@ import (
 
 // The Notification types (SkyNotify's Template seed, skynotify-frontend
 // emails/skymail-club-address-*.tsx): required, e-mail only, the system
-// lane. Their one variable is Address.
+// lane. Their one variable is ClubAddress.
 const (
 	TypeAdded   = "skymail.club-address-added"
 	TypeRemoved = "skymail.club-address-removed"
@@ -126,7 +126,7 @@ func (c *Client) Send(ctx context.Context, n Notice) error {
 	body, err := json.Marshal(map[string]any{
 		"type":       TypeOf(n.Kind),
 		"recipients": []map[string]string{{"sub": n.Owner}},
-		"variables":  map[string]string{"Address": n.Address},
+		"variables":  map[string]string{"ClubAddress": n.Address},
 		"source":     map[string]string{"kind": "skymail.club-address", "ref": n.Address},
 	})
 	if err != nil {

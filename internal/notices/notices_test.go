@@ -84,7 +84,7 @@ func (f *fakeSkyNotify) serve(w http.ResponseWriter, r *http.Request) {
 			if !f.keys[key] {
 				f.keys[key] = true
 				f.sent = append(f.sent, sent{Key: key, Type: body.Type, Sub: body.Recipients[0].Sub,
-					Address: body.Variables["Address"], Source: body.Source.Kind + ":" + body.Source.Ref})
+					Address: body.Variables["ClubAddress"], Source: body.Source.Kind + ":" + body.Source.Ref})
 			}
 		}
 		switch answer {
