@@ -112,22 +112,22 @@ func NewClient(realmURL string, tokens *core.Tokens, httpClient *http.Client) *C
 	return &Client{base: strings.TrimRight(realmURL, "/") + APIPath, tokens: tokens, http: httpClient}
 }
 
-// FromEnv is the client SKYMAIL_CLUB_EMAIL_SYNC needs: Keycloak at
-// KEYCLOAK_INTERNAL_URL (its base inside the Docker network, the call does
-// not go through the edge; ADR-0016), else at realmURL's base, in the realm
+// FromEnv is the client SKYMAIL_CLUB_EMAIL_SYNC (dry-run, on) needs:
+// Keycloak at KEYCLOAK_INTERNAL_URL (required: its base inside the Docker
+// network, the call does not go through the edge; ADR-0016), in the realm
 // realmURL names, with KEYCLOAK_SERVICE_CLIENT_ID's token from the same
 // Keycloak. Its errors name the variables, never a value.
 func FromEnv(value func(string) string, realmURL string) (*Client, error) {
-	base, realm, ok := strings.Cut(strings.TrimRight(realmURL, "/"), "/realms/")
+	_, realm, ok := strings.Cut(strings.TrimRight(realmURL, "/"), "/realms/")
 	if !ok || realm == "" || strings.Contains(realm, "/") {
 		return nil, errors.New("KEYCLOAK_REALM_URL is not <keycloak>/realms/<realm>")
 	}
-	internal, err := ParseInternalURL(value("KEYCLOAK_INTERNAL_URL"))
+	base, err := ParseInternalURL(value("KEYCLOAK_INTERNAL_URL"))
 	if err != nil {
 		return nil, err
 	}
-	if internal != "" {
-		base = internal
+	if base == "" {
+		return nil, errors.New("SKYMAIL_CLUB_EMAIL_SYNC needs KEYCLOAK_INTERNAL_URL (Keycloak inside the Docker network, http://<keycloak service>:8080)")
 	}
 	if strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_SECRET")) == "" {
 		return nil, errors.New("SKYMAIL_CLUB_EMAIL_SYNC needs KEYCLOAK_SERVICE_CLIENT_SECRET (skymail-service's secret)")

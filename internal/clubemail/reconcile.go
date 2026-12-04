@@ -71,7 +71,8 @@ const (
 //     Different); most are in the outbox already (the worker writes them).
 //   - Changes: the people whose outbox row the run changes: a difference
 //     the outbox did not know, or a belief Keycloak's list proved wrong
-//     (Stale). The brake counts these: past Limit none is applied (Held).
+//     (Stale). The brake counts the differences (Changes − Stale): past
+//     Limit none is applied (Held).
 //   - Applied, Moved: changes applied, and left alone because SkyMail or
 //     the worker changed the person since they were read.
 //   - Checks: the dry run's PUT ?check=true of each address it would write,
@@ -352,7 +353,9 @@ func (j *Job) Reconcile(ctx context.Context, now time.Time) (Report, error) {
 	}
 	report.Changes = len(changes)
 	report.Limit = j.cfg.ChangeLimit(report.Compared)
-	report.Held = report.Changes > report.Limit
+	// A stale belief changes nothing on an account: the brake counts the
+	// differences only.
+	report.Held = report.Changes-report.Stale > report.Limit
 	if j.cfg.Mode != ModeOn {
 		report.Checks = map[string]int{}
 		for _, c := range toCheck {
@@ -512,8 +515,8 @@ func optional(address string) *string {
 // values in Keycloak's list and the active address: its one value; none
 // when it carries several and an address is wanted (the write leaves only
 // that one); the first when it carries several and none is wanted (the
-// deletion names it; Keycloak refuses one of several, club_email_changed:
-// the alarm).
+// conditional deletion takes that one off and leaves the others, 204; the
+// next night finds them and deletes the next).
 func carried(values []string, address string) *string {
 	switch {
 	case len(values) == 0:

@@ -147,6 +147,11 @@ func main() {
 	})
 
 	addressStore := addresses.NewStore(db)
+	if clubEmailConfig.Mode == clubemail.ModeOn {
+		// An active address says how far it is written to its owner's
+		// account only while the sync writes.
+		addressStore.WithAccountSync()
+	}
 	// Released addresses become available once their 12 months are over.
 	go addresses.Sweep(stop, addressStore, addresses.SweepInterval, time.Now, func(ended []string, err error) {
 		if err != nil {

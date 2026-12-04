@@ -50,7 +50,10 @@ func TestFromEnv(t *testing.T) {
 	if _, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), "https://e.example/"); err == nil {
 		t.Fatal("a realm URL without its realm")
 	}
-	if _, err := clubemail.FromEnv(env(nil), public); err == nil || !strings.Contains(err.Error(), "KEYCLOAK_SERVICE_CLIENT_SECRET") {
+	if _, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), public); err == nil || !strings.Contains(err.Error(), "KEYCLOAK_INTERNAL_URL") {
+		t.Fatalf("no internal URL: %v", err)
+	}
+	if _, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_INTERNAL_URL": "http://keycloak:8080"}), public); err == nil || !strings.Contains(err.Error(), "KEYCLOAK_SERVICE_CLIENT_SECRET") {
 		t.Fatalf("no secret: %v", err)
 	}
 	for _, bad := range []string{"keycloak:8080", "http://u:p@keycloak:8080", "http://keycloak:8080/realms/e-skylab", "http://keycloak:8080/admin", "http://keycloak:8080?x=1"} {
@@ -72,11 +75,6 @@ func TestFromEnv(t *testing.T) {
 	if got := f.valuesOf("p1"); len(got) != 1 || got[0] != "a.b@yildizskylab.com" {
 		t.Fatalf("values %q", got)
 	}
-	// Without it: the realm URL's Keycloak.
-	c, err = clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), f.realmURL())
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := c.Delete(context.Background(), "p1", "A.B@yildizskylab.com"); err != nil || len(f.valuesOf("p1")) != 0 {
 		t.Fatalf("delete: %v %q", err, f.valuesOf("p1"))
 	}
@@ -84,7 +82,7 @@ func TestFromEnv(t *testing.T) {
 
 func TestClient(t *testing.T) {
 	f := newFakeKeycloak(t)
-	c, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), f.realmURL())
+	c, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1", "KEYCLOAK_INTERNAL_URL": f.server.URL}), "https://e.example/realms/e-skylab")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +159,7 @@ func TestClient(t *testing.T) {
 
 	t.Run("no answer: network", func(t *testing.T) {
 		dead := newFakeKeycloak(t)
-		d, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), dead.realmURL())
+		d, err := clubemail.FromEnv(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1", "KEYCLOAK_INTERNAL_URL": dead.server.URL}), "https://e.example/realms/e-skylab")
 		if err != nil {
 			t.Fatal(err)
 		}

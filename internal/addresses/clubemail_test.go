@@ -52,7 +52,9 @@ func TestClubEmailOutbox(t *testing.T) {
 	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
 		t.Fatal(err)
 	}
-	store := addresses.NewStore(db.Pool)
+	store := addresses.NewStore(db.Pool).WithAccountSync()
+	// The same database as a task whose sync does not write (off, dry-run).
+	quiet := addresses.NewStore(db.Pool)
 	ctx := context.Background()
 	person := func(n int) string { return fmt.Sprintf("%08d-0000-4000-8c00-000000000000", n) }
 	at := func(minutes int) time.Time { return t0.Add(time.Duration(minutes) * time.Minute) }
@@ -103,6 +105,14 @@ func TestClubEmailOutbox(t *testing.T) {
 		if err != nil || mine.AccountSync == nil || mine.AccountSync.State != addresses.AccountPending {
 			t.Fatalf("mine: %+v %v", mine.AccountSync, err)
 		}
+		// The sync off or a dry run: the outbox is written all the same, the
+		// address says nothing of the account.
+		if a := get(t, quiet, addr); a.AccountSync != nil {
+			t.Fatalf("a quiet sync's list: %+v", a.AccountSync)
+		}
+		if mine, err := quiet.Mine(ctx, p); err != nil || mine.AccountSync != nil {
+			t.Fatalf("a quiet sync's mine: %+v %v", mine.AccountSync, err)
+		}
 	})
 
 	t.Run("the account sync state of an active address: synced, failed with its class", func(t *testing.T) {
@@ -113,6 +123,10 @@ func TestClubEmailOutbox(t *testing.T) {
 		}
 		if s := syncState(t, addr); s == nil || s.State != addresses.AccountFailed || s.ErrorClass == nil || *s.ErrorClass != "address_taken" {
 			t.Fatalf("failed: %+v", s)
+		}
+		// The person sees it failed; why is YK's.
+		if mine, err := store.Mine(ctx, p); err != nil || mine.AccountSync == nil || mine.AccountSync.State != addresses.AccountFailed || mine.AccountSync.ErrorClass != nil {
+			t.Fatalf("mine: %+v %v", mine.AccountSync, err)
 		}
 		markSynced(t, p, addr)
 		if _, err := db.Pool.Exec(ctx, `UPDATE club_email_sync SET last_error_class = NULL WHERE owner_sub = $1`, p); err != nil {

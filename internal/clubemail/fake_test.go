@@ -25,7 +25,9 @@ type fakeKeycloak struct {
 	// e-mail, say): a write of them is 409 address_taken.
 	taken map[string]bool
 	// next answers the next API requests with these first: "409
-	// address_taken", "429 rate_limited 30" (status, code, Retry-After).
+	// address_taken", "429 rate_limited 30" (status, code, Retry-After);
+	// "lost" carries the request out and answers 502, as an answer lost on
+	// the way back.
 	next []string
 	// requests are the API requests, "PUT sub", "PUT sub check", "DELETE
 	// sub", "GET after".
@@ -96,7 +98,11 @@ func (f *fakeKeycloak) serve(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		f.requests = append(f.requests, "GET "+r.URL.Query().Get("after"))
 	}
-	if len(f.next) > 0 {
+	lost := false
+	if len(f.next) > 0 && f.next[0] == "lost" {
+		f.next, lost = f.next[1:], true
+	}
+	if len(f.next) > 0 && !lost {
 		answer := f.next[0]
 		f.next = f.next[1:]
 		parts := strings.Fields(answer)
@@ -135,6 +141,10 @@ func (f *fakeKeycloak) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if r.URL.Query().Get("check") != "true" {
 			f.values[sub] = []string{address}
+		}
+		if lost {
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case http.MethodDelete:

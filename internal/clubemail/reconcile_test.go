@@ -167,6 +167,24 @@ func TestReconcile(t *testing.T) {
 		f.process(t, w, clubemail.Result{Deleted: 7})
 	})
 
+	t.Run("wrong beliefs are corrected however many: the brake counts differences", func(t *testing.T) {
+		var subs []string
+		for n := 300; n < 307; n++ {
+			written(t, n)
+			subs = append(subs, person(n))
+		}
+		if _, err := f.db.Exec(ctx, `UPDATE club_email_sync SET synced_address = NULL WHERE owner_sub = ANY($1)`, subs); err != nil {
+			t.Fatal(err)
+		}
+		report := f.reconcile(t, on)
+		if report.Held || report.Stale != 7 || report.Changes != 7 || report.Applied != 7 || report.Diff != 0 {
+			t.Fatalf("report %+v", report)
+		}
+		for n := 300; n < 307; n++ {
+			expectRow(t, n, addr(n), addr(n))
+		}
+	})
+
 	t.Run("a dry run lists and checks each address it would write; it writes nothing", func(t *testing.T) {
 		written(t, 9)
 		f.kc.set(person(9))

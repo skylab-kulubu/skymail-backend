@@ -9,7 +9,7 @@ const docTemplate = `{
     "components": {
         "schemas": {
             "addresses.AccountSync": {
-                "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states.",
+                "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states, and while the\nsync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).",
                 "properties": {
                     "error_class": {
                         "description": "failed: the class of the last failure: Keycloak's problem code\n(address_taken, address_is_primary, address_is_personal,\ninvalid_address, user_not_found, forbidden, …) or network, timeout,\nserver_error, token. Null otherwise.",

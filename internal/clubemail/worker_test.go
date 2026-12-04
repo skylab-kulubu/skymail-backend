@@ -56,7 +56,7 @@ func newFixture(t *testing.T) *fixture {
 	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, db: db.Pool, store: addresses.NewStore(db.Pool), kc: newFakeKeycloak(t),
+	f := &fixture{t: t, db: db.Pool, store: addresses.NewStore(db.Pool).WithAccountSync(), kc: newFakeKeycloak(t),
 		clock: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), logs: &syncLogs{}}
 	tokens := core.ServiceTokens(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), f.kc.realmURL(),
 		core.NoRedirects(5*time.Second), f.now)
@@ -300,6 +300,67 @@ func TestWorker(t *testing.T) {
 		}
 		f.clock = f.clock.Add(30 * time.Second)
 		f.process(t, w, clubemail.Result{Written: 1, Deleted: 1})
+	})
+
+	t.Run("Keycloak down: the first passing failure ends the pass, the others wait untouched", func(t *testing.T) {
+		const p1, p2 = "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4", "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5"
+		f.activate("dusuk.bir@yildizskylab.com", p1)
+		f.activate("dusuk.iki@yildizskylab.com", p2)
+		f.kc.took()
+		f.kc.answer("500")
+		f.process(t, w, clubemail.Result{Failed: 1})
+		if got := f.kc.took(); len(got) != 1 {
+			t.Fatalf("the pass went on: %q", got)
+		}
+		if r, _ := f.row(p1); r.Class != clubemail.ClassServer || r.Attempts != 1 {
+			t.Fatalf("first %+v", r)
+		}
+		if r, _ := f.row(p2); r.Class != "" || r.Attempts != 0 || !r.Next.Equal(f.clock) {
+			t.Fatalf("second %+v", r)
+		}
+		f.process(t, w, clubemail.Result{Written: 1})
+		f.clock = f.clock.Add(time.Minute)
+		f.process(t, w, clubemail.Result{Written: 1})
+	})
+
+	t.Run("let go while a write of unknown outcome was on its way: it is deleted, conditionally", func(t *testing.T) {
+		const p, addr = "f6f6f6f6-f6f6-4f6f-8f6f-f6f6f6f6f6f6", "kayip.cevap@yildizskylab.com"
+		f.activate(addr, p)
+		f.kc.answer("lost")
+		f.kc.onNext("PUT", func() {
+			if _, err := f.store.Release(ctx, yk, addr, f.clock); err != nil {
+				t.Error(err)
+			}
+		})
+		f.process(t, w, clubemail.Result{Failed: 1})
+		if got := f.kc.valuesOf(p); !slicesEqual(got, []string{addr}) {
+			t.Fatalf("keycloak %q", got)
+		}
+		if r, _ := f.row(p); r.Want != "" || r.Synced != addr || !r.Next.Equal(f.clock) {
+			t.Fatalf("row %+v", r)
+		}
+		f.process(t, w, clubemail.Result{Deleted: 1})
+		if _, ok := f.row(p); ok || len(f.kc.valuesOf(p)) != 0 {
+			t.Fatal("the value or the row stays")
+		}
+		// A refusal that says nothing was written (the ownership lock)
+		// leaves nothing to delete.
+		const q, other = "a7a7a7a7-a7a7-4a7a-8a7a-a7a7a7a7a7a7", "kilitli.cevap@yildizskylab.com"
+		f.activate(other, q)
+		f.kc.answer("503 ownership_unavailable 5")
+		f.kc.onNext("PUT", func() {
+			if _, err := f.store.Release(ctx, yk, other, f.clock); err != nil {
+				t.Error(err)
+			}
+		})
+		f.process(t, w, clubemail.Result{Failed: 1})
+		if r, ok := f.row(q); ok && r.Synced != "" {
+			t.Fatalf("row %+v", r)
+		}
+		f.process(t, w, clubemail.Result{})
+		if _, ok := f.row(q); ok {
+			t.Fatal("the empty row stays")
+		}
 	})
 
 	t.Run("an erased person's deletion names the placeholder; the row goes", func(t *testing.T) {

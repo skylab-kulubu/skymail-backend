@@ -257,18 +257,30 @@ func TestDraftsStayWithThePerson(t *testing.T) {
 }
 
 // The club e-mail sync (ticket 32) on the Adresler list: an active address
-// says how far it is written to its owner's account; with the sync off it
-// waits ("Hesaba yazılıyor"), and the metrics count it.
+// says how far it is written to its owner's account while the sync writes;
+// off, it says nothing and its wait is no alarm.
 func TestTheAddressListSaysHowFarTheAccountIs(t *testing.T) {
 	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
-	c, _, db := fullAppWith(t, func() time.Time { return now })
+	c, store, db := fullAppWith(t, func() time.Time { return now })
 	const addr = "hesap.durum@yildizskylab.com"
 	if status, body := c.do("POST", "/v1/addresses", subYK, `{"address": "`+addr+`", "owner_sub": "`+subPlain+`"}`); status != 201 || !strings.Contains(body, `"account_sync":null`) {
 		t.Fatalf("assign: %d %s", status, body)
 	}
+	// The sync off: nothing is said of the account (it would wait for ever).
 	if status, body := c.do("POST", "/v1/addresses/"+addr+"/confirm-exchange", subYK, ""); status != 200 ||
-		!strings.Contains(body, `"account_sync":{"state":"pending","error_class":null}`) {
+		!strings.Contains(body, `"account_sync":null`) {
 		t.Fatalf("confirm: %d %s", status, body)
+	}
+	status, body := c.do("GET", "/v1/metrics", "", "")
+	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_mode{mode="off"} 1`) || !strings.Contains(body, "skymail_club_email_sync_pending 1\n") ||
+		strings.Contains(body, "skymail_club_email_sync_oldest_pending_seconds") {
+		t.Fatalf("metrics off: %d %s", status, body)
+	}
+	// The sync on.
+	store.WithAccountSync()
+	if status, body := c.do("GET", "/v1/addresses?state=active", subYK, ""); status != 200 ||
+		!strings.Contains(body, `"account_sync":{"state":"pending","error_class":null}`) {
+		t.Fatalf("list: %d %s", status, body)
 	}
 	if _, err := db.Pool.Exec(context.Background(), `UPDATE club_email_sync SET last_error_class = 'address_taken' WHERE owner_sub = $1`, subPlain); err != nil {
 		t.Fatal(err)
@@ -277,12 +289,12 @@ func TestTheAddressListSaysHowFarTheAccountIs(t *testing.T) {
 		!strings.Contains(body, `"account_sync":{"state":"failed","error_class":"address_taken"}`) {
 		t.Fatalf("list: %d %s", status, body)
 	}
-	if status, body := c.do("GET", "/v1/me/address", subPlain, ""); status != 200 || !strings.Contains(body, `"account_sync":{"state":"failed"`) {
+	// The person sees it failed; why is YK's.
+	if status, body := c.do("GET", "/v1/me/address", subPlain, ""); status != 200 || !strings.Contains(body, `"account_sync":{"state":"failed","error_class":null}`) {
 		t.Fatalf("mine: %d %s", status, body)
 	}
-	status, body := c.do("GET", "/v1/metrics", "", "")
-	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_mode{mode="off"} 1`) || !strings.Contains(body, "skymail_club_email_sync_pending 1\n") ||
-		!strings.Contains(body, `skymail_club_email_sync_failing{class="address_taken"} 1`) || strings.Contains(body, addr) {
+	status, body = c.do("GET", "/v1/metrics", "", "")
+	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_failing{class="address_taken"} 1`) || strings.Contains(body, addr) {
 		t.Fatalf("metrics: %d %s", status, body)
 	}
 }

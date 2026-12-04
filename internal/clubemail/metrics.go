@@ -94,7 +94,11 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 		cancel()
 		if err == nil {
 			fmt.Fprintf(&b, "# HELP skymail_club_email_sync_pending People whose account does not carry what SkyMail wants yet (the outbox).\n# TYPE skymail_club_email_sync_pending gauge\nskymail_club_email_sync_pending %d\n", p.Count)
-			fmt.Fprintf(&b, "# HELP skymail_club_email_sync_oldest_pending_seconds How long the oldest of them has waited (over 3600: the alarm).\n# TYPE skymail_club_email_sync_oldest_pending_seconds gauge\nskymail_club_email_sync_oldest_pending_seconds %d\n", int64(p.Oldest/time.Second))
+			if m.mode == ModeOn {
+				// Off or a dry run writes nothing: the outbox waits by
+				// design, its age is no alarm.
+				fmt.Fprintf(&b, "# HELP skymail_club_email_sync_oldest_pending_seconds How long the oldest of them has waited (over 3600: the alarm). Only while the sync writes.\n# TYPE skymail_club_email_sync_oldest_pending_seconds gauge\nskymail_club_email_sync_oldest_pending_seconds %d\n", int64(p.Oldest/time.Second))
+			}
 			b.WriteString("# HELP skymail_club_email_sync_failing People whose last write failed, by class (address_taken: the address is on another account).\n# TYPE skymail_club_email_sync_failing gauge\n")
 			for _, class := range sortedKeys(p.Failing) {
 				fmt.Fprintf(&b, "skymail_club_email_sync_failing{class=%q} %d\n", class, p.Failing[class])

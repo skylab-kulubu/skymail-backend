@@ -131,7 +131,8 @@ type due struct {
 // (DELETE ?address=synced). A success records what the account carries
 // now, and its audit line; a row nothing is wanted or synced for goes. A
 // failure keeps its class and is tried again later (1 minute doubling to 1
-// hour, or Keycloak's Retry-After); a 429 stops the pass.
+// hour, or Keycloak's Retry-After); a 429, or a failure that passes by
+// itself (Transient: Keycloak or the way to it down), stops the pass.
 func (w *Worker) Process(ctx context.Context) (Result, error) {
 	var result Result
 	conn, err := w.db.Acquire(ctx)
@@ -234,9 +235,20 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 		if refused != nil && refused.RetryAfter > wait {
 			wait = min(refused.RetryAfter, maxBackoff)
 		}
-		if _, err := w.db.Exec(ctx, `UPDATE club_email_sync SET attempts = $2, last_error_class = $3, next_attempt_at = $4
-			WHERE owner_sub = $1 AND want_version = $5`, d.sub, attempts, class, w.now().Add(wait), d.version); err != nil {
+		tag, err := w.db.Exec(ctx, `UPDATE club_email_sync SET attempts = $2, last_error_class = $3, next_attempt_at = $4
+			WHERE owner_sub = $1 AND want_version = $5`, d.sub, attempts, class, w.now().Add(wait), d.version)
+		if err != nil {
 			return result, err
+		}
+		if tag.RowsAffected() == 0 && op == OpPut && unknownOutcome(refused) {
+			// Let go while a write whose outcome is unknown was on its way:
+			// the account may carry it. Recorded as synced, the next pass
+			// deletes it (conditionally: nothing when it was not written).
+			if _, err := w.db.Exec(ctx, `UPDATE club_email_sync SET synced_address = $2, synced_version = $3, next_attempt_at = $4
+				WHERE owner_sub = $1 AND want_version <> $3 AND want_address IS NULL AND synced_address IS NULL`,
+				d.sub, *d.want, d.version, w.now()); err != nil {
+				return result, err
+			}
 		}
 		event := w.logger.Error()
 		if Transient(class) {
@@ -248,8 +260,26 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 			event = event.Str("sub", d.sub)
 		}
 		event.Msg("a club e-mail was not written to the account; it is tried again")
+		if Transient(class) {
+			// Keycloak or the way to it is down: the rest of the pass would
+			// fail the same; they wait for the next pass, none of them failed.
+			return result, nil
+		}
 	}
 	return result, nil
+}
+
+// unknownOutcome says whether the request refused with e may have been
+// carried out: no answer (network, timeout) or a 5xx that is not the
+// ownership lock's (which says nothing was written).
+func unknownOutcome(e *Error) bool {
+	if e == nil {
+		return false
+	}
+	if e.Status == 0 {
+		return e.Class == ClassNetwork || e.Class == ClassTimeout
+	}
+	return e.Status >= 500 && e.Class != CodeOwnershipUnavailable
 }
 
 // succeeded records that Keycloak took d at now: the account carries what

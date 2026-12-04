@@ -52,11 +52,24 @@ const (
 // writes its audit line in the same transaction.
 type Store struct {
 	db *pgxpool.Pool
+	// accountSync: the club e-mail sync writes (SKYMAIL_CLUB_EMAIL_SYNC=on),
+	// so an active address says how far it is written (account_sync).
+	accountSync bool
 }
 
-// NewStore keeps the mapping in db.
+// NewStore keeps the mapping in db. Its addresses carry no account_sync
+// until WithAccountSync.
 func NewStore(db *pgxpool.Pool) *Store {
 	return &Store{db: db}
+}
+
+// WithAccountSync makes the active addresses say how far they are written
+// to their owners' accounts: only while the club e-mail sync writes
+// (SKYMAIL_CLUB_EMAIL_SYNC=on). Off or a dry run writes nothing, and an
+// address would say "Hesaba yazılıyor" for ever. Call it before serving.
+func (s *Store) WithAccountSync() *Store {
+	s.accountSync = true
+	return s
 }
 
 const columns = `address, owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at,
@@ -122,16 +135,19 @@ func (s *Store) List(ctx context.Context, f Filter) ([]Address, error) {
 	if err != nil {
 		return nil, err
 	}
-	return list, decorate(ctx, s.db, list)
+	return list, s.decorate(ctx, list)
 }
 
 // decorate puts on each of list its open release question and, when it is
-// active, how far it is written to its owner's account.
-func decorate(ctx context.Context, q Querier, list []Address) error {
-	if err := withQuestions(ctx, q, list); err != nil {
+// active and the sync writes, how far it is written to its owner's account.
+func (s *Store) decorate(ctx context.Context, list []Address) error {
+	if err := withQuestions(ctx, s.db, list); err != nil {
 		return err
 	}
-	return withSync(ctx, q, list)
+	if !s.accountSync {
+		return nil
+	}
+	return withSync(ctx, s.db, list)
 }
 
 // withQuestions puts on each of list its open release question.
@@ -171,7 +187,7 @@ func withQuestions(ctx context.Context, q Querier, list []Address) error {
 // withQuestion is a with its open release question and its account sync.
 func (s *Store) withQuestion(ctx context.Context, a Address) (Address, error) {
 	list := []Address{a}
-	err := decorate(ctx, s.db, list)
+	err := s.decorate(ctx, list)
 	return list[0], err
 }
 
@@ -201,12 +217,19 @@ func (s *Store) Mine(ctx context.Context, owner string) (Address, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Address{}, ErrNotAssigned
 	}
-	if err != nil {
+	if err != nil || !s.accountSync {
 		return a, err
 	}
 	list := []Address{a}
-	err = withSync(ctx, s.db, list)
-	return list[0], err
+	if err := withSync(ctx, s.db, list); err != nil {
+		return a, err
+	}
+	// The person sees whether it is on their account; why a write failed
+	// is the Adresler screen's (YK).
+	if list[0].AccountSync != nil {
+		list[0].AccountSync.ErrorClass = nil
+	}
+	return list[0], nil
 }
 
 // Availability is whether address may be given to owner at now: nil, or the
