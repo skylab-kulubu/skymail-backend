@@ -16,6 +16,7 @@ import (
 	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/docs"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -79,6 +80,9 @@ type appDeps struct {
 	// NoticeMetrics are the notices' queue and give-ups on /v1/metrics
 	// (RabbitMQ audit S8); nil leaves them out.
 	NoticeMetrics *notices.Metrics
+	// AccessGate refuses, after the token's check, a person whose account
+	// core is erasing (internal/accessgate); nil is no gate.
+	AccessGate *accessgate.Gate
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -119,7 +123,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics, deps.AccessGate))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -140,7 +144,9 @@ func newApp(deps appDeps) *fiber.App {
 	// Every /v1 route needs a SkyMail token; a role or none (ticket 35:
 	// any Member may have an address). Each route below says what it needs
 	// on top: a role (RequireAnyRole), or the caller's active address (Own).
-	v1 := app.Group("/v1", deps.Auth.Authenticate)
+	// The account access gate comes right after the token: a person core is
+	// erasing gets no further, whatever token they hold (accessgate).
+	v1 := app.Group("/v1", deps.Auth.Authenticate, deps.AccessGate.Check)
 	v1.Get("/me", me)
 	if h := deps.Addresses; h != nil {
 		manage := middlewares.RequireAnyRole(middlewares.RoleManage)
@@ -372,7 +378,7 @@ func readyz(readiness *health.Readiness) fiber.Handler {
 // the hourly membership check did and how the club e-mail sync stands.
 func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMetrics *send.Metrics,
 	membershipMetrics *membership.Metrics, clubEmailMetrics *clubemail.Metrics, mailboxSizeMetrics *mailboxsize.Metrics,
-	noticeMetrics *notices.Metrics, eventsMetrics interface{ Prometheus() string }) fiber.Handler {
+	noticeMetrics *notices.Metrics, prometheus ...interface{ Prometheus() string }) fiber.Handler {
 	return func(c fiber.Ctx) error {
 		ready := 0
 		if readiness.Check(c.Context()) == nil {
@@ -390,8 +396,10 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 		clubEmailMetrics.Write(c.Context(), &body)
 		mailboxSizeMetrics.Write(c.Context(), &body)
 		noticeMetrics.Write(c.Context(), &body)
-		if eventsMetrics != nil {
-			body.WriteString(eventsMetrics.Prometheus())
+		for _, more := range prometheus {
+			if more != nil {
+				body.WriteString(more.Prometheus())
+			}
 		}
 		c.Set(fiber.HeaderCacheControl, "no-store")
 		c.Set(fiber.HeaderContentType, "text/plain; version=0.0.4; charset=utf-8")

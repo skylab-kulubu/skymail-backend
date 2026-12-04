@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
@@ -114,6 +115,12 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid mailbox size configuration")
 	}
+	// The account access gate (README "Hesap erişim kapısı"):
+	// ACCOUNT_ACCESS_GATE_MODE enforce (the default), log or off.
+	accessGateMode, err := accessgate.ModeFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid account access gate configuration")
+	}
 	// core's member events on skymail.core (docs/core-events.md):
 	// EVENTS_ENABLED (off by default) and the broker's RABBITMQ_*.
 	eventsConfig, err := eventsSettingsFromEnv(config.Value)
@@ -161,7 +168,8 @@ func main() {
 	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
 		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).
-		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).Msg("starting SkyMail")
+		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).
+		Str("account_access_gate", string(accessGateMode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -318,6 +326,7 @@ func main() {
 		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
 		ExchangeCommands:   handlers.NewExchangeCommands(exchangesync.NewClaims(db, time.Now), exchangeTokens),
 		EventsMetrics:      prometheusAll{coreEvents, exchange},
+		AccessGate:         accessgate.NewGate(accessGateMode, accessgate.NewStore(db), log.Logger),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))

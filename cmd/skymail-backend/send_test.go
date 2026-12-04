@@ -19,6 +19,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/rs/zerolog"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
@@ -99,6 +100,7 @@ func newSendFixture(t *testing.T) *sendFixture {
 		SendMetrics:    f.metrics,
 		ReaderMetrics:  f.rMetrics,
 		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
+		AccessGate:     accessgate.NewGate(accessgate.ModeEnforce, accessgate.NewStore(db.Pool), zerolog.Nop()),
 	})
 	return f
 }
