@@ -658,13 +658,13 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## CI
 
-- `checks.yml`: `gofmt`, `go vet`, olay sözleşmesi (`asyncapi.json`, core kopyasının sha256'sı), tüketici kopyası (`scripts/events-copy.sh check`), swagger farkı, `go build`, `go test` (PostgreSQL ve RabbitMQ ile; atlanan test kırmızı), imajın itilmeden derlenmesi. Zorunlu tek denetim `gate`.
+- `checks.yml`: `gofmt`, `go vet`, olay sözleşmesi (`asyncapi.json`, core kopyasının sha256'sı), tüketici kopyası (`scripts/events-copy.sh check`), swagger farkı, `go build`, `go test` (PostgreSQL ve RabbitMQ ile; atlanan test kırmızı; Exchange betiği koşucunun `pwsh`'ıyla sahte modül üstünde), iki imajın itilmeden derlenmesi (Exchange işçisinin imajında `exchange.ps1` sahte modülle koşar). İşçinin sözleşmesi `exchange-worker/asyncapi.json` da denetlenir. Zorunlu tek denetim `gate`.
 - Kip: main'e PR'da yalnız Markdown (ya da `LICENSE`) değiştiyse işler koşmaz; `full-ci` etiketi her işi koşturur. main'e push, elle koşu (`gh workflow run checks.yml --ref <dal>`) ve main dışına PR'lar tam koşar. Production PR'ı ve push'u, main'de yeşil olmuş aynı ağacı yeniden test etmez.
 - `docs/` altındaki her dosya derlemeye girer sayılır: oraya Markdown konmaz (yol süzgecinin denetimi CI'ı kırar).
 
 ## Dağıtım
 
-- `release.yml`: main'e push → `ghcr.io/skylab-kulubu/skymail-backend:latest`, `:sandbox`, `:sha-<7>` ve sandbox Dokploy kancası. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de test edilmiş aynı ağacın imajı yeniden derlenmeden `:production` ve `:sha-<7>` olur; öyle bir imaj yoksa (production'a doğrudan düzeltme) yeniden derlenir. `v*.*.*` etiketi semver etiketleri de basar.
+- `release.yml`: main'e push → `ghcr.io/skylab-kulubu/skymail-backend:latest`, `:sandbox`, `:sha-<7>` ve sandbox Dokploy kancası. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de test edilmiş aynı ağacın imajı yeniden derlenmeden `:production` ve `:sha-<7>` olur; öyle bir imaj yoksa (production'a doğrudan düzeltme) yeniden derlenir. `v*.*.*` etiketi semver etiketleri de basar. Exchange işçisinin imajı (`ghcr.io/skylab-kulubu/skymail-exchange-worker`) aynı ağaçtan ayrı işle aynı kalıpla derlenir, etiketlenir ve terfi eder; kancaları `DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_EXCHANGE_WORKER_DEPLOY_HOOK`.
 - Dal modeli: iş main'e PR'la girer, main sandbox'a gider; production'a geçiş main'in ağacının tek squash commit'idir (ADR-0089).
 - Paket görünürlüğü **public**: Dokploy GHCR'dan anonim çeker.
 - Kanca sırları (`DOKPLOY_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_DEPLOY_HOOK`) yokken release imajı iter, dağıtmaz ve uyarı basar.
@@ -704,6 +704,47 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 - e-skylab: [CONTEXT.md](https://github.com/skylab-kulubu/e-skylab/blob/main/CONTEXT.md), [ADR'ler](https://github.com/skylab-kulubu/e-skylab/tree/main/docs/adr) (SkyMail: 0100; uygulama izni 0101; hesap silme 0051; hatalar 0010; iç ağ 0016; yayın modeli 0089; ad değişikliği 0091; DK 0077).
 - core-backend: [`docs/club-members.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/club-members.md) (`POST /v1/members/resolve`), [`docs/account-erasure-command.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/account-erasure-command.md) (hesap silme komutu), [`docs/outbox-metrics.md`](https://github.com/skylab-kulubu/core-backend/blob/main/docs/outbox-metrics.md) (`skylab_outbox_*`).
 - e-skylab-keycloak: [`docs/sky-club-email-api.md`](https://github.com/skylab-kulubu/e-skylab-keycloak/blob/main/docs/sky-club-email-api.md) (Kulüp e-postası ucu).
+
+## Exchange işçisi (`skymail-exchange-worker`, bilet 10)
+
+Kulüp adreslerini `info@`'ya takma ad olarak ekleyen ve kaldıran ayrı küçük hizmet (e-skylab ADR 0104; Yusuf kararı 2026-12-04). Aynı depodan ikinci imaj: `exchange-worker/Dockerfile` → `ghcr.io/skylab-kulubu/skymail-exchange-worker`. Veritabanı ve Graph'a erişmez; Exchange yetkili sertifika yalnız bu süreçte durur. SkyMail'den yalnız canlı bir komutun kaydını okur.
+
+- **Akış:** arka ucun komutunu `skymail.exchange` kuyruğundan okur (prefetch 1, elle ack), komutun kaydını SkyMail'den okur, Exchange Online'da `info@`'ya uygular (yalnız `Set-Mailbox -Identity <info@> -EmailAddresses @{Add|Remove}`; rolde `Get-Mailbox` yok, işçi kutuyu hiç okumaz), sonucu `skymail.events`'e yayımlar (publisher confirms + mandatory, ayrı yayın bağlantısı); komut ancak sonuç onaylanınca ack'lenir. Sözleşme `internal/exchangecmd` (arka uçla ortak) ve `exchange-worker/asyncapi.json`: CloudEvents ikili kip, sonuç kimliği UUIDv5(`ae25264f-78ee-5112-8e2a-792d7b245dfb`, komut kimliği). Hiçbir mesajda adres yok.
+- **Claim check (ADR 0104):** komutun verisi yalnız `version` ve `expires_at`; adres, işlem ve sürüm komutun kaydındadır: `GET /v1/exchange-commands/{id}` (`id` = `cloudEvents_id`). İşçi kendi Keycloak istemcisiyle (`skymail-exchange-worker`, client credentials) gider; uç uygulama izniyle korunur (ADR 0101): `azp` = `client_id` = `skymail-exchange-worker`, `resource_access.skymail.roles` ∋ `skymail:exchange`, kişinin token'ı reddedilir. Kayıt yalnız komut canlıyken (`pending` ya da `published`, süresi geçmemiş) döner: `410` (geri alındı, süresi geçti, cevaplandı) → hiçbir şey uygulanmaz, sonuç yok, ack (`outcome="stale"`); `404` (SkyMail tanımıyor) → sonuçsuz DLQ (`unknown_command`). Kayıt komutun kendisi değilse (başka işlem ya da sürüm) `rejected`, adres kulüp adresi değilse `invalid_alias`. API'nin `401`/`403`/`429`/`5xx`'i ve erişilemezliği geçicidir (`api_unauthorized`, `api_forbidden`, `api_unavailable`); kayıt bir kez okunur, Exchange'in geçici hatasında yeniden okunmaz.
+- **Hatalar:** yalnız adrese ya da komutun kendisine özgü kalıcı hata `failed` sonucudur (`address_in_use`, `primary_address`, `invalid_alias`, `rejected`). Oturum ve yapılandırma hataları (oturum açılamadı, sertifika, kutu bulunamadı, yazma kapsamı dışı, rolde olmayan cmdlet ya da parametre) ve geçici hatalar (SkyMail'in API'si, throttling, ağ, token, bilinmeyen) sonuç değildir: süreç içinde 1 ve 5 sn sonra, sonra kopyası `skymail-exchange.retry`'a (`skymail.exchange.retry.10s|1m|10m|1h`; `internal/events/retry.go`'nun başlık ve sayım kuralı), dördü de geçerse DLQ (`skymail.exchange.dlq`; bekçinin DLQ alarmı). Her geçici deneme `skymail_exchange_attempt_failures_total{class}`'a sayılır. Kimliği okunamayan teslim sonuçsuz DLQ'ya. Süresi geçmiş komut (`expires_at`, oluşturma + 3 saat) uygulanmaz ve cevaplanmaz (410 gibi; `outcome="stale"`).
+- **"Zaten var / zaten yok":** işçi okuma yapmadığı için Exchange'in cevabından: var olan takma adı eklemek ya da olmayanı kaldırmak "The command completed successfully but no settings of … have been modified" uyarısı verir (`-WarningVariable` ile yakalanır, metni betikten çıkmaz) → `already: true`. Uyarı yoksa `already: false`; değişiklik yine de idempotenttir. Gerçek kiracıdaki davranışı kurulum sihirbazının `prova`'sı ölçer (`ekle_tekrar`, `kaldir_tekrar`).
+- **pwsh köprüsü:** uzun ömürlü `pwsh -NoLogo -NoProfile -NonInteractive -File /app/exchange.ps1`; JSON satırları stdin/stdout. İlk satır oturumun: sertifika ve anahtar (PEM), uygulama, kiracı, kutu; argv ve çocuğun ortamında sır yok (çocuğa yalnız `PATH`, `HOME`, yerel ayar, `POWERSHELL_*`, `DOTNET_*` geçer). Bağlantı `Connect-ExchangeOnline -Certificate … -CommandName Set-Mailbox`. İşlem 90 sn'yi aşarsa ya da pwsh ölürse süreç öldürülür, sonraki işlem yenisini açar (geçici hata). Exchange'in hata metni betikten çıkmaz: sınıfa indirgenir; pwsh'nin stderr'i ve JSON olmayan çıktısı okunmaz.
+- **Günlük:** yalnız komut kimliği, tür, sürüm, sonuç/neden, süre. Adres yok (testler günlüğü tarar); `Claim` ve yapılandırma yazdırıldığında da adres ve sır çıkmaz.
+- **Uçlar (iç port, `EXCHANGE_WORKER_PORT`, 3001):** `GET /healthz` (canlılık; RabbitMQ ve Exchange oturumu gövdede, zorunlu değil), `GET /metrics`: `skymail_exchange_commands_total{type,outcome}` (outcome: `done`, `already`, `failed`, `delayed`, `dead_lettered`, `stale`), `skymail_exchange_failures_total{reason}`, `skymail_exchange_attempt_failures_total{class}`, `skymail_exchange_dead_lettered_total{reason}`, `skymail_exchange_retries_total`, `skymail_exchange_command_duration_seconds`, `skymail_exchange_publish_failures_total{target,reason}`, `skymail_exchange_session_up`, `skymail_exchange_certificate_expiry_timestamp_seconds` (`exo`), `skymail_exchange_rabbitmq_connected`, `skymail_exchange_consuming`, `skymail_exchange_publishing_connected|blocked`.
+- **İmaj:** `mcr.microsoft.com/dotnet/runtime-deps:10.0-noble` (digest'li) + PowerShell 7.6.10 tarball'u (SHA-256) + ExchangeOnlineManagement 3.11.1 nupkg'si (PSGallery SHA-512); kök olmayan kullanıcı (`app`), `HEALTHCHECK` = `skymail-exchange-worker healthcheck`. CI imajı itmeden derler, modülün ve PowerShell'in sürümünü ve `prova`'nın girdi denetimini koşar.
+
+| Değişken | Gerekli | Açıklama |
+|---|---|---|
+| `EXCHANGE_WORKER_MODE` | evet | `exo` (Exchange Online) ya da `fake` (bellek içi takma ad kümesi; sandbox ve CI). `fake`'te `exchange-fail-<neden>.…@` biçimli adres o kalıcı nedenle düşer (neden tireli yazılır, ör. `exchange-fail-address-in-use.x@`), ekranda hata göstermek için. |
+| `EXCHANGE_MAILBOX` | evet | Değiştirilen tek kutu (`info@yildizskylab.com`); komutta yok. Takma adların alan adı da buradan. |
+| `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_VHOST`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | host, kullanıcı, parola | İşçinin kullanıcısı (`skymail-exchange`): configure yok, write `skymail.events` ve `skymail-exchange.retry`, read `skymail.exchange`. Port 5672, vhost `skylab` varsayılan. |
+| `SKYMAIL_API_URL` | evet | SkyMail arka ucunun Docker ağındaki adresi (`http://<skymail-backend Swarm servis adı>:3000`); komutun kaydı buradan okunur. |
+| `KEYCLOAK_REALM_URL` | evet | Realm'in genel adresi (`https://e.yildizskylab.com/realms/e-skylab`, sandbox `…/e-skylab-sandbox`); token ucu `…/protocol/openid-connect/token`. |
+| `KEYCLOAK_CLIENT_ID` | hayır | İşçinin istemcisi; boşken `skymail-exchange-worker`. |
+| `KEYCLOAK_CLIENT_SECRET` | evet | İstemcinin sırrı (OpenBao referansı). Token yalnız bellekte, süresinden 30 sn önceye dek; pwsh'ye geçmez. |
+| `EXO_APP_ID`, `EXO_ORGANIZATION` | `exo`'da | Entra uygulaması `skylab-skymail-exchange`'in kimliği ve kiracının birincil `.onmicrosoft.com` alan adı. |
+| `EXO_CLIENT_CERT`, `EXO_CLIENT_KEY` | `exo`'da | Uygulamanın sertifikası ve özel anahtarı (PEM ya da PEM/DER'in base64'ü; PKCS #8 ya da #1). OpenBao referansı; Graph anahtarından ayrı yol. Anahtar sertifikanın değilse işçi başlamaz. |
+| `EXCHANGE_WORKER_PORT` | hayır | `/healthz` ve `/metrics` portu (3001). |
+| `PWSH_PATH`, `EXCHANGE_SCRIPT` | hayır | İmajın `pwsh`'ı ve betiği; testler için. |
+
+### `prova` (kurulum sihirbazı 09)
+
+İmaj ve gerçek kimliklerle, işçinin yapması gerekeni yapıp fazlasını yapamadığını ölçer:
+
+```bash
+cat sertifika.pem anahtar.pem | docker run --rm -i \
+  -e EXO_APP_ID -e EXO_ORGANIZATION -e EXCHANGE_MAILBOX -e PROVA_OTHER_MAILBOX \
+  ghcr.io/skylab-kulubu/skymail-exchange-worker:sandbox prova
+```
+
+- **Girdi:** ortamda `EXO_APP_ID`, `EXO_ORGANIZATION`, `EXCHANGE_MAILBOX` (info@) ve `PROVA_OTHER_MAILBOX` (kiracıda başka bir kutu); stdin'de sertifika ve özel anahtar, PEM blokları, sıra serbest (en çok 64 KiB). Sertifika ve anahtar ortamdan ya da argv'den alınmaz.
+- **Adımlar:** `baglanti` (oturum), `kapsam_disi_yazma` (öbür kutuya etkisiz yazma, kendi birincil adresi `SMTP:` ile eklenir: `forbidden` ya da `mailbox_not_found` beklenir), `izinsiz_parametre` (var olmayan rastgele bir kimlikte `-DisplayName`: `parameter_not_found` beklenir; Exchange'e ulaşırsa `parametre_acik`), `takma_ad_ekle` (rastgele `skymail-prova-<10 hex>@<alan adı>`), `ekle_tekrar` (aynısı yeniden: `zaten` ya da `sinyalsiz` GEÇTİ, hata = idempotent değil), `takma_ad_kaldir` (eklendiyse her durumda), `kaldir_tekrar`. Sonra `PROVA idempotent EVET|HAYIR|OLCULEMEDI`.
+- **Çıktı (stdout):** adım başına `PROVA <adım> GECTI|KALDI <sınıf>`, ulaşılmayan adım `KALDI atlandi`, girdi hatasında önce `PROVA girdi KALDI eksik_degisken|sertifika`; son satır `PROVA: GEÇTİ` ya da `PROVA: KALDI`. Çıkış kodu 0 yalnız hepsi geçince. Hiçbir satırda adres yok; stderr yalnız eksik değişkenin adını söyler.
 
 ## Lisans
 
