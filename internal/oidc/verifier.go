@@ -7,9 +7,11 @@
 // when the token has one), Keycloak's token type Bearer and a canonical
 // UUID subject. No call to Keycloak is made per request: its userinfo is not
 // asked, so Keycloak being down stops no token signed with a key already
-// held. A token stays good until its exp (Keycloak's access tokens live 300
-// seconds); a closed session's tokens are cut short by the products'
-// back-channel logout and access gates, not here.
+// held, for KeysMaxStale (an hour) after the keys were last read. A token
+// stays good until its exp (Keycloak's access tokens live 300 seconds); a
+// closed session's tokens are cut short by the products' access gates and
+// back-channel logout, where they have them, not here. IssuerCheck compares
+// the configured issuer with the realm's discovery document at start.
 //
 // The audience, the client (azp, client_id) and the roles are the caller's
 // to judge, from Claims: each service has its own rules and log lines.

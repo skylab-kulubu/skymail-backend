@@ -28,8 +28,13 @@ const (
 	// are read again, so a key Keycloak dropped stops being trusted. Until
 	// the new read ends the old keys still answer, and if it fails they go
 	// on answering: a Keycloak that cannot be reached does not stop tokens
-	// signed with a key already held.
+	// signed with a key already held, for KeysMaxStale.
 	KeysMaxAge = 10 * time.Minute
+	// KeysMaxStale bounds that trust: keys last read longer ago than this
+	// answer only once read again. While the realm cannot be reached past
+	// it, every token gets ErrKeysUnavailable (503). An hour, as Microsoft
+	// Entra's last-known-good keys.
+	KeysMaxStale = time.Hour
 	// KeysMinRefresh bounds the fetches: at most one in this long, whatever
 	// the tokens name. A key Keycloak just rotated in is found on the first
 	// fetch after it; a stream of made-up key ids, or a Keycloak that is
@@ -73,18 +78,24 @@ func newKeySet(url string, client *http.Client, now func() time.Time, onError fu
 }
 
 // key is the key kid names. ErrKeysUnavailable when the keys could not be
-// read and none is held for kid; ErrInvalidToken when they were read and kid
-// is not among them.
+// read and none is held for kid (or the one held is past KeysMaxStale);
+// ErrInvalidToken when they were read and kid is not among them.
 func (s *KeySet) key(ctx context.Context, kid string) (signingKey, error) {
 	s.mu.Lock()
 	now := s.now()
 	if key, ok := s.keys[kid]; ok {
-		if now.Sub(s.fetchedAt) >= KeysMaxAge {
-			// Old keys answer while they are read again in the background.
-			s.startLocked(now)
+		age := now.Sub(s.fetchedAt)
+		if age < KeysMaxStale {
+			if age >= KeysMaxAge {
+				// Old keys answer while they are read again in the
+				// background.
+				s.startLocked(now)
+			}
+			s.mu.Unlock()
+			return key, nil
 		}
-		s.mu.Unlock()
-		return key, nil
+		// Past KeysMaxStale the key answers only once read again: wait for
+		// the read, as for a kid not held.
 	}
 	done := s.startLocked(now)
 	if done == nil {
@@ -101,7 +112,7 @@ func (s *KeySet) key(ctx context.Context, kid string) (signingKey, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if key, ok := s.keys[kid]; ok {
+	if key, ok := s.keys[kid]; ok && s.now().Sub(s.fetchedAt) < KeysMaxStale {
 		return key, nil
 	}
 	return signingKey{}, s.missingLocked()
