@@ -17,6 +17,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 )
 
@@ -110,7 +111,11 @@ func (h *Send) Create(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	own, err := ownAddress(c)
+	scope, err := scopeOf(c)
+	if err != nil {
+		return err
+	}
+	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
 	}
@@ -133,12 +138,12 @@ func (h *Send) Create(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	p, err := send.Prepare(m, files, own, h.service.Limits())
+	p, err := h.prepare(scope, m, files, own)
 	if err != nil {
 		return err
 	}
 	caller, _ := middlewares.CallerOf(c)
-	rec, replayed, err := h.service.Send(c.Context(), sub, caller.FullName, key, p)
+	rec, replayed, err := h.service.Send(c.Context(), sub, caller.FullName, key, p.Team(send.KindNew, 0))
 	if err != nil {
 		return err
 	}
@@ -147,6 +152,48 @@ func (h *Send) Create(c fiber.Ctx) error {
 	}
 	noStore(c)
 	return c.Status(fiber.StatusAccepted).JSON(rec)
+}
+
+// own is the caller's active club address a send of theirs may be from:
+// in their own view, the one that opened it; in the team's (ticket 18),
+// the one they have, "" when they have none (they send as info@).
+func (h *Send) own(c fiber.Ctx, scope mail.Scope, sub string) (string, error) {
+	if !scope.Team {
+		return ownAddress(c)
+	}
+	address, err := h.messages.ActiveAddress(c.Context(), sub)
+	if errors.Is(err, mail.ErrNoActiveAddress) {
+		return "", nil
+	}
+	return address, err
+}
+
+// responseFrom is what a reply or a forward of orig in scope's view is
+// from unless it says (SPEC §7.1: the address the message came to): the
+// caller's own address; in the team's, the caller's own active address when
+// the message came to it (To or Cc, a plus tag too), info@ otherwise.
+func (h *Send) responseFrom(scope mail.Scope, own string, orig graph.Message) string {
+	if !scope.Team {
+		return own
+	}
+	if own != "" {
+		mailbox := h.service.Mailbox()
+		for _, r := range slices.Concat(orig.ToRecipients, orig.CcRecipients) {
+			if reader.ClubAddress(mailbox, strings.ToLower(strings.TrimSpace(r.EmailAddress.Address))) == strings.ToLower(own) {
+				return own
+			}
+		}
+	}
+	return h.service.Mailbox()
+}
+
+// prepare checks m and files for a send from scope's view: from the
+// caller's own address (own), or in the team's also as info@.
+func (h *Send) prepare(scope mail.Scope, m send.Message, files []send.File, own string) (send.Prepared, error) {
+	if scope.Team {
+		return send.PrepareTeam(m, files, own, h.service.Mailbox(), h.service.Limits())
+	}
+	return send.Prepare(m, files, own, h.service.Limits())
 }
 
 // SendRequest is the message of POST /v1/me/messages (the documentation's
@@ -323,6 +370,10 @@ type ReplyRequest = send.ResponseMessage
 // The modes of GET /v1/me/messages/{id}/compose, as the routes name them.
 var responseKinds = map[string]string{"reply": graph.Reply, "reply-all": graph.ReplyAll, "forward": graph.Forward}
 
+// responseAudit are the kinds of a reply or a forward as the audit log
+// names them.
+var responseAudit = map[string]string{graph.Reply: send.KindReply, graph.ReplyAll: send.KindReplyAll, graph.Forward: send.KindForward}
+
 var errBadComposeQuery = apperrors.New("mail.bad_query", "mode is reply, reply-all or forward.", fiber.StatusBadRequest)
 
 // Reply godoc
@@ -413,11 +464,11 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 	if err != nil {
 		return err
 	}
-	own, err := ownAddress(c)
+	scope, err := scopeOf(c)
 	if err != nil {
 		return err
 	}
-	scope, err := scopeOf(c)
+	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
 	}
@@ -455,8 +506,9 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 	if err != nil {
 		return err
 	}
-	to, cc, subject := send.Defaults(kind, orig, own, h.service.Mailbox())
-	p, err := send.Prepare(rm.Merge(send.Compose{From: own, To: to, Cc: cc, Subject: subject}), files, own, h.service.Limits())
+	from := h.responseFrom(scope, own, orig)
+	to, cc, subject := send.Defaults(kind, orig, from, h.service.Mailbox())
+	p, err := h.prepare(scope, rm.Merge(send.Compose{From: from, To: to, Cc: cc, Subject: subject}), files, own)
 	if err != nil {
 		return err
 	}
@@ -470,7 +522,7 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 		}
 	}
 	caller, _ := middlewares.CallerOf(c)
-	rec, replayed, err := h.service.Respond(c.Context(), sub, caller.FullName, key, p.For(r), r)
+	rec, replayed, err := h.service.Respond(c.Context(), sub, caller.FullName, key, p.For(r).Team(responseAudit[kind], id), r)
 	if err != nil {
 		return err
 	}
@@ -499,11 +551,15 @@ func (h *Send) respond(c fiber.Ctx, kind string) error {
 //	@Failure		503		{object}	apperrors.Problem	"server.service_unavailable"
 //	@Router			/v1/me/messages/{id}/compose [get]
 func (h *Send) Compose(c fiber.Ctx) error {
-	own, err := ownAddress(c)
+	scope, err := scopeOf(c)
 	if err != nil {
 		return err
 	}
-	scope, err := scopeOf(c)
+	sub, err := actor(c)
+	if err != nil {
+		return err
+	}
+	own, err := h.own(c, scope, sub)
 	if err != nil {
 		return err
 	}
@@ -523,8 +579,9 @@ func (h *Send) Compose(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	out := send.Compose{From: own, Attachments: []send.CarriedAttachment{}}
-	out.To, out.Cc, out.Subject = send.Defaults(kind, orig, own, h.service.Mailbox())
+	from := h.responseFrom(scope, own, orig)
+	out := send.Compose{From: from, Attachments: []send.CarriedAttachment{}}
+	out.To, out.Cc, out.Subject = send.Defaults(kind, orig, from, h.service.Mailbox())
 	if kind == graph.Forward {
 		out.Attachments = send.Carryable(attachments)
 	}

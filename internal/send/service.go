@@ -215,6 +215,10 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	// Graph's part runs to its end whatever the client does.
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
 	defer cancel()
+	// As info@ the From carries no person's name: the mailbox's own shows.
+	if p.asMailbox {
+		name = ""
+	}
 	from := graph.Recipient{EmailAddress: graph.EmailAddress{Name: displayName(name), Address: p.From}}
 	var draftID string
 	switch {
@@ -283,13 +287,16 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 
 	// The address may have been released while the draft was written:
 	// nothing goes out from an address that is no longer the sender's.
-	var active bool
-	if err := s.record(ctx, func(ctx context.Context) error {
-		var err error
-		active, err = s.store.StillActive(ctx, rec.ID, p.From)
-		return err
-	}); err != nil {
-		return s.fail(ctx, rec, drop, err)
+	// info@ itself is nobody's address: always the team's.
+	active := p.asMailbox
+	if !active {
+		if err := s.record(ctx, func(ctx context.Context) error {
+			var err error
+			active, err = s.store.StillActive(ctx, rec.ID, p.From)
+			return err
+		}); err != nil {
+			return s.fail(ctx, rec, drop, err)
+		}
 	}
 	if !active {
 		return s.fail(ctx, rec, drop, errAddressGone)

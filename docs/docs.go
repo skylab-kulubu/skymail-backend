@@ -168,6 +168,33 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "handlers.AssignmentRequest": {
+                "properties": {
+                    "addresses": {
+                        "example": [
+                            "kagan.kivanc@yildizskylab.com"
+                        ],
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.AssignmentResponse": {
+                "properties": {
+                    "assigned_to": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Assignee"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    }
+                },
+                "type": "object"
+            },
             "handlers.AttachmentInfo": {
                 "properties": {
                     "content_type": {
@@ -254,6 +281,14 @@ const docTemplate = `{
             },
             "handlers.MessageDetail": {
                 "properties": {
+                    "assigned_to": {
+                        "description": "AssignedTo (the team's view): whom it was given to (\"Atanan: X\").",
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Assignee"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "attachments": {
                         "items": {
                             "$ref": "#/components/schemas/handlers.AttachmentInfo"
@@ -285,6 +320,15 @@ const docTemplate = `{
                     },
                     "has_attachments": {
                         "type": "boolean"
+                    },
+                    "hint": {
+                        "description": "Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
+                        "enum": [
+                            "bcc",
+                            "released_address",
+                            "info"
+                        ],
+                        "type": "string"
                     },
                     "html": {
                         "description": "HTML is the body made safe on the server (SPEC §6.6). Its cid: images\npoint at this API's attachment path (?inline=1); a remote image has\nno src, only data-skymail-remote-src, this API's proxy path, which\nthe page puts in src when the reader asks for the images. Every path\nstarts with /v1/: the page's server maps it to its own.",
@@ -363,6 +407,19 @@ const docTemplate = `{
                     "writable": {
                         "description": "Writable: the reader may act on it (reply, forward, states): in\ntheir own view, never in DK's reading of someone else's\n(mail.Scope.Writable).",
                         "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.ReassignRequest": {
+                "properties": {
+                    "from_sub": {
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    },
+                    "to_sub": {
+                        "example": "0b7d3c1a-2e4f-4a6b-8c9d-0e1f2a3b4c5d",
+                        "type": "string"
                     }
                 },
                 "type": "object"
@@ -549,6 +606,18 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "mail.Assignee": {
+                "properties": {
+                    "address": {
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "assigned_at": {
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "mail.Counts": {
                 "properties": {
                     "archive": {
@@ -577,6 +646,14 @@ const docTemplate = `{
             },
             "mail.Message": {
                 "properties": {
+                    "assigned_to": {
+                        "description": "AssignedTo (the team's view): whom it was given to (\"Atanan: X\").",
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Assignee"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "bcc": {
                         "description": "Bcc is shown only to the person who sent the message, in their own\nview.",
                         "items": {
@@ -597,6 +674,15 @@ const docTemplate = `{
                     },
                     "has_attachments": {
                         "type": "boolean"
+                    },
+                    "hint": {
+                        "description": "Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
+                        "enum": [
+                            "bcc",
+                            "released_address",
+                            "info"
+                        ],
+                        "type": "string"
                     },
                     "id": {
                         "example": 42,
@@ -680,6 +766,20 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "mail.Reassignment": {
+                "properties": {
+                    "assigned": {
+                        "description": "Assigned is how many messages it gave (one the successor had already\nis not counted).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "id": {
+                        "example": 3,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "mail.State": {
                 "properties": {
                     "archived": {
@@ -698,6 +798,35 @@ const docTemplate = `{
                     },
                     "trashed": {
                         "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.TeamCounts": {
+                "properties": {
+                    "archive": {
+                        "type": "integer"
+                    },
+                    "assigned": {
+                        "type": "integer"
+                    },
+                    "drafts": {
+                        "type": "integer"
+                    },
+                    "junk": {
+                        "type": "integer"
+                    },
+                    "open": {
+                        "type": "integer"
+                    },
+                    "sent": {
+                        "type": "integer"
+                    },
+                    "starred": {
+                        "type": "integer"
+                    },
+                    "trash": {
+                        "type": "integer"
                     }
                 },
                 "type": "object"
@@ -749,6 +878,14 @@ const docTemplate = `{
             },
             "mail.ThreadSummary": {
                 "properties": {
+                    "assigned_to": {
+                        "description": "AssignedTo (the team's view): the addresses its messages were given\nto.",
+                        "items": {
+                            "type": "string"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
                     "from": {
                         "$ref": "#/components/schemas/mail.Address"
                     },
@@ -5853,6 +5990,1791 @@ const docTemplate = `{
                 ]
             }
         },
+        "/v1/team/counts": {
+            "get": {
+                "description": "The unread conversations of each of the team's views: the badges. The state is the team's, one for all of YK. Needs skymail:manage or skymail:read.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.TeamCounts"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "The team's unread counts",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages": {
+            "post": {
+                "description": "As POST /v1/me/messages, from \"info@ / Sahipsiz\": from is info@ (also when left out) or the caller's own active club address; anything else, a plus tag or a display name included, is 403 mail.from_not_allowed. As info@ the From carries no person's name (the mailbox's own shows) and no club address is checked; it needs no address of the caller's. Everything else is a new message's: Idempotency-Key, the caller's own limits (a send as info@ is theirs too) and the mailbox's (429 mail.rate_limited, mail.mailbox_rate_limited), one send at a time, the sizes, the attachments, the from check after the send (the reader). A send as info@ is written to the audit log (mail.team_sent) and its sent copy is in the team's sent view. Poll it with GET /v1/team/sends/{id}. Needs skymail:manage (DK: 403).",
+                "parameters": [
+                    {
+                        "description": "One per message: the same key again answers the first send",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.SendRequest",
+                                        "summary": "message",
+                                        "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_message, mail.no_recipients, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.too_many_attachments, mail.attachment_blocked, mail.bad_attachment, mail.idempotency_key_required"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed, mail.no_active_address"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_as_denied, mail.send_in_progress"
+                    },
+                    "413": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.too_large, mail.body_too_large"
+                    },
+                    "415": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.unsupported_media_type"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.idempotency_key_reused"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    },
+                    "502": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_failed"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.graph_busy"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Send a new message from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/batch": {
+            "post": {
+                "description": "As POST /v1/me/messages/batch, in the team's view: one change for the messages and conversations listed, at most 500 ids, all or nothing. Each message trashed is written to the audit log. Needs skymail:manage.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.BatchRequest",
+                                        "summary": "body",
+                                        "description": "The change and the ids"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The change and the ids",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.BatchResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_batch"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Change the team's state of many messages",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}": {
+            "get": {
+                "description": "The message with its body, made safe on the server, as GET /v1/me/messages/{id}; with hint and assigned_to as in the conversation. Opening does not mark it read (POST …/read does, for all of YK). 404 for a message the team does not see. Needs skymail:manage, or skymail:read (DK; written to the audit log before it is served, mail.message_opened).",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.MessageDetail"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A message of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/assign": {
+            "post": {
+                "description": "Gives the message to the owners of one or more active club addresses (SPEC §8): it is in their \"Benim postalarım\" from now on (via assigned, unless they saw it already), a reply to it reaches them too, and the team sees \"Atanan: \u003caddress\u003e\" (assigned_to) and finds it under assigned instead of open. Giving it again to someone who has it changes nothing. All or nothing: an address that is not an active club address (none, pending, released) is 409 mail.assignee_not_active (params.address). Each new assignment is written to the audit log (mail.assigned: who, when, which message, to whom). A message the team does not see: 404. Needs skymail:manage (DK: 403).",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                        "summary": "body",
+                                        "description": "The addresses"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The addresses",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.AssignmentResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_assignment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.assignee_not_active"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Give a message of the team's to people",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/attachments/{aid}": {
+            "get": {
+                "description": "As GET /v1/me/messages/{id}/attachments/{aid}, of a message the team sees. Needs skymail:manage, or skymail:read (DK; written to the audit log before it is served, mail.attachment_opened).",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Attachment id",
+                        "in": "path",
+                        "name": "aid",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "1: show an image in the page",
+                        "in": "query",
+                        "name": "inline",
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.attachment_not_found"
+                    },
+                    "503": {
+                        "content": {
+                            "application/octet-stream": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Service Unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "An attachment of the team's message",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/compose": {
+            "get": {
+                "description": "As GET /v1/me/messages/{id}/compose, of a message the team sees: from info@, the recipients without info@, the subject, a forward's attachments. Nothing is written. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "reply, reply-all or forward",
+                        "in": "query",
+                        "name": "mode",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "reply",
+                                "reply-all",
+                                "forward"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Compose"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.original_gone"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "What a reply or a forward from the team's mailbox is sent with",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/forward": {
+            "post": {
+                "description": "As POST /v1/me/messages/{id}/forward, of a message the team sees, from info@ by default or the caller's own active club address. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "One per message",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "message",
+                                        "description": "The forward (to is required)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The forward (to is required)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.no_recipients, mail.attachment_blocked, mail.bad_attachment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Forward from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/remote-images/{n}": {
+            "get": {
+                "description": "As GET /v1/me/messages/{id}/remote-images/{n}, of a message the team sees. Needs skymail:manage, or skymail:read (DK; written to the audit log before it is fetched, mail.remote_image_opened).",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Index in remote_images",
+                        "in": "path",
+                        "name": "n",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "type": "file"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "image/png": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found, mail.image_unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A remote image of the team's message, through SkyMail",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/reply": {
+            "post": {
+                "description": "As POST /v1/me/messages/{id}/reply, to a message the team sees (anyone else's or one that does not exist: 404 mail.not_found), from info@ by default (SPEC §7.1: the address it came to) or the caller's own active club address. The defaults leave info@ (and the from) out of the recipients. A reply as info@ is written to the audit log (mail.team_sent, kind reply, the message). Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "One per message",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "message",
+                                        "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.original_gone, mail.send_in_progress"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.rate_limited, mail.mailbox_rate_limited"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Reply from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/reply-all": {
+            "post": {
+                "description": "As POST /v1/team/messages/{id}/reply, through Graph's createReplyAll (the defaults of POST /v1/me/messages/{id}/reply-all, info@ left out). Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "One per message",
+                        "in": "header",
+                        "name": "Idempotency-Key",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                        "summary": "message",
+                                        "description": "The reply"
+                                    }
+                                ]
+                            }
+                        },
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object"
+                            }
+                        }
+                    },
+                    "description": "The reply",
+                    "required": true
+                },
+                "responses": {
+                    "202": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "Accepted"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.from_not_allowed"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Too Many Requests"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Reply to all from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/unassign": {
+            "post": {
+                "description": "Takes the conversation's assignment back from the addresses: the assignment the message carries, the one it came from when a reply took it over (its origin), and every one replies took over from that origin. The person loses each of those messages from their \"Benim postalarım\" (with their state of it) unless they see it for another reason (they were a recipient), and later replies no longer reach them. An address it was not given to changes nothing. Each one taken back is written to the audit log (mail.unassigned: origin_message when it was not this message, inherited_messages). A message the team does not see: 404. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                        "summary": "body",
+                                        "description": "The addresses"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The addresses",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.AssignmentResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_assignment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Take a message of the team's back",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/messages/{id}/{action}": {
+            "post": {
+                "description": "read, unread, star, unstar, archive, unarchive, trash, restore, as POST /v1/me/messages/{id}/{action}, but the state is the team's: one for all of YK (SPEC §6.4, as Outlook's shared mailbox and Front's team inbox), who changed it last kept. info@'s own state in Exchange never changes. Trashing is written to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage (DK: 403).",
+                "parameters": [
+                    {
+                        "description": "Message id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "The change",
+                        "in": "path",
+                        "name": "action",
+                        "required": true,
+                        "schema": {
+                            "enum": [
+                                "read",
+                                "unread",
+                                "star",
+                                "unstar",
+                                "archive",
+                                "unarchive",
+                                "trash",
+                                "restore"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Message"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Change the team's state of a message",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/reassign": {
+            "post": {
+                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage.",
+                "requestBody": {
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "oneOf": [
+                                    {
+                                        "type": "object"
+                                    },
+                                    {
+                                        "$ref": "#/components/schemas/handlers.ReassignRequest",
+                                        "summary": "body",
+                                        "description": "The leaver and the successor"
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "description": "The leaver and the successor",
+                    "required": true
+                },
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Reassignment"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_reassignment"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.person_not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.person_still_active, mail.assignee_not_active"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Give a leaver's mail to a successor",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/reassign/{id}/revoke": {
+            "post": {
+                "description": "Takes back exactly the assignments of the reassignment (POST /v1/team/reassign): the successor no longer sees those messages, unless they see them for another reason (a recipient, another assignment). 404 mail.reassignment_not_found when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked, with the messages). Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Reassignment id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.reassignment_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Take a leaver's mail back from the successor",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/search": {
+            "get": {
+                "description": "GET /v1/me/search over \"info@ / Sahipsiz\": only the messages the team sees; Bcc lists are not searched. Without view every view but junk and the trash; source and the list's filters apply. Needs skymail:manage, or skymail:read (DK; each search written to the audit log first, mail.searched).",
+                "parameters": [
+                    {
+                        "description": "Text searched for",
+                        "in": "query",
+                        "name": "q",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only this view",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "enum": [
+                                "open",
+                                "assigned",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only what came to info@, or to nobody",
+                        "in": "query",
+                        "name": "source",
+                        "schema": {
+                            "enum": [
+                                "info",
+                                "unowned"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only unread",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only starred",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_search, mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Search the team's mail",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/sends": {
+            "get": {
+                "description": "The caller's own sends, as GET /v1/me/sends (as info@ and from their own address alike), for a YK member who may have no address of their own. Never anyone else's. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Comma-separated states",
+                        "in": "query",
+                        "name": "state",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Sends per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.SendPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "My sends, from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/sends/{id}": {
+            "get": {
+                "description": "As GET /v1/me/sends/{id}: poll a send made from the team's mailbox. Someone else's is 404. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Send id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/send.Send"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.send_not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "One of my sends, from the team's mailbox",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
         "/v1/team/signature": {
             "get": {
                 "description": "info@'s signature, as kept: the composer puts it in the body when it writes from info@ (ticket 18). skymail:manage (bütün YK) or skymail:read (DK, read only).",
@@ -5970,6 +7892,285 @@ const docTemplate = `{
                 "summary": "Set the team's signature",
                 "tags": [
                     "Signatures"
+                ]
+            }
+        },
+        "/v1/team/threads": {
+            "get": {
+                "description": "A page of \"info@ / Sahipsiz\"'s conversations in a view, newest first, as GET /v1/me/threads lists a person's: a conversation is in the view when one of the messages the team sees in it is, its row worked out from those alone. Views: open (default: what came to info@ or to nobody, not given to anyone, archived, junk or in the trash), assigned (given to someone, not archived or trashed), starred, sent (sent as info@), drafts (empty), archive, junk, trash. source narrows to what came to info@ (info: to it, sent as it, or a reply in its conversation) or to nobody (unowned: a Bcc, a released address, no address). assigned_to lists the addresses its messages were given to. The filters of the list apply. The state is the team's, one for all of YK. Needs skymail:manage, or skymail:read (DK: read-only; each list is written to the audit log, mail.threads_listed; messages hidden by emptying the team's trash are listed in its trash, marked hidden).",
+                "parameters": [
+                    {
+                        "description": "View",
+                        "in": "query",
+                        "name": "view",
+                        "schema": {
+                            "default": "open",
+                            "enum": [
+                                "open",
+                                "assigned",
+                                "starred",
+                                "sent",
+                                "drafts",
+                                "archive",
+                                "junk",
+                                "trash"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only what came to info@, or to nobody",
+                        "in": "query",
+                        "name": "source",
+                        "schema": {
+                            "enum": [
+                                "info",
+                                "unowned"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Only conversations with an unread message",
+                        "in": "query",
+                        "name": "unread",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a starred message",
+                        "in": "query",
+                        "name": "starred",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Only with a message with attachments",
+                        "in": "query",
+                        "name": "has_attachments",
+                        "schema": {
+                            "type": "boolean"
+                        }
+                    },
+                    {
+                        "description": "Sender's name or address, or part of it",
+                        "in": "query",
+                        "name": "from",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "A To or Cc recipient's name or address, or part of it",
+                        "in": "query",
+                        "name": "to",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "From this date (Turkey) or time on",
+                        "example": "2026-12-01",
+                        "in": "query",
+                        "name": "after",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Before this date (Turkey) or time",
+                        "example": "2026-12-04",
+                        "in": "query",
+                        "name": "before",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Conversations per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.ThreadPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "The team's conversations",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/threads/{id}": {
+            "get": {
+                "description": "The messages the team sees in the conversation, oldest first, without their bodies, as GET /v1/me/threads/{id}. Each message has its hint (bcc: info@ was a Bcc; released_address: it came to an address nobody had then; info: it came to info@) and assigned_to (whom it was given to); never via, and a Bcc list only to the YK member who sent it through SkyMail. writable: true for YK, false for DK. Opening changes no state. Needs skymail:manage, or skymail:read (DK; written to the audit log, mail.thread_opened).",
+                "parameters": [
+                    {
+                        "description": "Conversation id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.Thread"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.not_found"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "A conversation of the team's",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/trash/empty": {
+            "post": {
+                "description": "Hides every message in the team's trash from the team's view for good, for all of YK (SPEC §6.4): it stays in info@ and in every other view. DK still sees it in the team's trash, marked hidden. Written to the audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.EmptyTrashResponse"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Empty the team's trash",
+                "tags": [
+                    "Team"
                 ]
             }
         }

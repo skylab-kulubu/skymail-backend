@@ -28,6 +28,8 @@ import (
 var (
 	errBadQuery = apperrors.New("mail.bad_query",
 		"view is one of inbox, starred, sent, drafts, archive, junk, trash; unread, starred and has_attachments are true or false; from and to at most 200 bytes; after and before a date (2026-12-03, Turkey) or an RFC 3339 time; page from 1, page_size 1 to 100.", fiber.StatusBadRequest)
+	errBadTeamQuery = apperrors.New("mail.bad_query",
+		"view is one of open, assigned, starred, sent, drafts, archive, junk, trash; source info or unowned; unread, starred and has_attachments are true or false; from and to at most 200 bytes; after and before a date (2026-12-03, Turkey) or an RFC 3339 time; page from 1, page_size 1 to 100.", fiber.StatusBadRequest)
 	errBadSearch = apperrors.New("mail.bad_search",
 		"q is the text searched for: 1 to 500 bytes.", fiber.StatusBadRequest)
 	errBadBatch = apperrors.New("mail.bad_batch",
@@ -177,16 +179,35 @@ func queryInt(c fiber.Ctx, name string, def, max int) (int, error) {
 	return n, nil
 }
 
-// filter reads a list's or a search's query; folder is the view when none
-// is given.
-func filter(c fiber.Ctx, folder string) (mail.Filter, int, int, error) {
+// filter reads a list's or a search's query in scope's view; folder is
+// the view when none is given.
+func filter(c fiber.Ctx, scope mail.Scope, folder string) (mail.Filter, int, int, error) {
 	f := mail.Filter{Folder: folder}
+	folders, bad := mail.PersonFolders, errBadQuery
+	if scope.Team {
+		folders, bad = mail.TeamFolders, errBadTeamQuery
+		switch source := strings.TrimSpace(c.Query("source")); source {
+		case "", mail.SourceInfo, mail.SourceUnowned:
+			f.Source = source
+		default:
+			return f, 0, 0, bad
+		}
+	}
 	if v := strings.TrimSpace(c.Query("view")); v != "" {
-		if !slices.Contains(mail.PersonFolders, v) {
-			return f, 0, 0, errBadQuery
+		if !slices.Contains(folders, v) {
+			return f, 0, 0, bad
 		}
 		f.Folder = v
 	}
+	f, page, size, err := filterQuery(c, f)
+	if errors.Is(err, errBadQuery) {
+		err = bad
+	}
+	return f, page, size, err
+}
+
+// filterQuery reads the filters, the page and its size into f.
+func filterQuery(c fiber.Ctx, f mail.Filter) (mail.Filter, int, int, error) {
 	var err error
 	if f.Unread, err = queryBool(c, "unread"); err != nil {
 		return f, 0, 0, err
@@ -222,6 +243,9 @@ func filter(c fiber.Ctx, folder string) (mail.Filter, int, int, error) {
 // folder, the page, the filters set and the text searched for.
 func filterDetails(f mail.Filter, page, size int) map[string]any {
 	d := map[string]any{"folder": f.Folder, "page": page, "page_size": size}
+	if f.Source != "" {
+		d["source"] = f.Source
+	}
 	if f.Query != "" {
 		d["q"] = f.Query
 	}
@@ -257,7 +281,11 @@ func (h *Mail) threads(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	f, page, size, err := filter(c, mail.FolderInbox)
+	folder := mail.FolderInbox
+	if scope.Team {
+		folder = mail.FolderOpen
+	}
+	f, page, size, err := filter(c, scope, folder)
 	if err != nil {
 		return err
 	}
@@ -331,7 +359,7 @@ func (h *Mail) search(c fiber.Ctx) error {
 	if q == "" || len(q) > 500 {
 		return errBadSearch
 	}
-	f, page, size, err := filter(c, mail.FolderAll)
+	f, page, size, err := filter(c, scope, mail.FolderAll)
 	if err != nil {
 		return err
 	}
@@ -400,9 +428,9 @@ func (h *Mail) Search(c fiber.Ctx) error { return h.search(c) }
 func (h *Mail) PersonSearch(c fiber.Ctx) error { return h.search(c) }
 
 // opened writes DK's opening of target to the audit log; the caller's own
-// reading is not logged.
+// reading, and YK's of the team's view, is not logged.
 func (h *Mail) opened(c fiber.Ctx, scope mail.Scope, action, target string, details map[string]any) error {
-	if scope.Own {
+	if !scope.Audited() {
 		return nil
 	}
 	who, err := actor(c)
@@ -1017,6 +1045,14 @@ func (h *Mail) Counts(c fiber.Ctx) error {
 	scope, err := scopeOf(c)
 	if err != nil {
 		return err
+	}
+	if scope.Team {
+		counts, err := h.store.TeamCounts(c.Context(), scope)
+		if err != nil {
+			return err
+		}
+		noStore(c)
+		return c.JSON(counts)
 	}
 	counts, err := h.store.Counts(c.Context(), scope)
 	if err != nil {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 )
 
@@ -270,10 +272,12 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			break
 		}
 	}
+	var parentID string
 	for _, id := range parentIDs {
 		if _, ok := threads[id]; !ok {
 			continue
 		}
+		parentID = id
 		views, err := viewsOf(ctx, tx, id)
 		if err != nil {
 			return out, err
@@ -311,6 +315,29 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			return out, err
 		}
 	}
+	// A reply to an assigned message takes its assignments over (ticket
+	// 18, as Front's and Help Scout's): the conversation stays in Assigned,
+	// and the assignees see the reply through it (via assigned), so taking
+	// the assignment back takes the reply too. Classification gave no view
+	// for an assignment (viewsOf). Only a reply the team sees: a side
+	// conversation of a person's own (from their address without info@, or
+	// to them alone) never flows to whoever the team gave the message to.
+	// A leaver's mail given to a successor also when the reply came to an
+	// address of the leaver's.
+	if parentID != "" {
+		teamSees := false
+		for _, a := range out.Result.Access {
+			teamSees = teamSees || a.View == TeamView
+		}
+		f := it.facts()
+		var recipients []string
+		for _, a := range slices.Concat(f.To, f.Cc) {
+			recipients = append(recipients, ClubAddress(mailbox, a))
+		}
+		if err := inheritAssignments(ctx, tx, out.MessageID, parentID, teamSees, recipients); err != nil {
+			return out, err
+		}
+	}
 	// SkyMail's own send: its sent copy went from the address asked for,
 	// or it is the alarm. The first sent copy decides; the send's state
 	// says it from now on (a send Graph gave no clear answer to, or one cut
@@ -331,6 +358,76 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 		}
 	}
 	return out, nil
+}
+
+// AuditAssigned is the audit log's line of an assignment (mail's too): one
+// SkyMail makes itself has no actor and says inherited.
+const AuditAssigned = "mail.assigned"
+
+// LiveAssignment is an assignment (g) that counts: the stretch of its
+// address it was given in is still open (mail's assignments; ticket 18).
+const LiveAssignment = `EXISTS (SELECT 1 FROM address_periods ap WHERE ap.id = g.period_id AND ap.active_until IS NULL)`
+
+// AccessOpens is an access row (a) that opens its view: any but an
+// assignment's, and an assignment's while the assignment counts.
+const AccessOpens = `(a.via <> 'assigned' OR EXISTS (SELECT 1 FROM assignments g
+	WHERE g.message_id = a.message_id AND a.view = 'person:' || g.assignee_sub AND ` + LiveAssignment + `))`
+
+// inheritAssignments gives the new message id to whoever the message it
+// replies to (parent, its internetMessageId) is given to, with each
+// assignment that counts: the same address, stretch, reassignment and
+// origin (the message given, whose unassign takes it back), marked
+// inherited, and the access through it (via assigned) unless they see it
+// already. Only when the team sees the new message (teamSees); a leaver's
+// mail given to a successor also when one of the leaver's addresses that
+// is nobody's now (not pending or active, the leaver's own included) is
+// among its recipients (lower-case, ClubAddress). Each is written to the
+// audit log. The parent's assignment rows are locked first (FOR KEY SHARE):
+// an unassign at the same time waits, then sees the inherited rows, or
+// went first and there is nothing to inherit.
+func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string, teamSees bool, recipients []string) error {
+	if _, err := tx.Exec(ctx, `
+		SELECT 1 FROM assignments g JOIN messages m ON m.id = g.message_id
+		WHERE m.internet_message_id = $1 AND m.duplicate_of IS NULL
+		FOR KEY SHARE OF g`, parent); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `
+		WITH taken AS (
+			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, period_id, inherited,
+				reassignment_id, origin_message_id)
+			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, g.assigned_at, g.period_id, true,
+				g.reassignment_id, coalesce(g.origin_message_id, g.message_id)
+			FROM assignments g
+			JOIN messages m ON m.id = g.message_id
+			WHERE m.internet_message_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND `+LiveAssignment+`
+				AND ($3 OR (g.reassignment_id IS NOT NULL AND EXISTS (
+					SELECT 1 FROM reassignments r JOIN address_periods lp ON lp.owner_sub = r.from_sub
+					WHERE r.id = g.reassignment_id AND lp.address = ANY($4::text[])
+						AND NOT EXISTS (SELECT 1 FROM addresses ad
+							WHERE ad.address = lp.address AND ad.state IN ('pending', 'active')))))
+			ORDER BY g.assignee_sub, g.assigned_at DESC
+			ON CONFLICT (message_id, assignee_sub) DO NOTHING
+			RETURNING assignee_sub),
+		seen AS (
+			INSERT INTO access (message_id, view, via)
+			SELECT $1, 'person:' || assignee_sub, 'assigned' FROM taken
+			ON CONFLICT (message_id, view) DO NOTHING)
+		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, parent, teamSees, recipients)
+	if err != nil {
+		return err
+	}
+	subs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, sub := range subs {
+		if err := audit.Write(ctx, tx, audit.Entry{Actor: audit.System, Action: AuditAssigned,
+			Target: "message:" + strconv.FormatInt(id, 10), Details: map[string]any{"assignee_sub": sub, "inherited": true}}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // sentBcc are the Bcc addresses of the indexed sent copies of a message.
@@ -401,11 +498,17 @@ func knownThreads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]int6
 	return out, rows.Err()
 }
 
-// viewsOf are the views that see a message (every indexed copy of it).
+// viewsOf are the views that see a message (every indexed copy of it) for
+// a reason of their own: a person who sees it only because it was given to
+// them (via assigned) is not one. A reply reaches them only through the
+// assignment, while it counts (inheritAssignments), so taking it back takes
+// the conversation back.
 func viewsOf(ctx context.Context, tx pgx.Tx, internetMessageID string) ([]string, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT a.view FROM access a JOIN messages m ON m.id = a.message_id
+		SELECT a.view FROM access a JOIN messages m ON m.id = a.message_id
 		WHERE m.internet_message_id = $1 AND m.duplicate_of IS NULL
+		GROUP BY a.view
+		HAVING bool_or(a.view = 'team' OR a.via <> 'assigned')
 		ORDER BY a.view`, internetMessageID)
 	if err != nil {
 		return nil, err

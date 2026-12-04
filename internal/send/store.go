@@ -13,8 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 )
+
+// AuditTeamSent is the audit log's action of a send as info@ (SPEC §8):
+// target send:<id>, details its kind and the message it answers.
+const AuditTeamSent = "mail.team_sent"
 
 // The states of a send (sends.state; the migration says what each means).
 const (
@@ -183,7 +188,8 @@ type Reservation struct {
 //     ErrConcurrent, with Retry-After until it would be cut off (nothing
 //     is counted: the transaction is rolled back);
 //   - from must still be sub's active address (mail.ErrNoActiveAddress,
-//     ErrFromNotAllowed);
+//     ErrFromNotAllowed), unless it is info@ itself (the team's mailbox:
+//     the send is written to the audit log, AuditTeamSent);
 //   - recipients in the last 24 hours (a failed send reached nobody and
 //     does not count), and bytes in the last 5 minutes (a failed try
 //     counts: it was uploaded): ErrRateLimited with when it fits;
@@ -257,15 +263,19 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 			return concurrent(busySince.Add(staleAfter).Sub(now))
 		}
 
-		var address string
-		err = tx.QueryRow(ctx, `SELECT address FROM addresses WHERE owner_sub = $1 AND state = 'active' FOR SHARE`, sub).Scan(&address)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			return mail.ErrNoActiveAddress
-		case err != nil:
-			return err
-		case address != p.From:
-			return ErrFromNotAllowed
+		// As info@ (the team's mailbox, ticket 18) no address is the
+		// sender's: the route asked for skymail:manage.
+		if !p.asMailbox {
+			var address string
+			err = tx.QueryRow(ctx, `SELECT address FROM addresses WHERE owner_sub = $1 AND state = 'active' FOR SHARE`, sub).Scan(&address)
+			switch {
+			case errors.Is(err, pgx.ErrNoRows):
+				return mail.ErrNoActiveAddress
+			case err != nil:
+				return err
+			case address != p.From:
+				return ErrFromNotAllowed
+			}
 		}
 
 		if err := checkDay(ctx, tx, sub, p, limits, now); err != nil {
@@ -293,6 +303,19 @@ func (s *Store) Reserve(ctx context.Context, sub, key string, p Prepared, limits
 		}
 		if err != nil {
 			return err
+		}
+		if p.asMailbox && retry == uuid.Nil {
+			// Every send as info@ is in the audit log (SPEC §8): who, when,
+			// which send, what kind and which message it answers. No
+			// content, no recipient.
+			details := map[string]any{"kind": p.teamKind}
+			if p.teamMessage > 0 {
+				details["message_id"] = p.teamMessage
+			}
+			if err := audit.Write(ctx, tx, audit.Entry{Actor: sub, Action: AuditTeamSent,
+				Target: "send:" + out.Send.ID.String(), Details: details}); err != nil {
+				return err
+			}
 		}
 		// Graph is asked: the mailbox's minute and the uploads count it, as
 		// it goes; what its draft uploaded when it was saved was counted then.

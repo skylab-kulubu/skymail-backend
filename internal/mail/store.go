@@ -12,7 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
+	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 )
 
 // MaxPageSize bounds a page of a list; DefaultPageSize is the page without
@@ -85,10 +87,12 @@ func (s *Store) KnownPerson(ctx context.Context, sub string) (bool, error) {
 }
 
 // visible is the messages a view sees, with its state of each: by the
-// view's own access row, never a second copy, never a hidden message
+// view's own access row (an assignment's only while it counts,
+// reader.AccessOpens), never a second copy, never a hidden message
 // unless includeHidden (DK). mine marks what the view sent (a sent item it
-// sees as its own send); a copy delivered back into info@ is received, even
-// with the view's address as From. $1 is the view.
+// sees as its own send; the team's: every sent item it sees, info@ sent
+// it); a copy delivered back into info@ is received, even with the view's
+// address as From. assigned: given to someone (ticket 18). $1 is the view.
 func visible(includeHidden bool) string {
 	hidden := ` AND s.hidden_at IS NULL`
 	if includeHidden {
@@ -97,7 +101,9 @@ func visible(includeHidden bool) string {
 	return `visible AS (
 		SELECT m.id, m.thread_id, m.received_at, m.subject, m.preview, m.from_address, m.from_name,
 			m.to_recipients, m.cc_recipients, m.has_attachments, m.junk,
-			(m.direction = 'sent' AND a.via IN ('sent', 'from')) AS mine,
+			(m.direction = 'sent' AND (a.via IN ('sent', 'from') OR a.view = 'team')) AS mine,
+			a.via,
+			EXISTS (SELECT 1 FROM assignments g WHERE g.message_id = m.id AND ` + liveAssignment + `) AS assigned,
 			s.read_at IS NOT NULL AS read,
 			s.starred_at IS NOT NULL AS starred,
 			s.archived_at IS NOT NULL AS archived,
@@ -105,18 +111,21 @@ func visible(includeHidden bool) string {
 		FROM access a
 		JOIN messages m ON m.id = a.message_id
 		LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
-		WHERE a.view = $1 AND m.duplicate_of IS NULL` + hidden + `)`
+		WHERE a.view = $1 AND m.duplicate_of IS NULL AND ` + reader.AccessOpens + hidden + `)`
 }
 
 // folderWhere is which messages of visible (as v) are in a folder. A
 // conversation is in a folder when one of its messages is.
 var folderWhere = map[string]string{
-	FolderInbox:   `NOT v.mine AND NOT v.junk AND NOT v.archived AND NOT v.trashed`,
-	FolderStarred: `v.starred AND NOT v.trashed`,
-	FolderSent:    `v.mine AND NOT v.trashed`,
-	FolderArchive: `v.archived AND NOT v.trashed`,
-	FolderJunk:    `v.junk AND NOT v.archived AND NOT v.trashed`,
-	FolderTrash:   `v.trashed`,
+	FolderInbox: `NOT v.mine AND NOT v.junk AND NOT v.archived AND NOT v.trashed`,
+	// The team's (ticket 18).
+	FolderOpen:     `NOT v.mine AND NOT v.junk AND NOT v.archived AND NOT v.trashed AND NOT v.assigned`,
+	FolderAssigned: `v.assigned AND NOT v.archived AND NOT v.trashed`,
+	FolderStarred:  `v.starred AND NOT v.trashed`,
+	FolderSent:     `v.mine AND NOT v.trashed`,
+	FolderArchive:  `v.archived AND NOT v.trashed`,
+	FolderJunk:     `v.junk AND NOT v.archived AND NOT v.trashed`,
+	FolderTrash:    `v.trashed`,
 	// Drafts come with ticket 17.
 	FolderDrafts: `false`,
 	FolderAll:    `NOT v.junk AND NOT v.trashed`,
@@ -159,6 +168,12 @@ func (f Filter) where(args *[]any) (string, error) {
 	}
 	if f.HasAttachments {
 		conds = append(conds, `v.has_attachments`)
+	}
+	switch f.Source {
+	case SourceInfo:
+		conds = append(conds, `v.via <> 'unowned'`)
+	case SourceUnowned:
+		conds = append(conds, `v.via = 'unowned'`)
 	}
 	if f.From != "" {
 		p := arg(likeEscape(f.From))
@@ -222,7 +237,7 @@ func (s *Store) Threads(ctx context.Context, scope Scope, f Filter, page, size i
 		return out, err
 	}
 	inScope := scopeWhere(f.Folder)
-	cte := `WITH ` + visible(!scope.Own) + `,
+	cte := `WITH ` + visible(scope.Audited()) + `,
 		hits AS (SELECT DISTINCT v.thread_id FROM visible v WHERE ` + where + `),
 		summary AS (
 			SELECT v.thread_id,
@@ -273,7 +288,43 @@ func (s *Store) Threads(ctx context.Context, scope Scope, f Filter, page, size i
 		// Past the last page: the total all the same.
 		err = s.db.QueryRow(ctx, cte+` SELECT count(*) FROM summary`, args...).Scan(&out.Total)
 	}
+	if err == nil && scope.Team && len(out.Items) > 0 {
+		err = s.threadAssignees(ctx, out.Items)
+	}
 	return out, err
+}
+
+// threadAssignees fills in whom the team's messages of each conversation
+// were given to.
+func (s *Store) threadAssignees(ctx context.Context, items []ThreadSummary) error {
+	ids := make([]int64, len(items))
+	for i, t := range items {
+		ids[i] = t.ID
+	}
+	rows, err := s.db.Query(ctx, `
+		SELECT DISTINCT m.thread_id, g.address
+		FROM assignments g
+		JOIN messages m ON m.id = g.message_id
+		JOIN access a ON a.message_id = m.id AND a.view = 'team'
+		WHERE m.thread_id = ANY($1) AND m.duplicate_of IS NULL AND `+liveAssignment+`
+		ORDER BY m.thread_id, g.address`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	by := map[int64][]string{}
+	for rows.Next() {
+		var thread int64
+		var address string
+		if err := rows.Scan(&thread, &address); err != nil {
+			return err
+		}
+		by[thread] = append(by[thread], address)
+	}
+	for i := range items {
+		items[i].AssignedTo = by[items[i].ID]
+	}
+	return rows.Err()
 }
 
 // Counts are the unread conversations of each folder of scope's view.
@@ -282,28 +333,44 @@ func (s *Store) Counts(ctx context.Context, scope Scope) (Counts, error) {
 	unread := func(folder string) string {
 		return `count(DISTINCT v.thread_id) FILTER (WHERE (` + folderWhere[folder] + `) AND ` + unreadWhere + `)`
 	}
-	err := s.db.QueryRow(ctx, `WITH `+visible(!scope.Own)+`
+	err := s.db.QueryRow(ctx, `WITH `+visible(scope.Audited())+`
 		SELECT `+unread(FolderInbox)+`, `+unread(FolderStarred)+`, `+unread(FolderSent)+`, `+unread(FolderDrafts)+`,
 			`+unread(FolderArchive)+`, `+unread(FolderJunk)+`, `+unread(FolderTrash)+`
 		FROM visible v`, scope.View).Scan(&c.Inbox, &c.Starred, &c.Sent, &c.Drafts, &c.Archive, &c.Junk, &c.Trash)
 	return c, err
 }
 
+// TeamCounts are the unread conversations of each folder of the team's
+// view.
+func (s *Store) TeamCounts(ctx context.Context, scope Scope) (TeamCounts, error) {
+	var c TeamCounts
+	unread := func(folder string) string {
+		return `count(DISTINCT v.thread_id) FILTER (WHERE (` + folderWhere[folder] + `) AND ` + unreadWhere + `)`
+	}
+	err := s.db.QueryRow(ctx, `WITH `+visible(scope.Audited())+`
+		SELECT `+unread(FolderOpen)+`, `+unread(FolderAssigned)+`, `+unread(FolderStarred)+`, `+unread(FolderSent)+`,
+			`+unread(FolderDrafts)+`, `+unread(FolderArchive)+`, `+unread(FolderJunk)+`, `+unread(FolderTrash)+`
+		FROM visible v`, scope.View).Scan(&c.Open, &c.Assigned, &c.Starred, &c.Sent, &c.Drafts, &c.Archive, &c.Junk, &c.Trash)
+	return c, err
+}
+
 // messageColumns are a message as a view sees it ($1 the view).
 const messageColumns = `m.id, m.thread_id, m.received_at, m.subject, m.preview, m.from_address, m.from_name,
 	m.to_recipients, m.cc_recipients, m.bcc_recipients, m.direction, a.via, m.has_attachments, m.importance, m.junk,
-	s.read_at, s.starred_at, s.archived_at, s.trashed_at, s.hidden_at, m.graph_id, m.body_text`
+	s.read_at, s.starred_at, s.archived_at, s.trashed_at, s.hidden_at, m.graph_id, m.body_text,
+	coalesce(m.hint, ''), coalesce(snd.sender_sub, '')`
 
 const messageFrom = `FROM access a
 	JOIN messages m ON m.id = a.message_id
 	LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
-	WHERE a.view = $1 AND m.duplicate_of IS NULL`
+	LEFT JOIN sends snd ON snd.id = m.send_id
+	WHERE a.view = $1 AND m.duplicate_of IS NULL AND ` + reader.AccessOpens
 
 func hiddenWhere(scope Scope) string {
-	if scope.Own {
-		return ` AND s.hidden_at IS NULL`
+	if scope.Audited() {
+		return ``
 	}
-	return ``
+	return ` AND s.hidden_at IS NULL`
 }
 
 func scanMessage(row pgx.Row, scope Scope) (Message, error) {
@@ -312,15 +379,17 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 	var to, cc, bcc []byte
 	var direction, via string
 	var readAt, starredAt, archivedAt, trashedAt, hiddenAt *time.Time
+	var hint, senderSub string
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.ReceivedAt, &m.Subject, &m.Preview, &fromAddress, &fromName,
 		&to, &cc, &bcc, &direction, &via, &m.HasAttachments, &m.Importance, &m.Junk,
-		&readAt, &starredAt, &archivedAt, &trashedAt, &hiddenAt, &m.graphID, &m.bodyText); err != nil {
+		&readAt, &starredAt, &archivedAt, &trashedAt, &hiddenAt, &m.graphID, &m.bodyText,
+		&hint, &senderSub); err != nil {
 		return m, err
 	}
 	m.ReceivedAt = m.ReceivedAt.UTC()
 	m.From = sender(fromAddress, fromName)
 	m.To, m.Cc = recipients(to), recipients(cc)
-	m.Sent = direction == "sent" && (via == "sent" || via == "from")
+	m.Sent = direction == "sent" && (via == "sent" || via == "from" || scope.Team)
 	m.State = State{
 		Read:     readAt != nil || m.Sent,
 		Starred:  starredAt != nil,
@@ -328,7 +397,8 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 		Trashed:  trashedAt != nil,
 		Hidden:   hiddenAt != nil,
 	}
-	if scope.Own {
+	switch {
+	case scope.Own:
 		// Only the view's own person is told why they see it, and only the
 		// sender the Bcc list of what they sent.
 		m.Via = via
@@ -337,8 +407,66 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 				m.Bcc = list
 			}
 		}
+	case scope.Team:
+		// The team is told where it came from (SPEC §8), never why a
+		// person sees it; the Bcc list only the YK member who sent it
+		// through SkyMail sees, and only while they act in the view.
+		m.Hint = hint
+		if hint == "" && direction == "received" && toMailbox(m.To, m.Cc) {
+			m.Hint = "info"
+		}
+		if m.Sent && scope.Manager && scope.Caller != "" && senderSub == scope.Caller {
+			if list := recipients(bcc); len(list) > 0 {
+				m.Bcc = list
+			}
+		}
 	}
 	return m, nil
+}
+
+// toMailbox says info@ is among the recipients (a plus tag too: it is
+// delivered there).
+func toMailbox(lists ...[]Address) bool {
+	for _, list := range lists {
+		for _, a := range list {
+			if reader.ClubAddress(addresses.Mailbox, strings.ToLower(a.Address)) == addresses.Mailbox {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// assignees fills in whom the team's messages were given to (the team's
+// view only).
+func (s *Store) assignees(ctx context.Context, scope Scope, messages []Message) error {
+	if !scope.Team || len(messages) == 0 {
+		return nil
+	}
+	ids := make([]int64, len(messages))
+	for i, m := range messages {
+		ids[i] = m.ID
+	}
+	rows, err := s.db.Query(ctx, `SELECT g.message_id, g.address, g.assigned_at FROM assignments g
+		WHERE g.message_id = ANY($1) AND `+liveAssignment+` ORDER BY g.assigned_at, g.address`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	by := map[int64][]Assignee{}
+	for rows.Next() {
+		var id int64
+		var a Assignee
+		if err := rows.Scan(&id, &a.Address, &a.AssignedAt); err != nil {
+			return err
+		}
+		a.AssignedAt = a.AssignedAt.UTC()
+		by[id] = append(by[id], a)
+	}
+	for i := range messages {
+		messages[i].AssignedTo = by[messages[i].ID]
+	}
+	return rows.Err()
 }
 
 // Message is the message id as scope's view sees it; ErrNotFound when the
@@ -348,7 +476,12 @@ func (s *Store) Message(ctx context.Context, scope Scope, id int64) (Message, er
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrNotFound
 	}
-	return m, err
+	if err != nil {
+		return m, err
+	}
+	list := []Message{m}
+	err = s.assignees(ctx, scope, list)
+	return list[0], err
 }
 
 // Thread is the conversation id: the messages scope's view sees in it,
@@ -374,7 +507,7 @@ func (s *Store) Thread(ctx context.Context, scope Scope, id int64) (Thread, erro
 	if len(out.Messages) == 0 {
 		return out, ErrNotFound
 	}
-	return out, nil
+	return out, s.assignees(ctx, scope, out.Messages)
 }
 
 // stateChange is the SET of an action.
@@ -393,7 +526,9 @@ var stateChange = map[string]string{
 // every message the view sees in the conversations threadIDs. All of them
 // must be seen by the view and not hidden, or nothing changes and the
 // answer is ErrNotFound (one of someone else's messages answers as one that
-// does not exist). It returns how many messages it changed.
+// does not exist). It returns how many messages it changed. In the team's
+// view the state is everyone's: it records who changed it (scope.Caller),
+// and each message trashed is written to the audit log (SPEC §8).
 func (s *Store) Change(ctx context.Context, scope Scope, action string, ids, threadIDs []int64, now time.Time) (int, error) {
 	set, ok := stateChange[action]
 	if !ok {
@@ -448,10 +583,25 @@ func (s *Store) Change(ctx context.Context, scope Scope, action string, ids, thr
 			ON CONFLICT (message_id, view) DO NOTHING`, scope.View, targets, now); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE message_states SET `+set+`, updated_at = $3
-			WHERE view = $1 AND message_id = ANY($2)`, scope.View, targets, now)
+		var by *string
+		if scope.Team {
+			by = &scope.Caller
+		}
+		tag, err := tx.Exec(ctx, `UPDATE message_states SET `+set+`, updated_at = $3, updated_by = $4
+			WHERE view = $1 AND message_id = ANY($2)`, scope.View, targets, now, by)
+		if err != nil {
+			return err
+		}
 		changed = int(tag.RowsAffected())
-		return err
+		if scope.Team && action == ActionTrash {
+			for _, id := range targets {
+				if err := audit.Write(ctx, tx, audit.Entry{Actor: scope.Caller, Action: AuditTeamTrashed,
+					Target: "message:" + strconv.FormatInt(id, 10), Details: map[string]any{"view": scope.View}}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	})
 	return changed, err
 }
@@ -459,10 +609,32 @@ func (s *Store) Change(ctx context.Context, scope Scope, action string, ids, thr
 // EmptyTrash hides for good every message in scope's trash (SPEC §6.4: the
 // message stays in info@; the view no longer shows it, and nothing brings it
 // back). It returns how many it hid.
+//
+// The team's trash is everyone's: emptying it is written to the audit log,
+// with the messages it hid.
 func (s *Store) EmptyTrash(ctx context.Context, scope Scope, now time.Time) (int, error) {
-	tag, err := s.db.Exec(ctx, `UPDATE message_states SET hidden_at = $2, updated_at = $2
-		WHERE view = $1 AND trashed_at IS NOT NULL AND hidden_at IS NULL`, scope.View, now)
-	return int(tag.RowsAffected()), err
+	if !scope.Team {
+		tag, err := s.db.Exec(ctx, `UPDATE message_states SET hidden_at = $2, updated_at = $2
+			WHERE view = $1 AND trashed_at IS NOT NULL AND hidden_at IS NULL`, scope.View, now)
+		return int(tag.RowsAffected()), err
+	}
+	var hidden []int64
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `UPDATE message_states SET hidden_at = $2, updated_at = $2, updated_by = $3
+			WHERE view = $1 AND trashed_at IS NOT NULL AND hidden_at IS NULL
+			RETURNING message_id`, scope.View, now, scope.Caller)
+		if err != nil {
+			return err
+		}
+		hidden, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil || len(hidden) == 0 {
+			return err
+		}
+		slices.Sort(hidden)
+		return audit.Write(ctx, tx, audit.Entry{Actor: scope.Caller, Action: AuditTeamTrashEmptied,
+			Target: scope.View, Details: map[string]any{"messages": hidden}})
+	})
+	return len(hidden), err
 }
 
 // Opened writes to the audit log that actor (DK) opened target of scope's
