@@ -1,0 +1,658 @@
+{
+  "asyncapi": "3.0.0",
+  "id": "tag:yildizskylab.com,2026:asyncapi:skymail-backend",
+  "info": {
+    "title": "skymail-backend olayları",
+    "version": "1.0.0",
+    "description": "SkyMail'in RabbitMQ'da okuduğu olaylar, tüketici gözüyle (ADR-0071 ve ADR-0100 ekleri 2026-12-04; README \"core'un üyelik olayları\"). Şemalar SkyMail'in okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Üretici sözleşmesi üreticinin deposunda: core `core-backend/asyncapi.json` (`sendMemberEvents`). Gecikmeli yeniden denemenin kopyaları SkyMail'in tek yazdığı exchange'e (`skymail.retry`) gider."
+  },
+  "defaultContentType": "application/cloudevents+json",
+  "servers": {
+    "production": {
+      "host": "{host}:5672",
+      "protocol": "amqp",
+      "protocolVersion": "0.9.1",
+      "pathname": "/skylab",
+      "title": "Production RabbitMQ",
+      "description": "Ortamın events iç ağındaki RabbitMQ 4.x, vhost `skylab`; SkyMail'in kullanıcısı yalnız `skymail.core`'u okur, yalnız `skymail.retry`'a yazar, hiçbir şey kurmaz (ADR-0071 karar 7). Topolojiyi ops kurar.",
+      "variables": {
+        "host": {
+          "description": "`RABBITMQ_HOST`."
+        }
+      }
+    }
+  },
+  "channels": {
+    "skymailCore": {
+      "address": "skymail.core",
+      "title": "skymail.core kuyruğu",
+      "description": "`core.events`'ten `core.member.*`, `core.yk.*`, `core.account.*` ile bağlı. Quorum, teslim sınırı 5, at-least-once DLX → `skymail.core.dlq`. `EVENTS_ENABLED` ile açılır.",
+      "messages": {
+        "memberJoined": {
+          "$ref": "#/components/messages/CoreMemberJoined"
+        },
+        "memberLeft": {
+          "$ref": "#/components/messages/CoreMemberLeft"
+        },
+        "ykJoined": {
+          "$ref": "#/components/messages/CoreYKJoined"
+        },
+        "ykLeft": {
+          "$ref": "#/components/messages/CoreYKLeft"
+        },
+        "accountErasureStarted": {
+          "$ref": "#/components/messages/CoreAccountErasureStarted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "skymail.core",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "skymailCoreDlq": {
+      "address": "skymail.core.dlq",
+      "title": "skymail.core.dlq",
+      "description": "Zehirli mesaj ve denemesi biten olay; 14 gün. Geri alma ops komutuyla.",
+      "messages": {
+        "memberJoined": {
+          "$ref": "#/components/messages/CoreMemberJoined"
+        },
+        "memberLeft": {
+          "$ref": "#/components/messages/CoreMemberLeft"
+        },
+        "ykJoined": {
+          "$ref": "#/components/messages/CoreYKJoined"
+        },
+        "ykLeft": {
+          "$ref": "#/components/messages/CoreYKLeft"
+        },
+        "accountErasureStarted": {
+          "$ref": "#/components/messages/CoreAccountErasureStarted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "skymail.core.dlq",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "skymailRetry": {
+      "address": "{routingKey}",
+      "title": "skymail.retry",
+      "description": "Gecikmeli yeniden deneme exchange'i (direct): SkyMail'in tek `write`'ı. Süreç içi denemeleri biten teslimin kopyası bekleme kuyruğunun adıyla yayımlanır (mandatory, publisher confirms); bekleme bitince ana kuyruğun adıyla geri gelir. Kopya gövdeyi, `message-id`'yi, content-type'ı ve `cloudEvents_*` başlıklarını korur; `skylab-retry-count` ve `skylab-retry-routing-key` ekler.",
+      "parameters": {
+        "routingKey": {
+          "description": "Bekleme kuyruğunun ya da dönüşte ana kuyruğun adı.",
+          "enum": [
+            "skymail.core.retry.10s",
+            "skymail.core.retry.1m",
+            "skymail.core.retry.10m",
+            "skymail.core.retry.1h",
+            "skymail.core"
+          ]
+        }
+      },
+      "messages": {
+        "memberJoined": {
+          "$ref": "#/components/messages/CoreMemberJoined"
+        },
+        "memberLeft": {
+          "$ref": "#/components/messages/CoreMemberLeft"
+        },
+        "ykJoined": {
+          "$ref": "#/components/messages/CoreYKJoined"
+        },
+        "ykLeft": {
+          "$ref": "#/components/messages/CoreYKLeft"
+        },
+        "accountErasureStarted": {
+          "$ref": "#/components/messages/CoreAccountErasureStarted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "routingKey",
+          "exchange": {
+            "name": "skymail.retry",
+            "type": "direct",
+            "durable": true,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
+    }
+  },
+  "operations": {
+    "receiveCoreEvents": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/skymailCore"
+      },
+      "summary": "core'un üyelik olaylarını okur",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailCore/messages/memberJoined"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/memberLeft"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/ykJoined"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/ykLeft"
+        },
+        {
+          "$ref": "#/channels/skymailCore/messages/accountErasureStarted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "publishDelayedRetry": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/skymailRetry"
+      },
+      "summary": "Süreç içi denemeleri biten teslimin kopyasını bir sonraki bekleme kuyruğuna yayımlar",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailRetry/messages/memberJoined"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/memberLeft"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/ykJoined"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/ykLeft"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/accountErasureStarted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "deliveryMode": 2,
+          "mandatory": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    }
+  },
+  "components": {
+    "messages": {
+      "CoreMemberJoined": {
+        "name": "CoreMemberJoined",
+        "title": "com.yildizskylab.core.member.joined",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin etkin adresi varsa SkyMail core'a sorar ve saatlik denetimin kuralını o kişiye uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreMemberJoinedEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.member.joined",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.member.joined",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000001",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.member.joined",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.member.joined:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreMemberLeft": {
+        "name": "CoreMemberLeft",
+        "title": "com.yildizskylab.core.member.left",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin etkin adresi varsa SkyMail core'a sorar ve saatlik denetimin kuralını o kişiye uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreMemberLeftEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.member.left",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.member.left",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000002",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.member.left",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.member.left:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreYKJoined": {
+        "name": "CoreYKJoined",
+        "title": "com.yildizskylab.core.yk.joined",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin etkin adresi varsa SkyMail core'a sorar ve saatlik denetimin kuralını o kişiye uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreYKJoinedEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.yk.joined",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.yk.joined",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000003",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.yk.joined",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.yk.joined:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreYKLeft": {
+        "name": "CoreYKLeft",
+        "title": "com.yildizskylab.core.yk.left",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin etkin adresi varsa SkyMail core'a sorar ve saatlik denetimin kuralını o kişiye uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreYKLeftEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.yk.left",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.yk.left",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000004",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.yk.left",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.yk.left:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      },
+      "CoreAccountErasureStarted": {
+        "name": "CoreAccountErasureStarted",
+        "title": "com.yildizskylab.core.account.erasure_started",
+        "contentType": "application/cloudevents+json",
+        "summary": "Kişinin etkin adresi varsa SkyMail core'a sorar ve saatlik denetimin kuralını o kişiye uygular.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountErasureStartedEvent"
+        },
+        "correlationId": {
+          "description": "CloudEvents `id`.",
+          "location": "$message.payload#/id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.erasure_started",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.erasure_started",
+            "summary": "Yapılı kip; core'un katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000005",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.erasure_started",
+              "time": "2026-12-04T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.erasure_started:1",
+              "data": {
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001",
+                "version": 42
+              }
+            }
+          }
+        ]
+      }
+    },
+    "schemas": {
+      "CoreMemberJoinedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.member.joined"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.member.joined:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreMemberLeftEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.member.left"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.member.left:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreYKJoinedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.yk.joined"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.yk.joined:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreYKLeftEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.yk.left"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.yk.left:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreAccountErasureStartedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.erasure_started"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.erasure_started:1",
+            "description": "Yoksa sürüm 1 sayılır; başka sürüm DLQ."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreMemberData"
+          }
+        }
+      },
+      "CoreMemberData": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "sub"
+        ],
+        "properties": {
+          "sub": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f-]{36}$",
+            "description": "Kişinin Keycloak `sub`'ı, küçük harf. SkyMail yalnız bunu okur; `version`'ı okumaz (core'a sorar)."
+          }
+        }
+      }
+    }
+  }
+}

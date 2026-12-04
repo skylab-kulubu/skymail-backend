@@ -1,0 +1,8 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+*.md
+bin/
+!THIRD_PARTY_NOTICES.md
