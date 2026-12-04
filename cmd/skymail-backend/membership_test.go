@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,15 +20,27 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
-// subPlain is a Member outside YK and DK: no SkyMail role, an address of
-// their own (ticket 35).
-const subPlain = "77777777-7777-4777-8777-777777777777"
+// subPlain and subPlain2 are Members outside YK and DK: no SkyMail role, an
+// address of their own (ticket 35).
+const (
+	subPlain  = "77777777-7777-4777-8777-777777777777"
+	subPlain2 = "78787878-7878-4787-8787-787878787878"
+)
 
-func init() { rolesOf[subPlain] = []string{} }
+func init() {
+	rolesOf[subPlain] = []string{}
+	rolesOf[subPlain2] = []string{}
+}
 
 // The whole app on a fresh database, with core's fake: every route, as
 // production mounts them (Graph left out: the routes here never reach it).
 func fullApp(t *testing.T, now func() time.Time) (client, *addresses.Store) {
+	c, store, _ := fullAppWith(t, now)
+	return c, store
+}
+
+// fullAppWith is fullApp with its database and core's fake.
+func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, testpostgres.Database) {
 	t.Helper()
 	db := testpostgres.StartDatabase(t)
 	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
@@ -35,7 +48,7 @@ func fullApp(t *testing.T, now func() time.Time) (client, *addresses.Store) {
 	}
 	store := addresses.NewStore(db.Pool)
 	mailStore := mail.NewStore(db.Pool)
-	members := &fakeMembers{said: map[string]core.Member{subPlain: coreMember, subYK: coreYK}}
+	members := &fakeMembers{said: map[string]core.Member{subPlain: coreMember, subPlain2: coreMember, subYK: coreYK}}
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
@@ -45,7 +58,7 @@ func fullApp(t *testing.T, now func() time.Time) (client, *addresses.Store) {
 		Send:           handlers.NewSend(send.NewService(send.NewStore(db.Pool), nil, addresses.Mailbox, send.DefaultLimits(), now), mailStore),
 		Signatures:     handlers.NewSignatures(signature.NewStore(db.Pool), now),
 	})
-	return client{t: t, app: app}, store
+	return client{t: t, app: app}, store, db
 }
 
 // The club e-mail decision (ticket 35): the active address, not
@@ -136,5 +149,106 @@ func TestEveryRouteNeedsARoleOrAnAddress(t *testing.T) {
 	}
 	if tried < 60 {
 		t.Fatalf("only %d routes tried", tried)
+	}
+}
+
+// sweepRoutes calls every /v1 route mounted (but the metrics) as sub with
+// a body of {} and hands check its status and body.
+func sweepRoutes(t *testing.T, c client, sub string, check func(key, path string, status int, body string)) int {
+	t.Helper()
+	fill := strings.NewReplacer(":address", "kagan.kivanc@yildizskylab.com", ":sub", subYK, ":aid", "x", ":action", "read",
+		":id", "1", ":n", "0", "*", "x")
+	tried := 0
+	for _, r := range c.app.GetRoutes(true) {
+		if !strings.HasPrefix(r.Path, "/v1/") || r.Path == "/v1/metrics" || r.Method == "HEAD" {
+			continue
+		}
+		tried++
+		path := fill.Replace(r.Path)
+		status, body := c.do(r.Method, path, sub, `{}`)
+		check(r.Method+" "+r.Path, path, status, body)
+	}
+	return tried
+}
+
+// A Member with an active address and no role: their own "Benim
+// postalarım" (/v1/me…) and nothing else; every other route is 403
+// server.forbidden, the address notwithstanding.
+func TestAnAddressOpensOnlyTheOwnersOwnRoutes(t *testing.T) {
+	now := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	c, store := fullApp(t, func() time.Time { return now })
+	ctx := context.Background()
+	const addr = "duz.uye@yildizskylab.com"
+	if _, err := store.AssignMember(ctx, subYK, addr, subPlain, addresses.Membership{Found: true, Member: true, Enabled: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ConfirmMember(ctx, subYK, addr, subPlain, addresses.Membership{Found: true, Member: true, Enabled: true}, now); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := c.do("GET", "/v1/me/threads", subPlain, ""); status != 200 {
+		t.Fatalf("their own: %d", status)
+	}
+	tried := sweepRoutes(t, c, subPlain, func(key, path string, status int, body string) {
+		if path == "/v1/me" || strings.HasPrefix(path, "/v1/me/") {
+			return
+		}
+		if status != 403 || !strings.Contains(body, "server.forbidden") {
+			t.Errorf("%s (%s) with an address and no role: %d %s", key, path, status, body)
+		}
+	})
+	if tried < 60 {
+		t.Fatalf("only %d routes tried", tried)
+	}
+}
+
+// A draft is the person's, not the address's (the default of ticket 35):
+// whoever is given the address after its quarantine sees none of it; the
+// person sees it again with any address of theirs.
+func TestDraftsStayWithThePerson(t *testing.T) {
+	clock := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	c, store, db := fullAppWith(t, func() time.Time { return clock })
+	ctx := context.Background()
+	const (
+		addr  = "taslakli.uye@yildizskylab.com"
+		other = "baska.adres@yildizskylab.com"
+	)
+	give := func(address, owner string) {
+		t.Helper()
+		if status, body := c.do("POST", "/v1/addresses", subYK, `{"address": "`+address+`", "owner_sub": "`+owner+`"}`); status != 201 {
+			t.Fatalf("assign %s: %d %s", address, status, body)
+		}
+		if status, body := c.do("POST", "/v1/addresses/"+address+"/confirm-exchange", subYK, ""); status != 200 && status != 409 {
+			t.Fatalf("confirm %s: %d %s", address, status, body)
+		}
+	}
+	give(addr, subPlain)
+	var id int64
+	if err := db.Pool.QueryRow(ctx, `INSERT INTO drafts (graph_id, owner_sub, from_address, kind, subject, created_at, updated_at)
+		VALUES ('taslak-kisinin', $1, $2, 'new', 'Yarım kalan', $3, $3) RETURNING id`, subPlain, addr, clock).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	draftPath := "/v1/me/drafts/" + strconv.FormatInt(id, 10)
+	if status, body := c.do("GET", "/v1/me/drafts", subPlain, ""); status != 200 || !strings.Contains(body, "Yarım kalan") {
+		t.Fatalf("theirs: %d %s", status, body)
+	}
+	if status, body := c.do("POST", "/v1/addresses/"+addr+"/release", subYK, ""); status != 200 {
+		t.Fatalf("release: %d %s", status, body)
+	}
+	clock = clock.AddDate(1, 0, 1)
+	if _, err := store.EndQuarantines(ctx, clock); err != nil {
+		t.Fatal(err)
+	}
+	// The address to someone else: none of the drafts is theirs.
+	give(addr, subPlain2)
+	if status, body := c.do("GET", "/v1/me/drafts", subPlain2, ""); status != 200 || !strings.Contains(body, `"items":[]`) {
+		t.Fatalf("the new owner's list: %d %s", status, body)
+	}
+	if status, body := c.do("GET", draftPath, subPlain2, ""); status != 404 || !strings.Contains(body, "mail.draft_not_found") {
+		t.Fatalf("the new owner opens it: %d %s", status, body)
+	}
+	// The person with another address: theirs again.
+	give(other, subPlain)
+	if status, body := c.do("GET", "/v1/me/drafts", subPlain, ""); status != 200 || !strings.Contains(body, "Yarım kalan") {
+		t.Fatalf("back with another address: %d %s", status, body)
 	}
 }

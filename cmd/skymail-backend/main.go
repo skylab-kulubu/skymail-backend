@@ -80,6 +80,10 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid sending limits")
 	}
+	membershipConfig, err := membership.ConfigFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid membership check configuration")
+	}
 	graphClient, err := newGraphClient(cfg.Graph, readerMode, config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid Graph configuration")
@@ -103,7 +107,7 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid SkyNotify configuration")
 	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
-		Bool("core", names != nil).Bool("skynotify", notifier != nil).Msg("starting SkyMail")
+		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -141,9 +145,11 @@ func main() {
 
 	// Every night the owners of active addresses are asked of core: an owner
 	// no longer a Member loses the address, one who left YK makes YK a
-	// question (ticket 35).
-	if members != nil {
-		go membership.NewJob(db, addressStore, members, time.Now, log.Logger).Run(stop, membership.TickInterval)
+	// question (ticket 35). SKYMAIL_MEMBERSHIP_CHECK: dry-run (the default)
+	// only counts; a run with too many releases applies none.
+	membershipMetrics := membership.NewMetrics(membershipConfig.Mode)
+	if members != nil && membershipConfig.Mode != membership.ModeOff {
+		go membership.NewJob(db, addressStore, members, time.Now, log.Logger, membershipConfig, membershipMetrics).Run(stop, membership.TickInterval)
 	}
 	// The person is told when their address becomes active or is released.
 	if notifier != nil {
@@ -169,15 +175,16 @@ func main() {
 		mailHandler.WithNames(names)
 	}
 	app := newApp(appDeps{
-		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
-		Readiness:      readiness,
-		TrustedProxies: trustedProxies,
-		Addresses:      handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
-		ReaderMetrics:  readerMetrics,
-		Mail:           mailHandler,
-		Send:           handlers.NewSend(sendService, mailStore),
-		Signatures:     handlers.NewSignatures(signature.NewStore(db), time.Now),
-		SendMetrics:    sendMetrics,
+		Auth:              middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
+		Readiness:         readiness,
+		TrustedProxies:    trustedProxies,
+		Addresses:         handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
+		ReaderMetrics:     readerMetrics,
+		Mail:              mailHandler,
+		Send:              handlers.NewSend(sendService, mailStore),
+		Signatures:        handlers.NewSignatures(signature.NewStore(db), time.Now),
+		SendMetrics:       sendMetrics,
+		MembershipMetrics: membershipMetrics,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))

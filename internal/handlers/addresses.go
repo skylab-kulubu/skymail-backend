@@ -170,20 +170,18 @@ func (h *Addresses) Assign(c fiber.Ctx) error {
 		return errBadAssign
 	}
 	address := addresses.Normalize(body.Address)
-	// The address's own refusals first: core is asked only about an
-	// address that may be given.
-	if err := addresses.Validate(address); err != nil {
-		return err
-	}
+	// SkyMail's own refusals first (the address's form, taken, quarantined,
+	// the person's other address): core is asked only about an assignment
+	// that may happen. The transaction checks them again.
 	if owner.String() == addresses.ErasedOwner {
 		return addresses.ErrNotAMember.WithParams(map[string]any{"reason": addresses.ReasonAccountGone})
 	}
-	m, err := membership.Check(c.Context(), h.members, owner.String())
+	if err := h.mayAssign(c, address, owner.String()); err != nil {
+		return err
+	}
+	m, err := h.askCore(c, owner.String())
 	if err != nil {
-		// The line names nobody: core's errors carry a status and a code.
-		log.Warn().Str("event", "address_membership_unavailable").Str("error", err.Error()).
-			Msg("core could not say whether the person is a Member; nothing was assigned")
-		return membership.Unavailable(err)
+		return err
 	}
 	a, err := h.store.AssignMember(c.Context(), who, address, owner.String(), m, h.now())
 	if err != nil {
@@ -191,6 +189,47 @@ func (h *Addresses) Assign(c fiber.Ctx) error {
 	}
 	noStore(c)
 	return c.Status(fiber.StatusCreated).JSON(a)
+}
+
+// mayAssign is whether address may be given to owner as SkyMail's rows
+// stand: nil, or the reason not (ErrInvalid, ErrReserved, ErrTaken,
+// ErrQuarantined, ErrOwnerHasAddress).
+func (h *Addresses) mayAssign(c fiber.Ctx, address, owner string) error {
+	if err := addresses.Validate(address); err != nil {
+		return err
+	}
+	rows, err := h.store.Lookup(c.Context(), []string{address})
+	if err != nil {
+		return err
+	}
+	var row *addresses.Address
+	if r, ok := rows[address]; ok {
+		row = &r
+	}
+	if err := addresses.Availability(address, row, owner, h.now()); err != nil {
+		return err
+	}
+	mine, err := h.store.Mine(c.Context(), owner)
+	switch {
+	case errors.Is(err, addresses.ErrNotAssigned):
+		return nil
+	case err != nil:
+		return err
+	}
+	return addresses.ErrOwnerHasAddress.WithParams(map[string]any{"address": mine.Address})
+}
+
+// askCore is what core says of owner now; when core cannot say, the
+// caller's change waits (503 address.membership_unavailable).
+func (h *Addresses) askCore(c fiber.Ctx, owner string) (addresses.Membership, error) {
+	m, err := membership.Check(c.Context(), h.members, owner)
+	if err != nil {
+		// The line names nobody: core's errors carry a status and a code.
+		log.Warn().Str("event", "address_membership_unavailable").Str("route", c.Route().Path).Str("error", err.Error()).
+			Msg("core could not say whether the person is a Member; nothing was changed")
+		return m, membership.Unavailable(err)
+	}
+	return m, nil
 }
 
 // AnswerRequest is YK's answer to a release question.
@@ -309,7 +348,7 @@ func (h *Addresses) Suggest(c fiber.Ctx) error {
 // ConfirmExchange godoc
 //
 //	@Summary		Say the alias is in Exchange
-//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. Written to the audit log. Needs skymail:manage.
+//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -320,10 +359,27 @@ func (h *Addresses) Suggest(c fiber.Ctx) error {
 //	@Failure		403		{object}	apperrors.Problem
 //	@Failure		404		{object}	apperrors.Problem	"address.not_found"
 //	@Failure		409		{object}	apperrors.Problem	"address.wrong_state (params.state)"
+//	@Failure		422		{object}	apperrors.Problem	"address.not_a_member (params.reason)"
+//	@Failure		503		{object}	apperrors.Problem	"address.membership_unavailable"
 //	@Router			/v1/addresses/{address}/confirm-exchange [post]
 func (h *Addresses) ConfirmExchange(c fiber.Ctx) error {
 	return h.change(c, func(who, address string) (addresses.Address, error) {
-		return h.store.ConfirmExchange(c.Context(), who, address, h.now())
+		rows, err := h.store.Lookup(c.Context(), []string{address})
+		if err != nil {
+			return addresses.Address{}, err
+		}
+		row, ok := rows[address]
+		if !ok {
+			return addresses.Address{}, addresses.ErrNotFound
+		}
+		if row.State != addresses.StatePending || row.OwnerSub == nil {
+			return addresses.Address{}, addresses.ErrWrongState.WithParams(map[string]any{"state": row.State})
+		}
+		m, err := h.askCore(c, *row.OwnerSub)
+		if err != nil {
+			return addresses.Address{}, err
+		}
+		return h.store.ConfirmMember(c.Context(), who, address, *row.OwnerSub, m, h.now())
 	})
 }
 

@@ -71,10 +71,10 @@ func newSendFixture(t *testing.T) *sendFixture {
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	for address, owner := range map[string]string{kagan: subYK, ayse: subUse, dkUye: subDK, yeniUye: subMember} {
-		if _, err := store.Assign(ctx, subYK, address, owner, f.clock); err != nil {
+		if _, err := store.AssignMember(ctx, subYK, address, owner, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ConfirmExchange(ctx, subYK, address, f.clock); err != nil {
+		if _, err := store.ConfirmMember(ctx, subYK, address, owner, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -910,7 +910,7 @@ func TestSending(t *testing.T) {
 			t.Fatal("the draft was left")
 		}
 		// Back to DK for the tests that follow.
-		if _, err := addresses.NewStore(f.db.Pool).Assign(ctx, subYK, dkUye, subDK, f.clock); err != nil {
+		if _, err := addresses.NewStore(f.db.Pool).AssignMember(ctx, subYK, dkUye, subDK, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
 	})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -77,6 +78,30 @@ func TestDueSince(t *testing.T) {
 	}
 }
 
+func TestConfig(t *testing.T) {
+	env := map[string]string{}
+	value := func(key string) string { return env[key] }
+	cfg, err := membership.ConfigFromEnv(value)
+	if err != nil || cfg.Mode != membership.ModeDryRun || cfg.MaxReleases != nil {
+		t.Fatalf("default: %+v %v", cfg, err)
+	}
+	for asked, limit := range map[int]int{0: 5, 20: 5, 59: 5, 60: 6, 104: 10, 1000: 100} {
+		if got := cfg.ReleaseLimit(asked); got != limit {
+			t.Errorf("limit for %d: %d, want %d", asked, got, limit)
+		}
+	}
+	env["SKYMAIL_MEMBERSHIP_CHECK"], env["SKYMAIL_MEMBERSHIP_MAX_RELEASES"] = "on", "0"
+	if cfg, err := membership.ConfigFromEnv(value); err != nil || cfg.Mode != membership.ModeOn || cfg.ReleaseLimit(1000) != 0 {
+		t.Fatalf("set: %+v %v", cfg, err)
+	}
+	for key, bad := range map[string]string{"SKYMAIL_MEMBERSHIP_CHECK": "yes", "SKYMAIL_MEMBERSHIP_MAX_RELEASES": "-1"} {
+		env := map[string]string{key: bad}
+		if _, err := membership.ConfigFromEnv(func(k string) string { return env[k] }); err == nil {
+			t.Errorf("%s=%s taken", key, bad)
+		}
+	}
+}
+
 func TestCheck(t *testing.T) {
 	ctx := context.Background()
 	unavailable := []struct {
@@ -105,7 +130,17 @@ func TestJob(t *testing.T) {
 	store := addresses.NewStore(db.Pool)
 	f := &fakeCore{said: map[string]core.Member{}}
 	clock := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC) // 03:00 in Turkey
-	job := membership.NewJob(db.Pool, store, f, func() time.Time { return clock }, zerolog.Nop())
+	now := func() time.Time { return clock }
+	on := membership.Config{Mode: membership.ModeOn}
+	metrics := membership.NewMetrics(membership.ModeOn)
+	job := membership.NewJob(db.Pool, store, f, now, zerolog.Nop(), on, metrics)
+	countQuestions := func() int {
+		var n int
+		if err := db.Pool.QueryRow(ctx, `SELECT count(*) FROM release_questions`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
 
 	// Four owners: one stays in YK, one leaves YK, one leaves UYELER, one
 	// is gone; and a hundred more Members, so core is asked twice.
@@ -115,7 +150,7 @@ func TestJob(t *testing.T) {
 		if _, err := store.AssignMember(ctx, yk, address, owner, membership.Of(m), clock); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ConfirmExchange(ctx, yk, address, clock); err != nil {
+		if _, err := store.ConfirmMember(ctx, yk, address, owner, membership.Of(m), clock); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -162,6 +197,38 @@ func TestJob(t *testing.T) {
 		}
 	})
 
+	want := map[string]int{addresses.OutcomeUnchanged: 101, addresses.OutcomeQuestionOpened: 1,
+		addresses.OutcomeNotAMember: 1, addresses.OutcomeAccountGone: 1}
+
+	t.Run("a dry run asks core and counts what it would do; nothing changes", func(t *testing.T) {
+		f.down = false
+		dry := membership.NewJob(db.Pool, store, f, now, zerolog.Nop(), membership.Config{Mode: membership.ModeDryRun}, nil)
+		clock = clock.Add(time.Minute)
+		ran, report, err := dry.Tick(ctx)
+		if !ran || err != nil || report.Mode != membership.ModeDryRun || report.Asked != 104 || report.Releases != 2 || report.Limit != 10 || report.Held {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if fmt.Sprint(report.Outcomes) != fmt.Sprint(want) {
+			t.Fatalf("outcomes %v", report.Outcomes)
+		}
+		for _, a := range []string{"yk.den.cikan@yildizskylab.com", "uyelikten.cikan@yildizskylab.com", "hesabi.giden@yildizskylab.com"} {
+			if state(a) != addresses.StateActive {
+				t.Fatalf("%s changed in a dry run", a)
+			}
+		}
+		if countQuestions() != 0 {
+			t.Fatal("a dry run opened a question")
+		}
+		if ran, _, _ := dry.Tick(ctx); ran {
+			t.Fatal("a dry run ran twice in a day")
+		}
+		// Off: never runs.
+		off := membership.NewJob(db.Pool, store, f, now, zerolog.Nop(), membership.Config{Mode: membership.ModeOff}, nil)
+		if ran, _, err := off.Tick(ctx); ran || err != nil {
+			t.Fatalf("off ran: %v", err)
+		}
+	})
+
 	t.Run("core answers for everyone first, then each address takes what it said", func(t *testing.T) {
 		f.down = false
 		f.asked = nil
@@ -173,8 +240,6 @@ func TestJob(t *testing.T) {
 		if len(f.asked) != 2 || len(f.asked[0]) != core.MaxResolve || len(f.asked[1]) != 4 || report.Asked != 104 {
 			t.Fatalf("asked %d times (%v), report %+v", len(f.asked), len(f.asked[0]), report)
 		}
-		want := map[string]int{addresses.OutcomeUnchanged: 101, addresses.OutcomeQuestionOpened: 1,
-			addresses.OutcomeNotAMember: 1, addresses.OutcomeAccountGone: 1}
 		if fmt.Sprint(report.Outcomes) != fmt.Sprint(want) {
 			t.Fatalf("outcomes %v", report.Outcomes)
 		}
@@ -196,6 +261,53 @@ func TestJob(t *testing.T) {
 		}
 	})
 
+	t.Run("more releases than the brake allows: none is applied, the rest is, and the day is done", func(t *testing.T) {
+		// 102 owners left: the limit is max(5, 10) = 10; eleven leave UYELER
+		// (UYELER renamed, a bad answer), one leaves YK.
+		for i := 0; i < 11; i++ {
+			f.set(person(100+i), outsider)
+		}
+		f.set(person(1), member)
+		clock = time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+		ran, report, err := job.Tick(ctx)
+		if !ran || err != nil || !report.Held || report.Releases != 11 || report.Limit != 10 || report.Outcomes[membership.OutcomeHeld] != 11 ||
+			report.Outcomes[addresses.OutcomeQuestionOpened] != 1 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		for i := 0; i < 11; i++ {
+			if state(fmt.Sprintf("uye%d@yildizskylab.com", i)) != addresses.StateActive {
+				t.Fatalf("uye%d released past the brake", i)
+			}
+		}
+		if state("kalan.yk@yildizskylab.com") != addresses.StateActive || countQuestions() != 2 {
+			t.Fatal("what is not a release was not applied")
+		}
+		// The day counts as run: not tried again every tick.
+		clock = clock.Add(membership.TickInterval)
+		if ran, _, _ := job.Tick(ctx); ran {
+			t.Fatal("a held run ran again the same day")
+		}
+		var b strings.Builder
+		_, _ = metrics.WriteTo(&b)
+		for _, line := range []string{`skymail_membership_check_runs_total{result="held"} 1`, `skymail_membership_check_runs_total{result="failed"} 1`,
+			"skymail_membership_check_releases 11", "skymail_membership_check_release_limit 10", `skymail_membership_check_mode{mode="on"} 1`} {
+			if !strings.Contains(b.String(), line+"\n") {
+				t.Fatalf("metrics lack %q:\n%s", line, b.String())
+			}
+		}
+		// YK means it: SKYMAIL_MEMBERSHIP_MAX_RELEASES lets the next run through.
+		allow := 20
+		meant := membership.NewJob(db.Pool, store, f, now, zerolog.Nop(), membership.Config{Mode: membership.ModeOn, MaxReleases: &allow}, nil)
+		clock = time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+		ran, report, err = meant.Tick(ctx)
+		if !ran || err != nil || report.Held || report.Outcomes[addresses.OutcomeNotAMember] != 11 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if state("uye0@yildizskylab.com") != addresses.StateReleased {
+			t.Fatal("not released")
+		}
+	})
+
 	t.Run("another task holding the lock: this one does not run", func(t *testing.T) {
 		conn, err := db.Pool.Acquire(ctx)
 		if err != nil {
@@ -208,7 +320,7 @@ func TestJob(t *testing.T) {
 		defer func() {
 			_, _ = conn.Exec(ctx, `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, membership.LockName)
 		}()
-		clock = time.Date(2026, 12, 6, 1, 0, 0, 0, time.UTC)
+		clock = time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC)
 		f.asked = nil
 		if ran, _, err := job.Tick(ctx); ran || err != nil || len(f.asked) != 0 {
 			t.Fatalf("ran beside another task: %v %v", ran, err)

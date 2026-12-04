@@ -225,9 +225,9 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration) {
 		}
 		if err != nil {
 			w.logger.Error().Str("event", "address_notices_failed").Err(err).Msg("address notices could not be read or written")
-		} else if result.Sent+result.Failed+result.GivenUp > 0 {
+		} else if result.Sent+result.Failed+result.GivenUp+result.Dropped > 0 {
 			w.logger.Info().Str("event", "address_notices").Int("sent", result.Sent).Int("failed", result.Failed).
-				Int("given_up", result.GivenUp).Msg("address notices")
+				Int("given_up", result.GivenUp).Int("dropped", result.Dropped).Msg("address notices")
 		}
 		select {
 		case <-ctx.Done():
@@ -237,9 +237,10 @@ func (w *Worker) Run(ctx context.Context, interval time.Duration) {
 	}
 }
 
-// Result counts what one pass did; it names nobody.
+// Result counts what one pass did; it names nobody. Dropped: deleted while
+// it was claimed (the person's account erasure).
 type Result struct {
-	Sent, Failed, GivenUp int
+	Sent, Failed, GivenUp, Dropped int
 }
 
 // Process sends the notices due now, a person's in the order queued (one
@@ -276,6 +277,17 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 			if err := w.giveUp(ctx, n, "expired", now); err != nil {
 				return result, err
 			}
+			continue
+		}
+		// The person's account erasure deletes their notices, and may have
+		// since this one was claimed: read it again just before it goes.
+		var live bool
+		if err := w.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM address_notices
+			WHERE id = $1 AND sent_at IS NULL AND given_up_at IS NULL)`, n.ID).Scan(&live); err != nil {
+			return result, err
+		}
+		if !live {
+			result.Dropped++
 			continue
 		}
 		sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)

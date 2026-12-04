@@ -60,6 +60,10 @@ func (f *fakeMembers) Resolve(_ context.Context, subs []string) ([]core.Member, 
 	return out, nil
 }
 
+// ykMember is core's answer about a YK member, for the tests that give
+// addresses through the store.
+var ykMember = addresses.Membership{Found: true, Member: true, YK: true, Enabled: true}
+
 var (
 	coreYK     = core.Member{Found: true, Member: true, YK: true, Enabled: true}
 	coreMember = core.Member{Found: true, Member: true, Enabled: true}
@@ -317,6 +321,40 @@ func TestAddressRoutes(t *testing.T) {
 		if status != 201 || !strings.Contains(resp, `"in_yk":false`) || !strings.Contains(resp, `"release_question":null`) {
 			t.Fatalf("a Member outside YK: %d %s", status, resp)
 		}
+		// SkyMail's own refusals come first: core is not asked about an
+		// assignment that cannot happen.
+		asked := members.asked
+		for b, code := range map[string]string{
+			body("yk.disi.uye@yildizskylab.com", outsider): "address.taken",
+			body("kagan.kivanc@yildizskylab.com", plain):   "address.quarantined",
+			body("ikinci.adres@yildizskylab.com", plain):   "address.owner_has_address",
+		} {
+			if status, resp := c.do("POST", "/v1/addresses", subYK, b); status != 409 || !strings.Contains(resp, code) {
+				t.Errorf("%s: %d %s", b, status, resp)
+			}
+		}
+		if members.asked != asked {
+			t.Fatalf("core asked %d times for refused assignments", members.asked-asked)
+		}
+		// The confirmation asks core again: down, it waits; no longer a
+		// Member, it is refused (YK cancels); the address stays pending.
+		confirm := "/v1/addresses/yk.disi.uye@yildizskylab.com/confirm-exchange"
+		members.down = true
+		if status, resp := c.do("POST", confirm, subYK, ""); status != 503 || !strings.Contains(resp, "address.membership_unavailable") {
+			t.Fatalf("confirm, core down: %d %s", status, resp)
+		}
+		members.down = false
+		members.said[plain] = core.Member{Found: true, Enabled: true}
+		if status, resp := c.do("POST", confirm, subYK, ""); status != 422 || !strings.Contains(resp, `"reason":"not_a_member"`) {
+			t.Fatalf("confirm, no longer a Member: %d %s", status, resp)
+		}
+		if found, _ := store.Lookup(context.Background(), []string{"yk.disi.uye@yildizskylab.com"}); found["yk.disi.uye@yildizskylab.com"].State != addresses.StatePending {
+			t.Fatalf("not pending: %+v", found)
+		}
+		members.said[plain] = coreYK
+		if status, resp := c.do("POST", confirm, subYK, ""); status != 200 || !strings.Contains(resp, `"state":"active"`) || !strings.Contains(resp, `"in_yk":true`) {
+			t.Fatalf("confirm: %d %s", status, resp)
+		}
 		// Without core (no CORE_URL) nobody is given an address.
 		noCore := newApp(appDeps{
 			Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
@@ -324,7 +362,7 @@ func TestAddressRoutes(t *testing.T) {
 			TrustedProxies: []string{"127.0.0.0/8"},
 			Addresses:      handlers.NewAddresses(store, func() time.Time { return now }),
 		})
-		if status, resp := (client{t: t, app: noCore}).do("POST", "/v1/addresses", subYK, body("cekirdeksiz@yildizskylab.com", plain)); status != 503 || !strings.Contains(resp, "address.membership_unavailable") {
+		if status, resp := (client{t: t, app: noCore}).do("POST", "/v1/addresses", subYK, body("cekirdeksiz@yildizskylab.com", outsider)); status != 503 || !strings.Contains(resp, "address.membership_unavailable") {
 			t.Fatalf("no core: %d %s", status, resp)
 		}
 	})

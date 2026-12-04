@@ -1936,7 +1936,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-exchange": {
             "post": {
-                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. Written to the audit log. Needs skymail:manage.",
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2009,6 +2009,26 @@ const docTemplate = `{
                             }
                         },
                         "description": "address.wrong_state (params.state)"
+                    },
+                    "422": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_a_member (params.reason)"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.membership_unavailable"
                     }
                 },
                 "security": [

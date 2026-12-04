@@ -40,8 +40,9 @@ func becameActive(ctx context.Context, tx pgx.Tx, address, owner string, now tim
 //   - its stretch ends (the mail of it is nobody's from now);
 //   - an open release question is closed (address_released);
 //   - the owner's drafts follow releaseDrafts;
-//   - the owner is told, unless the account is gone or being erased
-//     (nobody to tell; and an erasure sends no notice, ticket 20);
+//   - the owner is told, unless the account is gone or being erased (the
+//     Erasure command, or core said so: owner_erasing): nobody to tell, and
+//     an erasure sends no notice (ticket 20);
 //   - the club e-mail sync's want = null goes here (ticket 32).
 func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string, now time.Time) error {
 	period, err := closePeriod(ctx, tx, current.Address, now)
@@ -58,7 +59,7 @@ func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string,
 	if err := releaseDrafts(ctx, tx, owner); err != nil {
 		return err
 	}
-	if reason == ReleasedAccountGone || reason == ReleasedAccountErased || owner == "" || period == 0 {
+	if reason == ReleasedAccountGone || reason == ReleasedAccountErased || current.OwnerErasing || owner == "" || period == 0 {
 		return nil
 	}
 	return enqueueNotice(ctx, tx, NoticeReleased, current.Address, owner, period, now)
@@ -66,9 +67,11 @@ func wasReleased(ctx context.Context, tx pgx.Tx, current Address, reason string,
 
 // releaseDrafts is the one place the decision on a released owner's drafts
 // lives (ticket 35, the default of 2026-12-04 until Yusuf decides): they are
-// kept. While the person has no active address they see none of them (every
-// /v1/me route needs one) and can send none; when the same person is given
-// an address again they are there again; account erasure deletes them
+// kept. A draft is the person's (drafts.owner_sub), not the address's: while
+// the person has no active address they see none of them (every /v1/me
+// route needs one) and can send none; when the person is given any address
+// again, the same or another, they are there again; whoever is given the
+// released address later never sees them; account erasure deletes them
 // (ticket 20). The team's drafts (drafts.team) are nobody's and never
 // follow a person.
 //

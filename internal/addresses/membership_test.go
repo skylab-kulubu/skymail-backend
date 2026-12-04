@@ -217,6 +217,44 @@ func TestMembership(t *testing.T) {
 		}
 	})
 
+	t.Run("an owner core is erasing is not told when the address is released", func(t *testing.T) {
+		const addr = "silinmekte.birakilan@yildizskylab.com"
+		p := person(21)
+		assignMember(t, store, addr, p, ykMember, t0)
+		apply(t, addr, p, erasing, night(1), addresses.OutcomeErasing)
+		if _, err := store.Release(ctx, yk1, addr, night(2)); err != nil {
+			t.Fatal(err)
+		}
+		if got := kinds(noticesOf(t, db.Pool, addr)); got != "active" {
+			t.Fatalf("notices %q", got)
+		}
+	})
+
+	t.Run("notices are kept 30 days once sent or given up", func(t *testing.T) {
+		const addr = "eski.bildirim@yildizskylab.com"
+		p := person(22)
+		assignMember(t, store, addr, p, ykMember, t0)
+		if _, err := store.Release(ctx, yk1, addr, t0.Add(time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		// The added notice sent at t0, the released one given up a day on.
+		if _, err := db.Pool.Exec(ctx, `UPDATE address_notices SET sent_at = $2 WHERE address = $1 AND kind = 'active'`, addr, t0); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Pool.Exec(ctx, `UPDATE address_notices SET given_up_at = $2 WHERE address = $1 AND kind = 'released'`, addr, t0.Add(24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := store.PruneNotices(ctx, t0.Add(addresses.NoticesKept)); err != nil || len(noticesOf(t, db.Pool, addr)) != 2 {
+			t.Fatalf("pruned too early: %d %v", n, err)
+		}
+		if _, err := store.PruneNotices(ctx, t0.Add(addresses.NoticesKept+time.Hour)); err != nil || kinds(noticesOf(t, db.Pool, addr)) != "released" {
+			t.Fatalf("after the sent one's 30 days: %v %+v", err, noticesOf(t, db.Pool, addr))
+		}
+		if _, err := store.PruneNotices(ctx, t0.Add(addresses.NoticesKept+25*time.Hour)); err != nil || len(noticesOf(t, db.Pool, addr)) != 0 {
+			t.Fatalf("after the given-up one's: %v", err)
+		}
+	})
+
 	t.Run("sign-in off: not touched", func(t *testing.T) {
 		const addr = "girisi.kapali@yildizskylab.com"
 		p := person(7)

@@ -206,17 +206,12 @@ func Availability(address string, row *Address, owner string, now time.Time) err
 	return err
 }
 
-// Assign gives address to owner for actor at now (see assignment for the
-// state it takes). The person must not already have a pending or active
-// address. Whether they may have one at all (a Member) is the caller's
-// question: AssignMember.
-func (s *Store) Assign(ctx context.Context, actor, address, owner string, now time.Time) (Address, error) {
-	return s.assign(ctx, actor, address, owner, nil, now)
-}
-
-// AssignMember is Assign to a person core has just said may be given an
-// address (Membership.Ineligible is ""): what it said of them is kept with
-// the address (in_yk).
+// AssignMember gives address to owner for actor at now (see assignment for
+// the state it takes), m being what core has just said of the person: they
+// must be a Member who may be given one (Membership.Ineligible is "", else
+// ErrNotAMember), and what core said is kept with the address (in_yk). The
+// person must not already have a pending or active address. There is no
+// assignment without core's answer (the tests' Assign aside).
 func (s *Store) AssignMember(ctx context.Context, actor, address, owner string, m Membership, now time.Time) (Address, error) {
 	if reason := m.Ineligible(); reason != "" {
 		return Address{}, ErrNotAMember.WithParams(map[string]any{"reason": reason})
@@ -224,6 +219,7 @@ func (s *Store) AssignMember(ctx context.Context, actor, address, owner string, 
 	return s.assign(ctx, actor, address, owner, &m, now)
 }
 
+// assign is AssignMember; m nil (the tests alone) keeps no answer of core's.
 func (s *Store) assign(ctx context.Context, actor, address, owner string, m *Membership, now time.Time) (Address, error) {
 	if err := Validate(address); err != nil {
 		return Address{}, err
@@ -305,13 +301,34 @@ func (s *Store) assign(ctx context.Context, actor, address, owner string, m *Mem
 	return s.withQuestion(ctx, out)
 }
 
-// ConfirmExchange marks a pending address active: a YK member says the alias
-// is in Exchange.
-func (s *Store) ConfirmExchange(ctx context.Context, actor, address string, now time.Time) (Address, error) {
-	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, _ Address) (Address, map[string]any, error) {
+// ConfirmMember marks a pending address active: a YK member says the alias
+// is in Exchange. owner is the person core was just asked about and m what
+// it said: the address must still be pending for owner (else
+// ErrWrongState), and the person still a Member who may have it (else
+// ErrNotAMember; YK cancels it). What core said is kept (in_yk).
+func (s *Store) ConfirmMember(ctx context.Context, actor, address, owner string, m Membership, now time.Time) (Address, error) {
+	if reason := m.Ineligible(); reason != "" {
+		return Address{}, ErrNotAMember.WithParams(map[string]any{"reason": reason})
+	}
+	return s.confirm(ctx, actor, address, owner, &m, now)
+}
+
+// confirm is ConfirmMember; m nil (the tests alone) keeps no answer of
+// core's and owner "" takes the row's.
+func (s *Store) confirm(ctx context.Context, actor, address, owner string, m *Membership, now time.Time) (Address, error) {
+	return s.step(ctx, actor, address, []string{StatePending}, ActionExchangeConfirmed, func(tx pgx.Tx, current Address) (Address, map[string]any, error) {
+		if owner != "" && (current.OwnerSub == nil || *current.OwnerSub != owner) {
+			return Address{}, nil, wrongState(current, "owner changed")
+		}
+		var inYK *bool
+		var checkedAt *time.Time
+		if m != nil {
+			inYK, checkedAt = &m.YK, &now
+		}
 		a, err := scan(tx.QueryRow(ctx, `
-			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL
-			WHERE address = $1 RETURNING `+columns, address, now))
+			UPDATE addresses SET state = 'active', exchange_confirmed_at = $2, previous = NULL,
+				in_yk = coalesce($3, in_yk), owner_checked_at = coalesce($4, owner_checked_at), owner_erasing = false
+			WHERE address = $1 RETURNING `+columns, address, now, inYK, checkedAt))
 		if err != nil {
 			return a, nil, err
 		}

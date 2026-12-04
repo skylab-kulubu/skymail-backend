@@ -58,8 +58,26 @@ const (
 	OutcomeMoved = "moved"
 )
 
-// ApplyMembership is the nightly check of one active address (ticket 35;
-// the club e-mail design §7): what core said of its owner, m, read at now.
+// Releases is why what core said, m, lets an active address go: its owner
+// has no account (ReleasedAccountGone) or is no longer a Member
+// (ReleasedNotAMember); "" when it does not (a Member; being erased; sign-in
+// off). The nightly check counts these before it applies any (its brake).
+func (m Membership) Releases() string {
+	switch {
+	case !m.Found:
+		return ReleasedAccountGone
+	case m.Erasing, !m.Enabled:
+		return ""
+	case !m.Member:
+		return ReleasedNotAMember
+	}
+	return ""
+}
+
+// Predict is what the nightly check does to a, an active address whose
+// open release question a.ReleaseQuestion says, when core says m of its
+// owner (one of the Outcome… values but OutcomeMoved). ApplyMembership does
+// what it says; a dry run only counts it.
 //
 //   - No account (found false): released, nobody told.
 //   - Being erased: kept, marked (owner_erasing); the Erasure command
@@ -69,10 +87,35 @@ const (
 //   - A Member: in_yk kept. Left YK since last said (in_yk true → false):
 //     YK is asked once (a release question); back in YK: the open question
 //     is closed. A question answered keep is not asked again until the
-//     person is in YK again and leaves again.
-//
-// Every change and its audit line in one transaction, the row locked; an
-// address no longer owner's active one is OutcomeMoved.
+//     person is in YK again and leaves again. An in_yk never known (null)
+//     is no departure.
+func Predict(a Address, m Membership) string {
+	switch m.Releases() {
+	case ReleasedAccountGone:
+		return OutcomeAccountGone
+	case ReleasedNotAMember:
+		return OutcomeNotAMember
+	}
+	switch {
+	case m.Erasing:
+		if a.OwnerErasing {
+			return OutcomeUnchanged
+		}
+		return OutcomeErasing
+	case !m.Enabled:
+		return OutcomeDisabled
+	case m.YK && a.ReleaseQuestion != nil:
+		return OutcomeQuestionClosed
+	case !m.YK && a.InYK != nil && *a.InYK && a.ReleaseQuestion == nil:
+		return OutcomeQuestionOpened
+	}
+	return OutcomeUnchanged
+}
+
+// ApplyMembership is the nightly check of one active address (ticket 35;
+// the club e-mail design §7): what core said of its owner, m, read at now,
+// as Predict says. Every change and its audit line in one transaction, the
+// row locked; an address no longer owner's active one is OutcomeMoved.
 func (s *Store) ApplyMembership(ctx context.Context, o Owner, m Membership, now time.Time) (string, error) {
 	outcome := OutcomeUnchanged
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
@@ -88,53 +131,50 @@ func (s *Store) ApplyMembership(ctx context.Context, o Owner, m Membership, now 
 			outcome = OutcomeMoved
 			return nil
 		}
-		releaseFor := func(reason, result string) error {
+		list := []Address{current}
+		if err := withQuestions(ctx, tx, list); err != nil {
+			return err
+		}
+		current = list[0]
+		outcome = Predict(current, m)
+		letGo := func(reason string) error {
 			_, details, err := release(ctx, tx, current, reason, now)
 			if err != nil {
 				return err
 			}
-			outcome = result
 			return audit.Write(ctx, tx, audit.Entry{Actor: audit.System, Action: ActionReleased, Target: o.Address, Details: details})
 		}
-		switch {
-		case !m.Found:
-			return releaseFor(ReleasedAccountGone, OutcomeAccountGone)
-		case m.Erasing:
+		switch outcome {
+		case OutcomeAccountGone:
+			return letGo(ReleasedAccountGone)
+		case OutcomeNotAMember:
+			return letGo(ReleasedNotAMember)
+		case OutcomeDisabled:
+			return nil
+		}
+		if m.Erasing {
 			if _, err := tx.Exec(ctx, `UPDATE addresses SET owner_erasing = true, owner_checked_at = $2 WHERE address = $1`,
 				o.Address, now); err != nil {
 				return err
 			}
-			if current.OwnerErasing {
+			if outcome != OutcomeErasing {
 				return nil
 			}
-			outcome = OutcomeErasing
 			return audit.Write(ctx, tx, audit.Entry{Actor: audit.System, Action: ActionOwnerErasing, Target: o.Address})
-		case !m.Enabled:
-			outcome = OutcomeDisabled
-			return nil
-		case !m.Member:
-			return releaseFor(ReleasedNotAMember, OutcomeNotAMember)
 		}
-		wasYK := current.InYK != nil && *current.InYK
 		if _, err := tx.Exec(ctx, `UPDATE addresses SET in_yk = $2, owner_erasing = false, owner_checked_at = $3 WHERE address = $1`,
 			o.Address, m.YK, now); err != nil {
 			return err
 		}
-		if m.YK {
-			closed, err := closeQuestion(ctx, tx, o.Address, AnswerReturnedToYK, now)
-			if closed {
-				outcome = OutcomeQuestionClosed
-			}
+		switch outcome {
+		case OutcomeQuestionClosed:
+			_, err := closeQuestion(ctx, tx, o.Address, AnswerReturnedToYK, now)
+			return err
+		case OutcomeQuestionOpened:
+			_, err := openQuestion(ctx, tx, o.Address, o.Sub, now)
 			return err
 		}
-		if !wasYK {
-			return nil
-		}
-		opened, err := openQuestion(ctx, tx, o.Address, o.Sub, now)
-		if opened {
-			outcome = OutcomeQuestionOpened
-		}
-		return err
+		return nil
 	})
 	return outcome, err
 }

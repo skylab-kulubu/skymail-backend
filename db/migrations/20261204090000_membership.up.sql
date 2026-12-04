@@ -19,6 +19,11 @@ ALTER TABLE addresses
     ADD CONSTRAINT addresses_owner_checked CHECK (
         state IN ('pending', 'active') OR (in_yk IS NULL AND NOT owner_erasing AND owner_checked_at IS NULL));
 
+-- Until this release an address was given to a YK member only (ticket 12):
+-- the owner of every pending or active one was in YK, so the first nightly
+-- check asks YK about one who has left since.
+UPDATE addresses SET in_yk = true WHERE state IN ('pending', 'active');
+
 -- "X YK'dan çıktı, kulüp adresi bırakılsın mı?": leaving YK does not release
 -- an address (Yusuf, 2026-12-03); the nightly check asks YK instead, once
 -- per departure. A question is open until YK answers it (release: the

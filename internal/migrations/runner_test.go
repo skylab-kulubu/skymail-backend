@@ -102,3 +102,49 @@ func TestReaderMigrationBackfillsAddressPeriods(t *testing.T) {
 		t.Fatalf("%d tables left %v", n, err)
 	}
 }
+
+// The membership migration (ticket 35): an address given before it was a
+// YK member's, so every pending or active one is in_yk; the others know
+// nothing of an owner.
+func TestMembershipMigrationMarksLiveAddressesYK(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	source, err := iofs.New(dbmigrations.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrate.NewWithSourceInstance("iofs", source, db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = runner.Close() }()
+	if err := runner.Migrate(20261204070000); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `
+		INSERT INTO addresses (address, owner_sub, state, assigned_by, assigned_at, exchange_confirmed_at, released_at, quarantine_until) VALUES
+			('aktif@yildizskylab.com', 'a', 'active', 'yk', '2026-01-01Z', '2026-01-02Z', NULL, NULL),
+			('birakilan@yildizskylab.com', 'b', 'released', 'yk', '2026-01-01Z', '2026-01-03Z', '2026-06-01Z', '2027-06-01Z'),
+			('bekleyen@yildizskylab.com', 'c', 'pending', 'yk', '2026-01-01Z', NULL, NULL, NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.Run(ctx, db.URL); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Pool.Query(ctx, `SELECT address || ' ' || coalesce(in_yk::text, 'null') FROM addresses ORDER BY address`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"aktif@yildizskylab.com true", "bekleyen@yildizskylab.com true", "birakilan@yildizskylab.com null"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("in_yk %q", got)
+	}
+	// And down again.
+	if err := runner.Migrate(20261204070000); err != nil {
+		t.Fatal(err)
+	}
+}

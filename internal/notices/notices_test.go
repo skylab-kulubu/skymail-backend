@@ -175,7 +175,7 @@ func TestWorker(t *testing.T) {
 		if _, err := store.AssignMember(ctx, yk, address, owner, member, clock); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.ConfirmExchange(ctx, yk, address, clock); err != nil {
+		if _, err := store.ConfirmMember(ctx, yk, address, owner, member, clock); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -275,6 +275,28 @@ func TestWorker(t *testing.T) {
 		}
 	})
 
+	t.Run("a notice deleted after it was claimed (the person's erasure) is not sent", func(t *testing.T) {
+		const (
+			first  = "77777777-7777-4777-8777-777777777777"
+			erased = "88888888-8888-4888-8888-888888888888"
+		)
+		activate("ilk.kisi@yildizskylab.com", first)
+		activate("silinen.kisi@yildizskylab.com", erased)
+		var sent []string
+		erasing := senderFunc(func(_ context.Context, n notices.Notice) error {
+			sent = append(sent, n.Owner)
+			// The second person's account is erased while the first
+			// notice goes: their notice, claimed with it, goes too.
+			_, err := db.Pool.Exec(ctx, `DELETE FROM address_notices WHERE owner_sub = $1`, erased)
+			return err
+		})
+		w := notices.NewWorker(db.Pool, erasing, now, zerolog.Nop())
+		got, err := w.Process(ctx)
+		if err != nil || got != (notices.Result{Sent: 1, Dropped: 1}) || len(sent) != 1 || sent[0] != first {
+			t.Fatalf("%+v %v, sent to %v", got, err, sent)
+		}
+	})
+
 	t.Run("run stops with its context", func(t *testing.T) {
 		runCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -290,3 +312,8 @@ func TestWorker(t *testing.T) {
 		}
 	})
 }
+
+// senderFunc is a Sender of a function.
+type senderFunc func(context.Context, notices.Notice) error
+
+func (f senderFunc) Send(ctx context.Context, n notices.Notice) error { return f(ctx, n) }

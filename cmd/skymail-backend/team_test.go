@@ -392,7 +392,7 @@ func TestTeamMailbox(t *testing.T) {
 		f.want(f.postJSON(teamPath("/reassign"), subYK, `{"from_sub": "`+subMember+`", "to_sub": "`+subMember+`"}`), 400, "mail.bad_reassignment")
 		// A pending address is still theirs too.
 		store := addresses.NewStore(f.db.Pool)
-		if _, err := store.Assign(context.Background(), subYK, "yeni.adres@yildizskylab.com", subMember, f.clock); err != nil {
+		if _, err := store.AssignMember(context.Background(), subYK, "yeni.adres@yildizskylab.com", subMember, ykMember, f.clock); err != nil {
 			t.Fatal(err)
 		}
 		f.want(f.postJSON(teamPath("/reassign"), subYK, body), 409, "mail.person_still_active")
@@ -434,12 +434,12 @@ func TestTeamMailbox(t *testing.T) {
 		}
 		// The leaver gets the address back: mail to them alone, as a reply,
 		// is theirs again, not the successor's.
-		back, err := store.Assign(context.Background(), subYK, yeniUye, subMember, f.clock)
+		back, err := store.AssignMember(context.Background(), subYK, yeniUye, subMember, ykMember, f.clock)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if back.State != addresses.StateActive {
-			if _, err := store.ConfirmExchange(context.Background(), subYK, yeniUye, f.clock); err != nil {
+			if _, err := store.ConfirmMember(context.Background(), subYK, yeniUye, subMember, ykMember, f.clock); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -739,14 +739,14 @@ func TestTeamMailbox(t *testing.T) {
 		// (no access by surprise); only a new one counts.
 		f.clock = f.clock.Add(time.Hour)
 		store := addresses.NewStore(f.db.Pool)
-		back, err := store.Assign(context.Background(), subYK, kagan, subYK, f.clock)
+		back, err := store.AssignMember(context.Background(), subYK, kagan, subYK, ykMember, f.clock)
 		if err != nil {
 			t.Fatal(err)
 		}
 		// Released, still an alias in Exchange: active again at once, or
 		// pending until confirmed.
 		if back.State != addresses.StateActive {
-			if _, err := store.ConfirmExchange(context.Background(), subYK, kagan, f.clock); err != nil {
+			if _, err := store.ConfirmMember(context.Background(), subYK, kagan, subYK, ykMember, f.clock); err != nil {
 				t.Fatal(err)
 			}
 		}

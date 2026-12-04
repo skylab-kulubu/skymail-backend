@@ -8,6 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -96,31 +100,116 @@ func DueSince(now time.Time) time.Time {
 	return due
 }
 
-// Report is what one run did: how many owners core was asked about and how
-// many addresses each outcome (addresses.Outcome…) met. It names nobody.
+// Mode is SKYMAIL_MEMBERSHIP_CHECK: off (no check), dry-run (core is asked
+// and what would be done is counted and logged; nothing changes) or on.
+type Mode string
+
+const (
+	ModeOff    Mode = "off"
+	ModeDryRun Mode = "dry-run"
+	ModeOn     Mode = "on"
+)
+
+// Config is the check's settings.
+type Config struct {
+	Mode Mode
+	// MaxReleases, when set (SKYMAIL_MEMBERSHIP_MAX_RELEASES), is the most
+	// releases one run applies, in place of the default brake
+	// (ReleaseLimit): for a cleanup YK means.
+	MaxReleases *int
+}
+
+// ConfigFromEnv reads SKYMAIL_MEMBERSHIP_CHECK (default dry-run: the first
+// nights only count) and SKYMAIL_MEMBERSHIP_MAX_RELEASES (a whole number,
+// 0 or more); anything else stops startup.
+func ConfigFromEnv(value func(string) string) (Config, error) {
+	cfg := Config{Mode: ModeDryRun}
+	switch raw := Mode(strings.TrimSpace(value("SKYMAIL_MEMBERSHIP_CHECK"))); raw {
+	case "":
+	case ModeOff, ModeDryRun, ModeOn:
+		cfg.Mode = raw
+	default:
+		return cfg, fmt.Errorf("SKYMAIL_MEMBERSHIP_CHECK is off, dry-run or on, not %q", string(raw))
+	}
+	if raw := strings.TrimSpace(value("SKYMAIL_MEMBERSHIP_MAX_RELEASES")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return cfg, fmt.Errorf("SKYMAIL_MEMBERSHIP_MAX_RELEASES is a whole number, 0 or more, not %q", raw)
+		}
+		cfg.MaxReleases = &n
+	}
+	return cfg, nil
+}
+
+// The brake on mass releases (the review of ticket 35; Microsoft Entra
+// Connect's "prevent accidental deletes"): a run whose releases would pass
+// ReleaseLimit applies none of them.
+const (
+	// releaseFloor is the fewest releases the brake allows a run.
+	releaseFloor = 5
+	// releasePercent is the share of the owners asked the brake allows.
+	releasePercent = 10
+)
+
+// ReleaseLimit is the most releases a run that asked about asked owners
+// applies: max(5, 10% of asked), or the configured MaxReleases.
+func (c Config) ReleaseLimit(asked int) int {
+	if c.MaxReleases != nil {
+		return *c.MaxReleases
+	}
+	return max(releaseFloor, asked*releasePercent/100)
+}
+
+// Report is what one run did, or in a dry run would do: how many owners
+// core was asked about, how many addresses each outcome (addresses.Outcome…)
+// met, and the brake: the releases it found and its limit. Held: there were
+// more than the limit, and none was applied (each one an OutcomeHeld). It
+// names nobody.
 type Report struct {
+	Mode     Mode           `json:"mode"`
 	Asked    int            `json:"asked"`
 	Skipped  int            `json:"skipped"`
 	Outcomes map[string]int `json:"outcomes"`
+	Releases int            `json:"releases"`
+	Limit    int            `json:"limit"`
+	Held     bool           `json:"held"`
 }
+
+// OutcomeHeld is a release the brake did not apply.
+const OutcomeHeld = "release_held"
 
 // Job is the nightly membership check.
 type Job struct {
-	db     *pgxpool.Pool
-	store  *addresses.Store
-	core   Resolver
-	now    func() time.Time
-	logger zerolog.Logger
+	db      *pgxpool.Pool
+	store   *addresses.Store
+	core    Resolver
+	now     func() time.Time
+	logger  zerolog.Logger
+	cfg     Config
+	metrics *Metrics
 }
 
 // NewJob checks store's active addresses (db holds them and job_runs) with
-// core's answers; now is the clock.
-func NewJob(db *pgxpool.Pool, store *addresses.Store, core Resolver, now func() time.Time, logger zerolog.Logger) *Job {
-	return &Job{db: db, store: store, core: core, now: now, logger: logger}
+// core's answers, as cfg says; now is the clock; metrics (nil: none) count
+// the runs for /v1/metrics.
+func NewJob(db *pgxpool.Pool, store *addresses.Store, core Resolver, now func() time.Time, logger zerolog.Logger, cfg Config, metrics *Metrics) *Job {
+	return &Job{db: db, store: store, core: core, now: now, logger: logger, cfg: cfg, metrics: metrics}
+}
+
+// runName is the run's row in job_runs: a dry run's is its own, so turning
+// the check on the same day still runs it.
+func (j *Job) runName() string {
+	if j.cfg.Mode == ModeDryRun {
+		return JobName + ":" + string(ModeDryRun)
+	}
+	return JobName
 }
 
 // Run ticks every interval until ctx ends: the day's check when it is due.
 func (j *Job) Run(ctx context.Context, interval time.Duration) {
+	if j.cfg.Mode == ModeOff {
+		return
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -132,8 +221,13 @@ func (j *Job) Run(ctx context.Context, interval time.Duration) {
 		case err != nil:
 			j.logger.Warn().Str("event", "membership_check_failed").Str("error", err.Error()).
 				Msg("the nightly membership check did not run through; nothing core did not answer for was changed, it is tried again")
+		case ran && report.Held:
+			j.logger.Error().Str("event", "membership_check_held").Str("mode", string(report.Mode)).Int("asked", report.Asked).
+				Int("releases", report.Releases).Int("limit", report.Limit).Interface("outcomes", report.Outcomes).
+				Msg("the nightly membership check would release more addresses than its limit: none was released (SKYMAIL_MEMBERSHIP_MAX_RELEASES lets a meant cleanup through)")
 		case ran:
-			j.logger.Info().Str("event", "membership_check").Int("asked", report.Asked).Int("skipped", report.Skipped).
+			j.logger.Info().Str("event", "membership_check").Str("mode", string(report.Mode)).Int("asked", report.Asked).
+				Int("skipped", report.Skipped).Int("releases", report.Releases).Int("limit", report.Limit).
 				Interface("outcomes", report.Outcomes).Msg("nightly membership check")
 		}
 		select {
@@ -145,9 +239,13 @@ func (j *Job) Run(ctx context.Context, interval time.Duration) {
 }
 
 // Tick runs the day's check when it is due and has not run yet, holding
-// the check's lock; ran is false when it was not due, already ran or
-// another task holds the lock.
+// the check's lock; ran is false when it was not due, already ran, the
+// check is off or another task holds the lock. A run the brake held counts
+// as the day's run.
 func (j *Job) Tick(ctx context.Context) (ran bool, report Report, err error) {
+	if j.cfg.Mode == ModeOff {
+		return false, report, nil
+	}
 	now := j.now()
 	due := DueSince(now)
 	if due.IsZero() {
@@ -169,7 +267,7 @@ func (j *Job) Tick(ctx context.Context) (ran bool, report Report, err error) {
 		_, _ = conn.Exec(context.WithoutCancel(ctx), `SELECT pg_advisory_unlock(hashtextextended($1, 0))`, LockName)
 	}()
 	var last time.Time
-	err = conn.QueryRow(ctx, `SELECT ran_at FROM job_runs WHERE name = $1`, JobName).Scan(&last)
+	err = conn.QueryRow(ctx, `SELECT ran_at FROM job_runs WHERE name = $1`, j.runName()).Scan(&last)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return false, report, err
 	}
@@ -177,39 +275,48 @@ func (j *Job) Tick(ctx context.Context) (ran bool, report Report, err error) {
 		return false, report, nil
 	}
 	report, err = j.Check(ctx, now)
+	j.metrics.observe(report, err, now)
 	if err != nil {
 		return true, report, err
 	}
 	_, err = conn.Exec(ctx, `INSERT INTO job_runs (name, ran_at) VALUES ($1, $2)
-		ON CONFLICT (name) DO UPDATE SET ran_at = EXCLUDED.ran_at`, JobName, now)
+		ON CONFLICT (name) DO UPDATE SET ran_at = EXCLUDED.ran_at`, j.runName(), now)
 	return true, report, err
 }
 
 // Check asks core about every active address's owner, all of them first
 // (MaxResolve at a time): when core does not answer for everyone, nothing
-// changes. Then each address takes what core said
-// (addresses.Store.ApplyMembership). An owner that is not a subject as
-// Keycloak writes it is skipped (core would refuse the whole question).
+// changes. Then it counts the releases what core said makes (the brake):
+// past the limit none is applied. A dry run stops there, having counted
+// what each address would take (addresses.Predict). Otherwise each address
+// takes what core said (addresses.Store.ApplyMembership), the releases
+// aside when the brake held. An owner that is not a subject as Keycloak
+// writes it is skipped (core would refuse the whole question).
 func (j *Job) Check(ctx context.Context, now time.Time) (Report, error) {
-	report := Report{Outcomes: map[string]int{}}
-	owners, err := j.store.ActiveOwners(ctx)
+	report := Report{Mode: j.cfg.Mode, Outcomes: map[string]int{}}
+	active, err := j.store.List(ctx, addresses.Filter{States: []string{addresses.StateActive}})
 	if err != nil {
 		return report, err
 	}
-	var asked []addresses.Owner
+	var asked []addresses.Address
 	var subs []string
 	seen := map[string]bool{}
-	for _, o := range owners {
-		if id, err := uuid.Parse(o.Sub); err != nil || id.String() != o.Sub || o.Sub == addresses.ErasedOwner {
+	for _, a := range active {
+		if a.OwnerSub == nil {
+			continue
+		}
+		sub := *a.OwnerSub
+		if id, err := uuid.Parse(sub); err != nil || id.String() != sub || sub == addresses.ErasedOwner {
 			report.Skipped++
 			continue
 		}
-		asked = append(asked, o)
-		if !seen[o.Sub] {
-			seen[o.Sub] = true
-			subs = append(subs, o.Sub)
+		asked = append(asked, a)
+		if !seen[sub] {
+			seen[sub] = true
+			subs = append(subs, sub)
 		}
 	}
+	report.Limit = j.cfg.ReleaseLimit(len(subs))
 	if len(subs) == 0 {
 		return report, nil
 	}
@@ -234,12 +341,87 @@ func (j *Job) Check(ctx context.Context, now time.Time) (Report, error) {
 		}
 	}
 	report.Asked = len(subs)
-	for _, o := range asked {
-		outcome, err := j.store.ApplyMembership(ctx, o, Of(answers[o.Sub]), now)
+	for _, a := range asked {
+		if Of(answers[*a.OwnerSub]).Releases() != "" {
+			report.Releases++
+		}
+	}
+	report.Held = report.Releases > report.Limit
+	for _, a := range asked {
+		m := Of(answers[*a.OwnerSub])
+		if report.Held && m.Releases() != "" {
+			report.Outcomes[OutcomeHeld]++
+			continue
+		}
+		if j.cfg.Mode != ModeOn {
+			report.Outcomes[addresses.Predict(a, m)]++
+			continue
+		}
+		outcome, err := j.store.ApplyMembership(ctx, addresses.Owner{Address: a.Address, Sub: *a.OwnerSub}, m, now)
 		if err != nil {
 			return report, err
 		}
 		report.Outcomes[outcome]++
 	}
 	return report, nil
+}
+
+// Metrics counts the check's runs for /v1/metrics: by result, and the last
+// run's time, releases and limit. Counts only, never a person. Each task
+// counts its own runs (the run is one task's).
+type Metrics struct {
+	mu       sync.Mutex
+	mode     Mode
+	runs     map[string]int64
+	last     time.Time
+	releases int
+	limit    int
+}
+
+// NewMetrics counts for a check in mode.
+func NewMetrics(mode Mode) *Metrics {
+	return &Metrics{mode: mode, runs: map[string]int64{}}
+}
+
+func (m *Metrics) observe(r Report, err error, at time.Time) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	result := "ok"
+	switch {
+	case err != nil:
+		result = "failed"
+	case r.Held:
+		result = "held"
+	case r.Mode == ModeDryRun:
+		result = "dry_run"
+	}
+	m.runs[result]++
+	if err == nil {
+		m.last, m.releases, m.limit = at, r.Releases, r.Limit
+	}
+}
+
+// WriteTo writes the metrics in Prometheus' text format.
+func (m *Metrics) WriteTo(w io.Writer) (int64, error) {
+	if m == nil {
+		return 0, nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var b strings.Builder
+	fmt.Fprintf(&b, "# HELP skymail_membership_check_mode 1 for the nightly membership check's mode.\n# TYPE skymail_membership_check_mode gauge\nskymail_membership_check_mode{mode=%q} 1\n", string(m.mode))
+	b.WriteString("# HELP skymail_membership_check_runs_total The nightly membership check's runs on this task, by result (ok, dry_run, held: more releases than the limit, none applied; failed).\n# TYPE skymail_membership_check_runs_total counter\n")
+	for _, result := range []string{"ok", "dry_run", "held", "failed"} {
+		fmt.Fprintf(&b, "skymail_membership_check_runs_total{result=%q} %d\n", result, m.runs[result])
+	}
+	if !m.last.IsZero() {
+		fmt.Fprintf(&b, "# HELP skymail_membership_check_last_run_timestamp_seconds When this task's last check ran through.\n# TYPE skymail_membership_check_last_run_timestamp_seconds gauge\nskymail_membership_check_last_run_timestamp_seconds %d\n", m.last.Unix())
+		fmt.Fprintf(&b, "# HELP skymail_membership_check_releases The releases the last check found (applied unless held).\n# TYPE skymail_membership_check_releases gauge\nskymail_membership_check_releases %d\n", m.releases)
+		fmt.Fprintf(&b, "# HELP skymail_membership_check_release_limit The last check's brake: the most releases it applies.\n# TYPE skymail_membership_check_release_limit gauge\nskymail_membership_check_release_limit %d\n", m.limit)
+	}
+	n, err := io.WriteString(w, b.String())
+	return int64(n), err
 }
