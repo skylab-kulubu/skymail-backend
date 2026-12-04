@@ -87,7 +87,8 @@ func (s *Store) KnownPerson(ctx context.Context, sub string) (bool, error) {
 }
 
 // visible is the messages a view sees, with its state of each: by the
-// view's own access row, never a second copy, never a hidden message
+// view's own access row (an assignment's only while it counts,
+// reader.AccessOpens), never a second copy, never a hidden message
 // unless includeHidden (DK). mine marks what the view sent (a sent item it
 // sees as its own send; the team's: every sent item it sees, info@ sent
 // it); a copy delivered back into info@ is received, even with the view's
@@ -110,7 +111,7 @@ func visible(includeHidden bool) string {
 		FROM access a
 		JOIN messages m ON m.id = a.message_id
 		LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
-		WHERE a.view = $1 AND m.duplicate_of IS NULL` + hidden + `)`
+		WHERE a.view = $1 AND m.duplicate_of IS NULL AND ` + reader.AccessOpens + hidden + `)`
 }
 
 // folderWhere is which messages of visible (as v) are in a folder. A
@@ -363,7 +364,7 @@ const messageFrom = `FROM access a
 	JOIN messages m ON m.id = a.message_id
 	LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
 	LEFT JOIN sends snd ON snd.id = m.send_id
-	WHERE a.view = $1 AND m.duplicate_of IS NULL`
+	WHERE a.view = $1 AND m.duplicate_of IS NULL AND ` + reader.AccessOpens
 
 func hiddenWhere(scope Scope) string {
 	if scope.Audited() {

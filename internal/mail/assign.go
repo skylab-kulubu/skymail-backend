@@ -17,15 +17,15 @@ import (
 // MaxAssignees bounds the addresses one assignment names.
 const MaxAssignees = 20
 
-// liveAssignment is an assignment (g) that counts: its address is its
-// assignee's active one, and has been since before the assignment (its
-// open stretch began no later). One whose address was released, or given
-// to someone else, counts as none: the message is open again (ticket 18);
-// and it does not count again when the same person gets the address back
-// (no access by surprise): only a new assignment does.
-const liveAssignment = `EXISTS (SELECT 1 FROM address_periods ap
-	WHERE ap.address = g.address AND ap.owner_sub = g.assignee_sub AND ap.active_until IS NULL
-		AND ap.active_from <= g.assigned_at)`
+// liveAssignment is an assignment (g) that counts: the stretch of its
+// address it was given in (period_id) is still open. One whose address was
+// released, or given to someone else, counts as none: the message is open
+// again, and its access no longer opens it in the person's own view
+// (ticket 18); it does not count again when the same person gets the
+// address back (a new stretch, no access by surprise): only a new
+// assignment does. The stretch is compared by its identity, never by two
+// clocks.
+const liveAssignment = reader.LiveAssignment
 
 // ErrReassignmentNotFound is a reassignment that does not exist or was
 // revoked already.
@@ -55,30 +55,36 @@ func teamMessage(ctx context.Context, tx pgx.Tx, id int64) error {
 	return err
 }
 
-// activeOwner is the owner of address while it is an active club address
-// (locked until the transaction ends, so it is not released meanwhile);
-// ErrAssigneeNotActive otherwise.
-func activeOwner(ctx context.Context, tx pgx.Tx, address string) (string, error) {
+// activeOwner is the owner of address while it is an active club address,
+// and the open stretch it is active in (locked until the transaction ends,
+// so it is not released meanwhile); ErrAssigneeNotActive otherwise.
+func activeOwner(ctx context.Context, tx pgx.Tx, address string) (string, int64, error) {
 	var owner string
-	err := tx.QueryRow(ctx, `SELECT owner_sub FROM addresses WHERE address = $1 AND state = 'active' AND owner_sub IS NOT NULL FOR SHARE`,
-		address).Scan(&owner)
+	var period int64
+	err := tx.QueryRow(ctx, `
+		SELECT a.owner_sub, p.id FROM addresses a
+		JOIN address_periods p ON p.address = a.address AND p.owner_sub = a.owner_sub AND p.active_until IS NULL
+		WHERE a.address = $1 AND a.state = 'active' AND a.owner_sub IS NOT NULL
+		FOR SHARE OF a`, address).Scan(&owner, &period)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", ErrAssigneeNotActive.WithParams(map[string]any{"address": address})
+		return "", 0, ErrAssigneeNotActive.WithParams(map[string]any{"address": address})
 	}
-	return owner, err
+	return owner, period, err
 }
 
-// give gives message id to owner (as address): the assignment (a dropped
-// one, of an address since released, given anew), and an access row unless
-// they see it already; out of their trash, shown again if they had hidden
-// it, so they see it. It says whether it was new.
-func give(ctx context.Context, tx pgx.Tx, id int64, owner, address, actor string, now time.Time) (bool, error) {
-	tag, err := tx.Exec(ctx, `INSERT INTO assignments AS g (message_id, assignee_sub, address, assigned_by, assigned_at)
-		VALUES ($1, $2, $3, $4, $5)
+// give gives message id to owner (as address, active in period): the
+// assignment, and an access row unless they see it already; out of their
+// trash, shown again if they had hidden it, so they see it. One they have
+// already that does not count, or came another way (inherited, or a
+// leaver's mail given to them, which its revoke would take), becomes this
+// assignment. It says whether it was new.
+func give(ctx context.Context, tx pgx.Tx, id int64, owner, address string, period int64, actor string, now time.Time) (bool, error) {
+	tag, err := tx.Exec(ctx, `INSERT INTO assignments AS g (message_id, assignee_sub, address, assigned_by, assigned_at, period_id)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (message_id, assignee_sub) DO UPDATE
 			SET address = excluded.address, assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at,
-				reassignment_id = NULL
-			WHERE NOT `+liveAssignment, id, owner, address, actor, now)
+				period_id = excluded.period_id, inherited = false, reassignment_id = NULL
+			WHERE NOT `+liveAssignment+` OR g.inherited OR g.reassignment_id IS NOT NULL`, id, owner, address, actor, now, period)
 	if err != nil || tag.RowsAffected() == 0 {
 		return false, err
 	}
@@ -105,11 +111,11 @@ func (s *Store) Assign(ctx context.Context, actor string, id int64, addresses []
 			return err
 		}
 		for _, address := range addresses {
-			owner, err := activeOwner(ctx, tx, address)
+			owner, period, err := activeOwner(ctx, tx, address)
 			if err != nil {
 				return err
 			}
-			added, err := give(ctx, tx, id, owner, address, actor, now)
+			added, err := give(ctx, tx, id, owner, address, period, actor, now)
 			if err != nil {
 				return err
 			}
@@ -129,10 +135,12 @@ func (s *Store) Assign(ctx context.Context, actor string, id int64, addresses []
 }
 
 // Unassign takes the team's message id back from those it was given to as
-// addresses: the assignment goes, and their access with it when the
-// assignment was why they saw it (their state of it too). An address it was
-// not given to changes nothing. Each one taken back is written to the
-// audit log. It answers whom the message is given to now.
+// addresses, for the whole conversation: the assignment goes, and so do
+// the ones the conversation's replies took over from them (inherited), with
+// their access wherever an assignment was why they saw it (their state too).
+// An address it was not given to changes nothing. Each one taken back is
+// written to the audit log, with the inherited ones it took too. It
+// answers whom the message is given to now.
 func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses []string) ([]Assignee, error) {
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		if err := teamMessage(ctx, tx, id); err != nil {
@@ -148,12 +156,30 @@ func (s *Store) Unassign(ctx context.Context, actor string, id int64, addresses 
 			if err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `DELETE FROM access WHERE message_id = $1 AND view = $2 AND via = 'assigned'`,
-				id, reader.PersonView(owner)); err != nil {
+			rows, err := tx.Query(ctx, `
+				WITH taken AS (
+					DELETE FROM assignments g USING messages m, messages o
+					WHERE o.id = $1 AND m.thread_id = o.thread_id AND g.message_id = m.id
+						AND g.assignee_sub = $2 AND g.inherited AND g.reassignment_id IS NULL
+					RETURNING g.message_id)
+				SELECT message_id FROM taken ORDER BY message_id`, id, owner)
+			if err != nil {
 				return err
 			}
+			inherited, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `DELETE FROM access WHERE message_id = ANY($1) AND view = $2 AND via = 'assigned'`,
+				append([]int64{id}, inherited...), reader.PersonView(owner)); err != nil {
+				return err
+			}
+			details := map[string]any{"assignee_sub": owner}
+			if len(inherited) > 0 {
+				details["inherited_messages"] = inherited
+			}
 			if err := audit.Write(ctx, tx, audit.Entry{Actor: actor, Action: AuditUnassigned,
-				Target: "message:" + strconv.FormatInt(id, 10), Details: map[string]any{"assignee_sub": owner}}); err != nil {
+				Target: "message:" + strconv.FormatInt(id, 10), Details: details}); err != nil {
 				return err
 			}
 		}
@@ -218,7 +244,12 @@ func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.T
 			return ErrPersonStillActive
 		}
 		var address string
-		err = tx.QueryRow(ctx, `SELECT address FROM addresses WHERE owner_sub = $1 AND state = 'active' FOR SHARE`, to).Scan(&address)
+		var period int64
+		err = tx.QueryRow(ctx, `
+			SELECT a.address, p.id FROM addresses a
+			JOIN address_periods p ON p.address = a.address AND p.owner_sub = a.owner_sub AND p.active_until IS NULL
+			WHERE a.owner_sub = $1 AND a.state = 'active'
+			FOR SHARE OF a`, to).Scan(&address, &period)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrAssigneeNotActive
 		}
@@ -231,12 +262,12 @@ func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.T
 		}
 		rows, err = tx.Query(ctx, `
 			WITH given AS (
-				INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, reassignment_id)
-				SELECT a.message_id, $2, $3, $4, $5, $7
+				INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, reassignment_id, period_id)
+				SELECT a.message_id, $2, $3, $4, $5, $7, $8
 				FROM access a
 				JOIN messages m ON m.id = a.message_id
 				LEFT JOIN message_states s ON s.message_id = a.message_id AND s.view = a.view
-				WHERE a.view = $1 AND m.duplicate_of IS NULL AND s.hidden_at IS NULL
+				WHERE a.view = $1 AND m.duplicate_of IS NULL AND s.hidden_at IS NULL AND `+reader.AccessOpens+`
 				ON CONFLICT (message_id, assignee_sub) DO NOTHING
 				RETURNING message_id),
 			seen AS (
@@ -248,7 +279,7 @@ func (s *Store) Reassign(ctx context.Context, actor, from, to string, now time.T
 				WHERE view = $6 AND message_id IN (SELECT message_id FROM given)
 					AND (trashed_at IS NOT NULL OR hidden_at IS NOT NULL))
 			SELECT message_id FROM given ORDER BY message_id`,
-			reader.PersonView(from), to, address, actor, now, reader.PersonView(to), out.ID)
+			reader.PersonView(from), to, address, actor, now, reader.PersonView(to), out.ID, period)
 		if err != nil {
 			return err
 		}

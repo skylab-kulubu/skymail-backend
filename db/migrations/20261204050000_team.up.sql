@@ -6,18 +6,24 @@
 -- it null: the person is the view).
 ALTER TABLE message_states ADD COLUMN updated_by text;
 
--- A message of the team's given to someone (SPEC §8): an active club
--- address and its owner when it was assigned. The assignee sees it in
--- "Benim postalarım" through an access row (via assigned) unless they saw
--- it already; the team sees "Atanan: <address>". Unassigning deletes the
--- row, and the access row with it if assigned was why they saw it. A
--- leaver's messages given to a successor (POST /v1/team/reassign) are
--- assignments too, of that reassignment (reassignment_id), and its revoke
--- takes back exactly those. A new message of an assigned conversation
--- takes its assignments over (assigned_by null: SkyMail). An assignment
--- whose address is no longer its assignee's active one counts as none
--- (the message is open again). Account erasure (ticket 20) deletes the
--- erased person's rows and nulls assigned_by.
+-- A message given to someone (SPEC §8): an active club address and its
+-- owner, and the stretch (address_periods) it was active in when it was
+-- given. The assignee sees it in "Benim postalarım" through an access row
+-- (via assigned) unless they saw it already; the team sees "Atanan:
+-- <address>". An assignment counts only while that stretch is open: once
+-- the address is released it counts as none (the message is open again,
+-- and its access row no longer opens it in the person's own view), and it
+-- does not count again when the same person gets the address back (a new
+-- stretch): only a new assignment does.
+--
+-- A reply to an assigned message takes the assignment over (inherited,
+-- with the same stretch and reassignment): the assignee's access to it is
+-- via assigned too, so taking the assignment back takes the conversation's
+-- inherited ones with it. A leaver's messages given to a successor (POST
+-- /v1/team/reassign) are assignments of that reassignment
+-- (reassignment_id), and its revoke takes back exactly those. Account
+-- erasure (ticket 20) deletes the erased person's rows and nulls
+-- assigned_by.
 --
 -- reassignments: who gave whose mail to whom, when; revoked_at once it was
 -- taken back.
@@ -38,6 +44,8 @@ CREATE TABLE assignments (
     address text NOT NULL,
     assigned_by text,
     assigned_at timestamptz NOT NULL,
+    period_id bigint NOT NULL REFERENCES address_periods (id),
+    inherited boolean NOT NULL DEFAULT false,
     reassignment_id bigint REFERENCES reassignments (id),
     PRIMARY KEY (message_id, assignee_sub)
 );

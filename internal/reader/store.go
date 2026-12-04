@@ -272,10 +272,12 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			break
 		}
 	}
+	var parentID string
 	for _, id := range parentIDs {
 		if _, ok := threads[id]; !ok {
 			continue
 		}
+		parentID = id
 		views, err := viewsOf(ctx, tx, id)
 		if err != nil {
 			return out, err
@@ -313,15 +315,14 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 			return out, err
 		}
 	}
-	// A new message of an assigned conversation of the team's takes its
-	// assignments over (ticket 18, as Front's and Help Scout's): it stays
-	// in Assigned, and the assignees see it.
-	for _, a := range out.Result.Access {
-		if a.View == TeamView {
-			if err := inheritAssignments(ctx, tx, out.MessageID, thread, it.ReceivedAt); err != nil {
-				return out, err
-			}
-			break
+	// A reply to an assigned message takes its assignments over (ticket
+	// 18, as Front's and Help Scout's): the conversation stays in Assigned,
+	// and the assignees see the reply through it (via assigned), so taking
+	// the assignment back takes the reply too. Classification gave no view
+	// for an assignment (viewsOf).
+	if parentID != "" {
+		if err := inheritAssignments(ctx, tx, out.MessageID, parentID); err != nil {
+			return out, err
 		}
 	}
 	// SkyMail's own send: its sent copy went from the address asked for,
@@ -350,24 +351,28 @@ func (s *Store) index(ctx context.Context, tx pgx.Tx, mailbox string, it Item, w
 // SkyMail makes itself has no actor and says inherited.
 const AuditAssigned = "mail.assigned"
 
-// inheritAssignments gives the new message id of the team's conversation
-// thread to whoever the team's other messages in it are given to (an
-// assignment that counts, as mail's liveAssignment: its address its
-// assignee's active one since before it; not a leaver's mail given to a
-// successor), each written to the audit log. Its time is the message's
-// (never before the assignment it takes over).
-func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64, receivedAt time.Time) error {
+// LiveAssignment is an assignment (g) that counts: the stretch of its
+// address it was given in is still open (mail's assignments; ticket 18).
+const LiveAssignment = `EXISTS (SELECT 1 FROM address_periods ap WHERE ap.id = g.period_id AND ap.active_until IS NULL)`
+
+// AccessOpens is an access row (a) that opens its view: any but an
+// assignment's, and an assignment's while the assignment counts.
+const AccessOpens = `(a.via <> 'assigned' OR EXISTS (SELECT 1 FROM assignments g
+	WHERE g.message_id = a.message_id AND a.view = 'person:' || g.assignee_sub AND ` + LiveAssignment + `))`
+
+// inheritAssignments gives the new message id to whoever the message it
+// replies to (parent, its internetMessageId) is given to, with each
+// assignment that counts: the same address, stretch and reassignment,
+// marked inherited, and the access through it (via assigned) unless they see
+// it already. Each is written to the audit log.
+func inheritAssignments(ctx context.Context, tx pgx.Tx, id int64, parent string) error {
 	rows, err := tx.Query(ctx, `
 		WITH taken AS (
-			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at)
-			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, greatest($3::timestamptz, g.assigned_at)
+			INSERT INTO assignments (message_id, assignee_sub, address, assigned_by, assigned_at, period_id, inherited, reassignment_id)
+			SELECT DISTINCT ON (g.assignee_sub) $1::bigint, g.assignee_sub, g.address, NULL, g.assigned_at, g.period_id, true, g.reassignment_id
 			FROM assignments g
 			JOIN messages m ON m.id = g.message_id
-			JOIN access a ON a.message_id = m.id AND a.view = 'team'
-			WHERE m.thread_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND g.reassignment_id IS NULL
-				AND EXISTS (SELECT 1 FROM address_periods ap
-					WHERE ap.address = g.address AND ap.owner_sub = g.assignee_sub AND ap.active_until IS NULL
-						AND ap.active_from <= g.assigned_at)
+			WHERE m.internet_message_id = $2 AND m.id <> $1 AND m.duplicate_of IS NULL AND `+LiveAssignment+`
 			ORDER BY g.assignee_sub, g.assigned_at DESC
 			ON CONFLICT (message_id, assignee_sub) DO NOTHING
 			RETURNING assignee_sub),
@@ -375,7 +380,7 @@ func inheritAssignments(ctx context.Context, tx pgx.Tx, id, thread int64, receiv
 			INSERT INTO access (message_id, view, via)
 			SELECT $1, 'person:' || assignee_sub, 'assigned' FROM taken
 			ON CONFLICT (message_id, view) DO NOTHING)
-		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, thread, receivedAt)
+		SELECT assignee_sub FROM taken ORDER BY assignee_sub`, id, parent)
 	if err != nil {
 		return err
 	}
@@ -460,11 +465,17 @@ func knownThreads(ctx context.Context, tx pgx.Tx, ids []string) (map[string]int6
 	return out, rows.Err()
 }
 
-// viewsOf are the views that see a message (every indexed copy of it).
+// viewsOf are the views that see a message (every indexed copy of it) for
+// a reason of their own: a person who sees it only because it was given to
+// them (via assigned) is not one. A reply reaches them only through the
+// assignment, while it counts (inheritAssignments), so taking it back takes
+// the conversation back.
 func viewsOf(ctx context.Context, tx pgx.Tx, internetMessageID string) ([]string, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT DISTINCT a.view FROM access a JOIN messages m ON m.id = a.message_id
+		SELECT a.view FROM access a JOIN messages m ON m.id = a.message_id
 		WHERE m.internet_message_id = $1 AND m.duplicate_of IS NULL
+		GROUP BY a.view
+		HAVING bool_or(a.view = 'team' OR a.via <> 'assigned')
 		ORDER BY a.view`, internetMessageID)
 	if err != nil {
 		return nil, err
