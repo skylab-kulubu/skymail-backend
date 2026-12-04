@@ -2,7 +2,7 @@
 # Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 # Build stage
-FROM golang:1.25-alpine AS builder
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS builder
 WORKDIR /app
 COPY go.mod go.sum ./
 RUN go mod download

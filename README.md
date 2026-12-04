@@ -12,7 +12,7 @@
 
   <p>
     <a href="https://github.com/skylab-kulubu/skymail-backend/actions/workflows/checks.yml"><img src="https://img.shields.io/github/actions/workflow/status/skylab-kulubu/skymail-backend/checks.yml?branch=main&style=flat-square&label=checks" alt="Checks" /></a>
-    <img src="https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.25" />
+    <img src="https://img.shields.io/badge/Go-1.27-00ADD8?style=flat-square&logo=go&logoColor=white" alt="Go 1.27" />
     <img src="https://img.shields.io/badge/Fiber-v3-00ACD7?style=flat-square" alt="Fiber v3" />
     <img src="https://img.shields.io/badge/PostgreSQL-17-4169E1?style=flat-square&logo=postgresql&logoColor=white" alt="PostgreSQL 17" />
     <img src="https://img.shields.io/badge/Microsoft%20Graph-v1.0-0078D4?style=flat-square&logo=microsoft&logoColor=white" alt="Microsoft Graph v1.0" />
@@ -186,7 +186,7 @@ flowchart LR
 
 | Katman | Teknoloji |
 |---|---|
-| Dil | Go 1.25 (`go.mod`: `go 1.25.0`; imaj `golang:1.25-alpine` ile derlenir, `alpine` üstünde koşar) |
+| Dil | Go 1.27 (`go.mod`: `go 1.27.0`, `toolchain go1.27.4`; imaj `golang:1.27.4-alpine` ile derlenir, `alpine` üstünde koşar) |
 | HTTP | Fiber v3.5.0 (fasthttp 1.73.0) |
 | Veritabanı | PostgreSQL 17 (yerel ve CI `postgres:17-alpine`), pgx v5.9.2 |
 | Göçler | golang-migrate v4.19.1; SQL göçleri ikiliye gömülü |
@@ -618,7 +618,7 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 
 ## Yerel geliştirme
 
-Araçlar: Go 1.25, Docker (yerel PostgreSQL 17 ve veritabanı testleri), `make`. API belgesi için ayrı kurulum gerekmez (`go tool swag`, `go.mod`'daki `tool` satırı); yeni göç dosyası için [golang-migrate CLI](https://github.com/golang-migrate/migrate/tree/master/cmd/migrate).
+Araçlar: Go 1.27, Docker (yerel PostgreSQL 17 ve veritabanı testleri), `make`. API belgesi için ayrı kurulum gerekmez (`go tool swag`, `go.mod`'daki `tool` satırı); yeni göç dosyası için [golang-migrate CLI](https://github.com/golang-migrate/migrate/tree/master/cmd/migrate).
 
 ```bash
 cp .env.example .env    # SKYMAIL_GRAPH=fake: gerçek kutuya hiç gidilmez
