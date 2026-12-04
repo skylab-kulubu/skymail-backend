@@ -77,9 +77,9 @@ type Config struct {
 }
 
 // Verifier checks the erase route's bearer token locally against
-// Keycloak's published keys. The rest of SkyMail asks Keycloak's userinfo,
-// which proves a token is live but not whom it was issued to; this route has
-// to know the token is core-erasure's and meant for SkyMail (spec §5).
+// Keycloak's published keys, with the rules of this route: the token must be
+// core-erasure's service account's and meant for SkyMail (spec §5). The
+// people's routes of /v1 verify theirs with internal/oidc.
 type Verifier struct {
 	resourceClient string
 	callerClientID string
@@ -169,8 +169,7 @@ func (v *Verifier) Verify(ctx context.Context, authorization string) (Caller, er
 	// Application permission (Microsoft Graph's model): only the caller's
 	// service account may call, never a person's token that holds the role.
 	// Keycloak writes client_id (the service_account scope) into a client
-	// credentials token alone: read here from the verified token, as this
-	// route runs no userinfo.
+	// credentials token alone: read here from the verified token.
 	if clientID, _ := claims["client_id"].(string); clientID == "" || clientID != azp {
 		return Caller{}, ErrForbidden
 	}

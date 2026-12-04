@@ -173,6 +173,9 @@ func main() {
 	}
 	readiness := health.NewReadiness(readinessDB, health.Options{
 		Logf: func(format string, args ...any) { log.Warn().Msgf(format, args...) },
+		// KEYCLOAK_REALM_URL must be the realm's issuer (/v1 checks every
+		// token's iss against it): a mismatch keeps the task not ready.
+		Gate: middlewares.StartIssuerCheck(stop, cfg.KeycloakRealmURL),
 	})
 
 	addressStore := addresses.NewStore(db)

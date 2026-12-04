@@ -49,6 +49,12 @@ type Options struct {
 	// Logf says when the database stops answering and when it is back,
 	// once each. Nil logs nothing.
 	Logf func(format string, args ...any)
+	// Gate, when set, is asked before the database: a non-nil answer is the
+	// readiness answer, not cached and not logged here (its owner logs it).
+	// The token issuer check (oidc.IssuerCheck.Err: KEYCLOAK_REALM_URL is not
+	// the realm's issuer) is one: a configuration error, the same on every
+	// task, which no request can be served right through.
+	Gate func() error
 }
 
 // Readiness answers whether the task should get traffic.
@@ -58,6 +64,7 @@ type Readiness struct {
 	maxAge   time.Duration
 	now      func() time.Time
 	logf     func(format string, args ...any)
+	gate     func() error
 	draining atomic.Bool
 
 	mu       sync.Mutex
@@ -78,6 +85,7 @@ type ping struct {
 func NewReadiness(db Database, options Options) *Readiness {
 	r := &Readiness{
 		db: db, timeout: options.PingTimeout, maxAge: options.MaxAge, now: options.Now, logf: options.Logf,
+		gate: options.Gate,
 	}
 	if r.timeout <= 0 {
 		r.timeout = DefaultPingTimeout
@@ -113,6 +121,11 @@ func (r *Readiness) Check(ctx context.Context) error {
 	}
 	if r.draining.Load() {
 		return ErrDraining
+	}
+	if r.gate != nil {
+		if err := r.gate(); err != nil {
+			return err
+		}
 	}
 	if r.db == nil {
 		return nil
