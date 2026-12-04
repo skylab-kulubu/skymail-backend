@@ -43,18 +43,22 @@ var ErrDraftGraph = errors.New("send: Graph failed on a draft of an erased accou
 // own, and the team's whose from address is one of addresses (the person's
 // club addresses), one at a time under each draft's lock, as DiscardDraft
 // deletes one (deleted only while info@ says it is a draft and no send of
-// it may have gone), each forgotten once it is gone. It starts no draft
-// after deadline (the wall clock's: a time budget, not a record's time):
-// ErrDraftsLeft, with what it did. A Graph failure stops it too and is
-// returned (what it did before is done).
+// it may have gone), each forgotten once it is gone. deadline is the wall
+// clock's (a time budget, not a record's time): no draft is started after
+// it, and every call to Graph and the database ends by it; then it answers
+// ErrDraftsLeft with what it did. A Graph failure stops it too and is
+// returned (what it did before is done). A draft whose send began meanwhile
+// is left to the erasure's transaction and counted nowhere here.
 func (s *Service) EraseDrafts(ctx context.Context, sub string, addresses []string, deadline time.Time) (ErasedDrafts, error) {
 	var out ErasedDrafts
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
 	rows, err := s.store.db.Query(ctx, `SELECT d.id, d.team `+draftFrom+`
 		WHERE ((d.owner_sub = $1 AND NOT d.team) OR (d.team AND d.from_address = ANY($2)))
 			AND (d.send_id IS NULL OR s.state = 'failed')
 		ORDER BY d.id`, sub, addresses)
 	if err != nil {
-		return out, err
+		return out, outOfTime(err)
 	}
 	type pending struct {
 		id   int64
@@ -65,13 +69,13 @@ func (s *Service) EraseDrafts(ctx context.Context, sub string, addresses []strin
 		var p pending
 		if err := rows.Scan(&p.id, &p.team); err != nil {
 			rows.Close()
-			return out, err
+			return out, outOfTime(err)
 		}
 		list = append(list, p)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return out, err
+		return out, outOfTime(err)
 	}
 	if len(list) == 0 {
 		return out, nil
@@ -87,53 +91,77 @@ func (s *Service) EraseDrafts(ctx context.Context, sub string, addresses []strin
 		if p.team {
 			owner = TeamOwner
 		}
-		deleted, err := s.eraseDraft(ctx, owner, p.id, deadline)
+		outcome, err := s.eraseDraft(ctx, owner, p.id)
 		if err != nil {
-			return out, err
+			return out, outOfTime(err)
 		}
-		if deleted {
+		switch outcome {
+		case draftDeleted:
 			out.Deleted++
-		} else {
+		case draftForgotten:
 			out.Forgotten++
 		}
 	}
 	return out, nil
 }
 
-// eraseDraft deletes owner's draft id from info@ and forgets it (deleted),
-// or only forgets it when info@ has it no more or not as a draft. One whose
-// send began meanwhile is left for the erasure's transaction to forget.
-func (s *Service) eraseDraft(ctx context.Context, owner string, id int64, deadline time.Time) (bool, error) {
-	lctx, cancel := context.WithDeadline(ctx, deadline)
-	unlock, err := s.store.LockDraft(lctx, id)
-	cancel()
-	if errors.Is(err, ErrDraftBusy) {
-		return false, ErrDraftsLeft
+// outOfTime is err, or ErrDraftsLeft when it is the deadline's.
+func outOfTime(err error) error {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrDraftBusy) {
+		return ErrDraftsLeft
 	}
+	return err
+}
+
+// What eraseDraft did to a draft.
+type draftOutcome int
+
+const (
+	// draftSkipped: gone from the table meanwhile, or its send began
+	// meanwhile (the erasure's transaction forgets its row and counts it).
+	draftSkipped draftOutcome = iota
+	// draftDeleted: deleted from info@ for good, and forgotten.
+	draftDeleted
+	// draftForgotten: info@ had it no more, or not as a draft: forgotten.
+	draftForgotten
+)
+
+// eraseDraft deletes owner's draft id from info@ for good and forgets it,
+// or only forgets it when info@ has it no more or not as a draft.
+func (s *Service) eraseDraft(ctx context.Context, owner string, id int64) (draftOutcome, error) {
+	unlock, err := s.store.LockDraft(ctx, id)
 	if err != nil {
-		return false, err
+		return draftSkipped, err
 	}
 	defer unlock()
 	d, err := s.store.Draft(ctx, owner, id, true)
 	if errors.Is(err, ErrDraftNotFound) || (err == nil && d.sent) {
-		return false, nil
+		return draftSkipped, nil
 	}
 	if err != nil {
-		return false, err
+		return draftSkipped, err
 	}
 	m, err := s.graph.DraftState(ctx, s.mailbox, d.graphID)
 	switch {
 	case errors.Is(err, graph.ErrGone):
-		return false, s.store.deleteDraft(ctx, d, audit.System)
+		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
 	case err != nil:
-		s.logger.Warn().Str("event", "erasure_draft_failed").Str("error", reader.FailureClass(err)).Msg("Graph did not answer for a draft of an erased account")
-		return false, fmt.Errorf("%w: %w", ErrDraftGraph, err)
+		return draftSkipped, s.graphFailed(err, "Graph did not answer for a draft of an erased account")
 	case m.IsDraft == nil || !*m.IsDraft:
-		return false, s.store.deleteDraft(ctx, d, audit.System)
+		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
 	}
-	if err := s.graph.DeleteMessage(ctx, s.mailbox, d.graphID); err != nil {
-		s.logger.Warn().Str("event", "erasure_draft_failed").Str("error", reader.FailureClass(err)).Msg("Graph did not delete a draft of an erased account")
-		return false, fmt.Errorf("%w: %w", ErrDraftGraph, err)
+	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
+		return draftSkipped, s.graphFailed(err, "Graph did not delete a draft of an erased account")
 	}
-	return true, s.store.deleteDraft(ctx, d, audit.System)
+	return draftDeleted, s.store.deleteDraft(ctx, d, audit.System)
+}
+
+// graphFailed is Graph's failure on a draft of an erased account: the
+// deadline's (ErrDraftsLeft, through outOfTime), or ErrDraftGraph.
+func (s *Service) graphFailed(err error, message string) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	s.logger.Warn().Str("event", "erasure_draft_failed").Str("error", reader.FailureClass(err)).Msg(message)
+	return fmt.Errorf("%w: %w", ErrDraftGraph, err)
 }

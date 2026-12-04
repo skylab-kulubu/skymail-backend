@@ -61,6 +61,10 @@ type Command struct {
 	RequestID uuid.UUID
 	// Subject is the person's Keycloak subject (lower-case UUID).
 	Subject string
+	// Deadline is when the answer is due: RequestBudget from when the
+	// request came in (the route sets it); the zero time is RequestBudget
+	// from Erase.
+	Deadline time.Time
 }
 
 // Receipt is a completed erasure: the 200 answer, the first and every
@@ -98,13 +102,16 @@ type Drafts interface {
 	EraseDrafts(ctx context.Context, sub string, addresses []string, deadline time.Time) (send.ErasedDrafts, error)
 }
 
-// DraftBudget is how long one command deletes drafts from info@ before it
-// answers 202: core waits 15 s for an answer and a service answers within
-// 10 (spec §6), the database's part after it included.
-const DraftBudget = 7 * time.Second
-
-// askTimeout bounds core's answer about the person.
-const askTimeout = 5 * time.Second
+// The command's time (spec §6: a service answers within 10 s, core waits
+// 15): RequestBudget from the request's arrival, the token's check and
+// core's answer included. The drafts in info@ stop txReserve before it,
+// leaving the transaction its time; then the answer is 202.
+const (
+	RequestBudget = 8 * time.Second
+	txReserve     = time.Second
+	// askTimeout bounds core's answer about the person.
+	askTimeout = 5 * time.Second
+)
 
 // Service carries out Erasure commands.
 type Service struct {
@@ -127,10 +134,13 @@ func NewService(db *pgxpool.Pool, core Resolver, drafts Drafts, now func() time.
 // is gone), their drafts go from info@, then everything else in one
 // transaction with the receipt.
 func (s *Service) Erase(ctx context.Context, c Command) (Receipt, error) {
+	if c.Deadline.IsZero() {
+		c.Deadline = time.Now().Add(RequestBudget)
+	}
 	if r, ok, err := s.completed(ctx, s.db, c.RequestID); err != nil || ok {
 		return r, err
 	}
-	if err := s.blocked(ctx, c.Subject); err != nil {
+	if err := s.blocked(ctx, c.Subject, c.Deadline.Add(-txReserve)); err != nil {
 		return Receipt{}, err
 	}
 	if err := s.eraseDrafts(ctx, c); err != nil {
@@ -217,11 +227,16 @@ func progress(ctx context.Context, tx pgx.Tx, id uuid.UUID) (map[string]int64, e
 // erased: core blocks the person before it sends the command, and SkyMail
 // asks core with its own service account (core has no account access
 // marker SkyMail reads; core's answer is that marker's source).
-func (s *Service) blocked(ctx context.Context, sub string) error {
+func (s *Service) blocked(ctx context.Context, sub string, deadline time.Time) error {
 	if s.core == nil {
 		return ErrCoreNotConfigured
 	}
-	actx, cancel := context.WithTimeout(ctx, askTimeout)
+	if !time.Now().Before(deadline) {
+		// The request's time went on the token (a slow key fetch): nothing
+		// is done, the same command comes again.
+		return ErrInProgress
+	}
+	actx, cancel := context.WithDeadline(ctx, earliest(time.Now().Add(askTimeout), deadline))
 	defer cancel()
 	answers, err := s.core.Resolve(actx, []string{sub})
 	if err != nil || len(answers) != 1 {
@@ -233,8 +248,9 @@ func (s *Service) blocked(ctx context.Context, sub string) error {
 	return nil
 }
 
-// eraseDrafts deletes the person's drafts from info@ within DraftBudget,
-// the counts kept on the receipt's row (which is not complete yet).
+// eraseDrafts deletes the person's drafts from info@ by the command's
+// deadline (txReserve before it), the counts kept on the receipt's row
+// (which is not complete yet).
 func (s *Service) eraseDrafts(ctx context.Context, c Command) error {
 	if s.drafts == nil {
 		return nil
@@ -248,7 +264,7 @@ func (s *Service) eraseDrafts(ctx context.Context, c Command) error {
 		return err
 	}
 	// A time budget: the wall clock's, not the records' (s.now).
-	done, err := s.drafts.EraseDrafts(ctx, c.Subject, owned, time.Now().Add(DraftBudget))
+	done, err := s.drafts.EraseDrafts(ctx, c.Subject, owned, c.Deadline.Add(-txReserve))
 	if done.Deleted > 0 || done.Forgotten > 0 {
 		if err := s.keep(ctx, c.RequestID, map[string]int64{
 			"drafts_deleted_from_mailbox": int64(done.Deleted),
@@ -458,4 +474,12 @@ var CountKeys = []string{
 	"access_rows_deleted", "messages_given_to_team", "assignments_deleted", "reassignments_deleted",
 	"signatures_deleted", "drafts_deleted_from_mailbox", "drafts_forgotten", "sends_cleared",
 	"actor_columns_replaced", "audit_lines_changed",
+}
+
+// earliest is the earlier of a and b.
+func earliest(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }

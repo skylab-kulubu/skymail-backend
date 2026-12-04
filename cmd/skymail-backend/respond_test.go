@@ -313,8 +313,8 @@ func TestRespondingToMessages(t *testing.T) {
 		if d, ok := f.fake.Message(probe); !ok || !strings.Contains(d.Body.Content, "gizli@example.com") {
 			t.Fatalf("the fake's quote: %+v", d.Body)
 		}
-		if err := f.fake.Graph().DeleteMessage(ctx, addresses.Mailbox, probe); err != nil {
-			t.Fatal(err)
+		if !f.fake.Remove(probe) {
+			t.Fatal("not in info@")
 		}
 		var own int64
 		if err := f.db.Pool.QueryRow(ctx, `SELECT m.id FROM messages m JOIN access a ON a.message_id = m.id

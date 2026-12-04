@@ -56,7 +56,7 @@ type drafts struct {
 
 func (d *drafts) EraseDrafts(_ context.Context, _ string, owned []string, deadline time.Time) (send.ErasedDrafts, error) {
 	d.addresses = owned
-	if deadline.Sub(time.Now()) > erasure.DraftBudget || deadline.Before(time.Now()) {
+	if deadline.Sub(time.Now()) > erasure.RequestBudget || deadline.Before(time.Now()) {
 		return send.ErasedDrafts{}, errors.New("the budget is not the wall clock's")
 	}
 	if d.asked >= len(d.turns) {
@@ -73,6 +73,14 @@ func (d *drafts) then(done send.ErasedDrafts, err error) *drafts {
 		err  error
 	}{done, err})
 	return d
+}
+
+// deadlineDrafts records the deadline it was given and stops the erasure.
+type deadlineDrafts struct{ deadline time.Time }
+
+func (d *deadlineDrafts) EraseDrafts(_ context.Context, _ string, _ []string, deadline time.Time) (send.ErasedDrafts, error) {
+	d.deadline = deadline
+	return send.ErasedDrafts{}, send.ErrNoGraph
 }
 
 func TestErase(t *testing.T) {
@@ -127,6 +135,25 @@ func TestErase(t *testing.T) {
 		}
 		if errors.Is(erasure.ErrCoreNotConfigured, erasure.ErrSubjectNotBlocked) || !errors.Is(erasure.ErrCoreNotConfigured, erasure.ErrSubjectUnverifiable) {
 			t.Fatal("ErrCoreNotConfigured")
+		}
+	})
+
+	t.Run("the request's time gone before core is asked: 202, nothing done", func(t *testing.T) {
+		id := uuid.New()
+		c := &coreSays{m: core.Member{Found: true, Erasing: true}}
+		d := &drafts{}
+		_, err := service(c, d).Erase(ctx, erasure.Command{RequestID: id, Subject: person, Deadline: time.Now().Add(-time.Second)})
+		if !errors.Is(err, erasure.ErrInProgress) || c.asked != 0 || d.asked != 0 {
+			t.Fatalf("%v, core asked %d, drafts %d", err, c.asked, d.asked)
+		}
+		// The drafts' deadline is the command's, a second before it.
+		deadline := time.Now().Add(5 * time.Second)
+		seen := &deadlineDrafts{}
+		if _, err := service(c, seen).Erase(ctx, erasure.Command{RequestID: id, Subject: person, Deadline: deadline}); err == nil {
+			t.Fatal("the fake does not finish")
+		}
+		if !seen.deadline.Equal(deadline.Add(-time.Second)) {
+			t.Fatalf("drafts' deadline %v, command's %v", seen.deadline, deadline)
 		}
 	})
 
