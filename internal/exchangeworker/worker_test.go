@@ -178,14 +178,12 @@ func TestHandle(t *testing.T) {
 		}
 	})
 
-	t.Run("Exchange refuses for good: failed with its reason", func(t *testing.T) {
+	t.Run("Exchange refuses the address for good: failed with its reason", func(t *testing.T) {
 		for class, reason := range map[string]string{
-			exchangecmd.ReasonAddressInUse:        exchangecmd.ReasonAddressInUse,
-			exchangecmd.ReasonForbidden:           exchangecmd.ReasonForbidden,
-			exchangecmd.ReasonMailboxNotFound:     exchangecmd.ReasonMailboxNotFound,
-			exchangecmd.ReasonPrimaryAddress:      exchangecmd.ReasonPrimaryAddress,
-			"primary_changed":                     exchangecmd.ReasonRejected,
-			exchangeworker.ClassParameterNotFound: exchangecmd.ReasonRejected,
+			exchangecmd.ReasonAddressInUse:   exchangecmd.ReasonAddressInUse,
+			exchangecmd.ReasonPrimaryAddress: exchangecmd.ReasonPrimaryAddress,
+			exchangecmd.ReasonInvalidAlias:   exchangecmd.ReasonInvalidAlias,
+			"something_else":                 exchangecmd.ReasonRejected,
 		} {
 			h := newHarness(t)
 			h.fake.Fail[alias] = &exchangeworker.OpError{Class: class, Permanent: true}
@@ -197,16 +195,41 @@ func TestHandle(t *testing.T) {
 		}
 	})
 
-	t.Run("out of date: failed without asking SkyMail or Exchange", func(t *testing.T) {
+	t.Run("out of date: acked with no result, without asking SkyMail or Exchange", func(t *testing.T) {
 		h := newHarness(t)
 		c := h.command(exchangecmd.OperationRemove)
 		c.ExpiresAt = h.now
 		h.worker.Handle(ctx, h.delivery(t, c))
-		h.settled(t, "publish skymail.alias.failed", "ack")
-		if r := h.result(t); r.Reason != exchangecmd.ReasonExpired || r.Operation != exchangecmd.OperationRemove ||
-			h.fake.Calls != 0 || h.claims.Calls != 0 {
-			t.Fatalf("%+v", r)
+		h.settled(t, "ack")
+		if len(h.results.msgs) != 0 || h.fake.Calls != 0 || h.claims.Calls != 0 {
+			t.Fatal("an expired command was applied or answered")
 		}
+		if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_commands_total{type="remove",outcome="stale"} 1`) ||
+			!strings.Contains(h.log.text(), `"why":"expired"`) {
+			t.Fatalf("%s\n%s", h.metrics.Prometheus(), h.log.text())
+		}
+	})
+
+	t.Run("the session or the configuration failing: never a result, the retries, then the DLQ", func(t *testing.T) {
+		for _, class := range []string{exchangeworker.ClassForbidden, exchangeworker.ClassMailboxNotFound,
+			exchangeworker.ClassParameterNotFound, exchangeworker.ClassCommandNotFound, exchangeworker.ClassCertificate} {
+			h := newHarness(t)
+			// Even when pwsh calls it permanent, the bridge does not; a
+			// test double that does is the worker's to tame too.
+			h.fake.Fail[alias] = &exchangeworker.OpError{Class: class}
+			h.worker.Handle(ctx, h.delivery(t, h.command(exchangecmd.OperationAdd)))
+			h.settled(t, "publish skymail.exchange.retry.10s", "ack")
+			if len(h.results.msgs) != 0 || h.fake.Calls != 3 {
+				t.Fatalf("%s: %d results, %d calls", class, len(h.results.msgs), h.fake.Calls)
+			}
+			if !strings.Contains(h.metrics.Prometheus(), `skymail_exchange_attempt_failures_total{class="`+class+`"} 3`) {
+				t.Fatalf("%s:\n%s", class, h.metrics.Prometheus())
+			}
+		}
+		// The fake's own refusal of a non-address class is transient too.
+		h := newHarness(t)
+		h.worker.Handle(ctx, h.delivery(t, h.commandAbout(exchangecmd.OperationAdd, "exchange-fail-forbidden.kagan@yildizskylab.com")))
+		h.settled(t, "publish skymail.exchange.retry.10s", "ack")
 	})
 
 	t.Run("a record that is not the command's: failed without Exchange", func(t *testing.T) {

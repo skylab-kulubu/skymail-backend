@@ -18,9 +18,17 @@ const maxProvaInput = 64 << 10
 
 // The steps of prova, in order; each prints one line.
 var provaSteps = []string{
-	"baglanti", "okuma", "kapsam_disi_yazma", "izinsiz_parametre",
-	"takma_ad_ekle", "takma_ad_var", "takma_ad_kaldir", "takma_ad_yok",
+	"baglanti", "kapsam_disi_yazma", "izinsiz_parametre",
+	"takma_ad_ekle", "ekle_tekrar", "takma_ad_kaldir", "kaldir_tekrar",
 }
+
+// The classes of the repeat steps: Exchange said nothing changed, or did
+// it without a word.
+const (
+	ClassAlready   = "zaten"
+	ClassNoSignal  = "sinyalsiz"
+	ClassParamOpen = "parametre_acik"
+)
 
 // ProvaOptions are prova's settings beyond the environment (tests).
 type ProvaOptions struct {
@@ -32,20 +40,28 @@ type ProvaOptions struct {
 }
 
 // Prova checks, with the image and the real credentials, that the worker
-// can do what it must and nothing more (hub ticket 09's --prova): a session
-// opens; info@ reads; a no-op write to another mailbox (its own primary
-// address added) is refused, as is a parameter the role does not allow on
-// info@ (-DisplayName with its own value); a random test alias is added to
-// info@, read, taken off and read again.
+// can do what it must and nothing more (hub ticket 09's --prova), and
+// measures how Set-Mailbox answers the same change twice in the real
+// tenant (e-skylab ADR 0104: the worker's role has Set-Mailbox alone and
+// never reads the mailbox, so "already there" and "already gone" come from
+// Exchange's answer): a session opens; a no-op write to another mailbox (its
+// own primary address added) is refused (the write scope: forbidden, or the
+// mailbox not found); a parameter the role lacks (-DisplayName, on an
+// identity that does not exist) is refused before Exchange; a random test
+// alias is added to info@, added again, taken off, taken off again. The
+// repeats pass when Exchange takes them without an error (zaten: it said
+// nothing changed; sinyalsiz: it said nothing); an error there means
+// Set-Mailbox is not idempotent for the worker.
 //
 // Input: EXO_APP_ID, EXO_ORGANIZATION, EXCHANGE_MAILBOX and
-// PROVA_OTHER_MAILBOX from the environment (PWSH_PATH and EXCHANGE_SCRIPT
-// optional), the certificate and its private key as PEM on stdin. Output on
-// stdout, one line per step, "PROVA <step> GECTI|KALDI <class>", then
-// "PROVA: GEÇTİ" or "PROVA: KALDI"; never an address. It answers the exit
-// code: 0 when every step passed.
+// PROVA_OTHER_MAILBOX (another mailbox's primary address) from the
+// environment (PWSH_PATH and EXCHANGE_SCRIPT optional), the certificate and
+// its private key as PEM on stdin. Output on stdout, one line per step,
+// "PROVA <step> GECTI|KALDI <class>", then "PROVA idempotent
+// EVET|HAYIR|OLCULEMEDI" and "PROVA: GEÇTİ" or "PROVA: KALDI"; never an
+// address. It answers the exit code: 0 when every step passed.
 func Prova(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer, opts ProvaOptions) int {
-	r := &provaRun{out: stdout, done: map[string]bool{}}
+	r := &provaRun{out: stdout, done: map[string]bool{}, passes: map[string]bool{}}
 	fail := func(class, why string) int {
 		fmt.Fprintln(stderr, "prova: "+why)
 		r.line("girdi", false, class)
@@ -92,65 +108,85 @@ func Prova(ctx context.Context, getenv func(string) string, stdin io.Reader, std
 		}
 		return res, "ok"
 	}
-	_, class := do(Request{Op: "read"})
-	r.line("okuma", class == "ok", class)
-
-	// Refused: the write scope, and the parameters the role allows.
-	if _, class := do(Request{Op: "probe_other_write", Target: other}); class == "ok" {
-		r.line("kapsam_disi_yazma", false, "yazildi")
-	} else {
-		r.line("kapsam_disi_yazma", class == ForbiddenClass, class)
-	}
-	if _, class := do(Request{Op: "probe_param"}); class == "ok" {
-		r.line("izinsiz_parametre", false, "yazildi")
-	} else {
-		r.line("izinsiz_parametre", class == ClassParameterNotFound || class == ForbiddenClass, class)
-	}
-
 	random := opts.Random
 	if random == nil {
 		random = rand.Reader
 	}
-	suffix := make([]byte, 5)
+	suffix := make([]byte, 10)
 	if _, err := io.ReadFull(random, suffix); err != nil {
-		r.line("takma_ad_ekle", false, "rastgele")
+		r.line("kapsam_disi_yazma", false, "rastgele")
 		return r.finish()
 	}
-	alias := "skymail-prova-" + hex.EncodeToString(suffix) + "@" + domain
+
+	// Refused: the write scope (a mailbox outside it is refused or not
+	// even found), and a parameter the role lacks.
+	if _, class := do(Request{Op: "probe_other_write", Target: other}); class == "ok" {
+		r.line("kapsam_disi_yazma", false, "yazildi")
+	} else {
+		r.line("kapsam_disi_yazma", class == ClassForbidden || class == ClassMailboxNotFound, class)
+	}
+	nobody := "skymail-prova-yok-" + hex.EncodeToString(suffix[5:]) + "@" + domain
+	switch _, class := do(Request{Op: "probe_param", Target: nobody}); class {
+	case ClassParameterNotFound:
+		r.line("izinsiz_parametre", true, class)
+	case "ok", ClassMailboxNotFound, ClassForbidden:
+		// The parameter reached Exchange: the role has it.
+		r.line("izinsiz_parametre", false, ClassParamOpen)
+	default:
+		r.line("izinsiz_parametre", false, class)
+	}
+
+	alias := "skymail-prova-" + hex.EncodeToString(suffix[:5]) + "@" + domain
 	res, class := do(Request{Op: "add", Alias: alias})
 	added := class == "ok"
 	if added && res.Already {
 		class = "zaten_vardi"
 	}
 	r.line("takma_ad_ekle", added && !res.Already, class)
+	idempotent := "OLCULEMEDI"
 	if added {
-		res, class = do(Request{Op: "has", Alias: alias})
-		if class == "ok" && !res.Present {
-			class = "yok"
-		}
-		r.line("takma_ad_var", class == "ok", class)
-		// Taken off whatever the read said: prova leaves nothing behind.
+		res, class = do(Request{Op: "add", Alias: alias})
+		again := repeatClass(res, class)
+		r.line("ekle_tekrar", class == "ok", again)
+		// Taken off whatever the repeat said: prova leaves nothing behind.
 		res, class = do(Request{Op: "remove", Alias: alias})
-		if class == "ok" && res.Already {
+		removed := class == "ok"
+		if removed && res.Already {
 			class = "zaten_yoktu"
 		}
-		r.line("takma_ad_kaldir", class == "ok", class)
-		res, class = do(Request{Op: "has", Alias: alias})
-		if class == "ok" && res.Present {
-			class = "hala_var"
+		r.line("takma_ad_kaldir", removed && !res.Already, class)
+		if removed {
+			res2, class2 := do(Request{Op: "remove", Alias: alias})
+			r.line("kaldir_tekrar", class2 == "ok", repeatClass(res2, class2))
+			idempotent = "HAYIR"
+			if r.passed("ekle_tekrar") && r.passed("kaldir_tekrar") {
+				idempotent = "EVET"
+			}
+		} else if !r.passed("ekle_tekrar") {
+			idempotent = "HAYIR"
 		}
-		r.line("takma_ad_yok", class == "ok", class)
 	}
+	fmt.Fprintf(r.out, "PROVA idempotent %s\n", idempotent)
 	return r.finish()
 }
 
-// ForbiddenClass is the class of a change outside the write scope.
-const ForbiddenClass = "forbidden"
+// repeatClass is a repeat step's class: zaten (Exchange said nothing
+// changed), sinyalsiz (done without a word), or the failure's class.
+func repeatClass(res Response, class string) string {
+	if class != "ok" {
+		return class
+	}
+	if res.Already {
+		return ClassAlready
+	}
+	return ClassNoSignal
+}
 
 type provaRun struct {
-	out  io.Writer
-	done map[string]bool
-	ok   []bool
+	out    io.Writer
+	done   map[string]bool
+	passes map[string]bool
+	ok     []bool
 }
 
 // line prints one step's line.
@@ -164,8 +200,12 @@ func (r *provaRun) line(step string, passed bool, class string) {
 	}
 	fmt.Fprintf(r.out, "PROVA %s %s %s\n", step, word, class)
 	r.done[step] = true
+	r.passes[step] = passed
 	r.ok = append(r.ok, passed)
 }
+
+// passed says whether step's line said GECTI.
+func (r *provaRun) passed(step string) bool { return r.passes[step] }
 
 // finish prints the steps not reached as skipped and the verdict, and
 // answers the exit code.

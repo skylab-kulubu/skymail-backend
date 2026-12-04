@@ -34,15 +34,15 @@ func TestProva(t *testing.T) {
 	options := scriptOptions(t, path, exchangeworker.PwshOptions{OpTimeout: 30 * time.Second, StartTimeout: time.Minute})
 	var out, stderr bytes.Buffer
 	code := exchangeworker.Prova(context.Background(), provaEnv(nil), bytes.NewReader(input), &out, &stderr,
-		exchangeworker.ProvaOptions{Pwsh: &options, Random: bytes.NewReader(bytes.Repeat([]byte{0xab}, 8))})
+		exchangeworker.ProvaOptions{Pwsh: &options, Random: bytes.NewReader(bytes.Repeat([]byte{0xab}, 10))})
 	want := `PROVA baglanti GECTI ok
-PROVA okuma GECTI ok
 PROVA kapsam_disi_yazma GECTI forbidden
 PROVA izinsiz_parametre GECTI parameter_not_found
 PROVA takma_ad_ekle GECTI ok
-PROVA takma_ad_var GECTI ok
+PROVA ekle_tekrar GECTI zaten
 PROVA takma_ad_kaldir GECTI ok
-PROVA takma_ad_yok GECTI ok
+PROVA kaldir_tekrar GECTI zaten
+PROVA idempotent EVET
 PROVA: GEÇTİ
 `
 	if code != 0 || out.String() != want {
@@ -50,12 +50,33 @@ PROVA: GEÇTİ
 	}
 	noAddress(t, out.String()+stderr.String())
 
+	t.Run("an Exchange that changes nothing without a word: idempotent all the same", func(t *testing.T) {
+		var out bytes.Buffer
+		code := exchangeworker.Prova(context.Background(), provaEnv(nil), bytes.NewReader(input), &out, &stderr,
+			exchangeworker.ProvaOptions{Pwsh: &options, Random: bytes.NewReader(bytes.Repeat([]byte{0xee}, 10))})
+		if code != 0 || !strings.Contains(out.String(), "PROVA ekle_tekrar GECTI sinyalsiz\n") ||
+			!strings.Contains(out.String(), "PROVA kaldir_tekrar GECTI sinyalsiz\nPROVA idempotent EVET\n") {
+			t.Fatalf("exit %d\n%s", code, out.String())
+		}
+	})
+
+	t.Run("an Exchange that refuses the same alias twice: not idempotent, the alias still taken off", func(t *testing.T) {
+		var out bytes.Buffer
+		code := exchangeworker.Prova(context.Background(), provaEnv(nil), bytes.NewReader(input), &out, &stderr,
+			exchangeworker.ProvaOptions{Pwsh: &options, Random: bytes.NewReader(bytes.Repeat([]byte{0xdd}, 10))})
+		if code != 1 || !strings.Contains(out.String(), "PROVA ekle_tekrar KALDI address_in_use\nPROVA takma_ad_kaldir GECTI ok\n") ||
+			!strings.HasSuffix(out.String(), "PROVA idempotent HAYIR\nPROVA: KALDI\n") {
+			t.Fatalf("exit %d\n%s", code, out.String())
+		}
+		noAddress(t, out.String())
+	})
+
 	t.Run("a session refused", func(t *testing.T) {
 		var out bytes.Buffer
 		code := exchangeworker.Prova(context.Background(), provaEnv(map[string]string{exchangeworker.AppIDEnv: "bad-app"}),
 			bytes.NewReader(input), &out, &stderr, exchangeworker.ProvaOptions{Pwsh: &options})
-		if code != 1 || !strings.HasPrefix(out.String(), "PROVA baglanti KALDI auth\nPROVA okuma KALDI atlandi\n") ||
-			!strings.HasSuffix(out.String(), "PROVA takma_ad_yok KALDI atlandi\nPROVA: KALDI\n") {
+		if code != 1 || !strings.HasPrefix(out.String(), "PROVA baglanti KALDI auth\nPROVA kapsam_disi_yazma KALDI atlandi\n") ||
+			!strings.HasSuffix(out.String(), "PROVA kaldir_tekrar KALDI atlandi\nPROVA: KALDI\n") {
 			t.Fatalf("exit %d\n%s", code, out.String())
 		}
 	})

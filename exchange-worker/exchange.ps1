@@ -8,14 +8,22 @@
 #      environment. The answer is {"ready": true}, or {"ready": false,
 #      "class", "permanent"} and the script exits.
 #   2. Each later line is a request {"id", "op", "alias"?, "target"?}, answered
-#      by {"id", "ok": true, "already"?, "present"?} or {"id", "ok": false,
-#      "class", "permanent"}:
-#        add / remove   the alias on the mailbox (the only mailbox it changes)
-#        has            whether the mailbox has the alias
-#        read           Get-Mailbox of the mailbox
-#        probe_other_write, probe_param   prova's checks that must be refused
-# Exchange's own error text never leaves this script: it may quote an address,
-# so it is reduced to a class (Get-FailureClass) and dropped.
+#      by {"id", "ok": true, "already"} or {"id", "ok": false, "class",
+#      "permanent"}:
+#        add / remove   the alias on the mailbox (the only mailbox it changes):
+#                       Set-Mailbox -Identity <mailbox> -EmailAddresses
+#                       @{Add=…} / @{Remove=…}; "already" when Exchange says
+#                       nothing changed (its warning)
+#        probe_other_write   prova: a no-op write to another mailbox (its own
+#                       primary address added), which the write scope refuses
+#        probe_param    prova: a parameter the role lacks (-DisplayName), on an
+#                       identity that does not exist, so nothing can change
+# The worker's role has Set-Mailbox alone (e-skylab ADR 0104): no Get-Mailbox,
+# so the script never reads a mailbox. Only a failure about the address is
+# permanent (address_in_use, invalid_alias, primary_address); the session's
+# and the configuration's are transient. Exchange's own error text never
+# leaves this script: it may quote an address, so it is reduced to a class
+# (Get-FailureClass) and dropped.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -44,11 +52,11 @@ function Get-FailureClass($ErrorRecord) {
     $parts.Add([string] $ErrorRecord.CategoryInfo.Reason)
     $text = $parts -join ' | '
     switch -Regex ($text) {
-        'ParameterBindingException|A parameter cannot be found that matches' { return 'parameter_not_found', $true }
-        'CommandNotFoundException|is not recognized as (a|the) name of a cmdlet' { return 'command_not_found', $true }
+        'ParameterBindingException|A parameter cannot be found that matches' { return 'parameter_not_found', $false }
+        'CommandNotFoundException|is not recognized as (a|the) name of a cmdlet' { return 'command_not_found', $false }
         'ProxyAddressExists|is already being used by the proxy addresses|already being used by' { return 'address_in_use', $true }
-        'write scope|WriteScope|out of the current user|isn''t within your|not within your|AccessDenied|Access is denied|access denied|isn''t authorized|not authorized to|insufficient (access|permission)' { return 'forbidden', $true }
-        'ManagementObjectNotFound|couldn''t be found|could not be found|couldn''t find object|wasn''t found' { return 'mailbox_not_found', $true }
+        'write scope|WriteScope|out of the current user|isn''t within your|not within your|AccessDenied|Access is denied|access denied|isn''t authorized|not authorized to|insufficient (access|permission)' { return 'forbidden', $false }
+        'ManagementObjectNotFound|couldn''t be found|could not be found|couldn''t find object|wasn''t found' { return 'mailbox_not_found', $false }
         'accepted domain|InvalidSmtpAddress|not a valid SMTP address|isn''t a valid SMTP|invalid SMTP|ProxyAddressPrefix|proxy address .* (is invalid|isn''t valid)' { return 'invalid_alias', $true }
         'throttl|MicroDelay|TooManyRequests|\b429\b|ServerBusy|budget' { return 'throttled', $false }
         'AADSTS|Unauthorized|\b401\b|token|authenticat' { return 'auth', $false }
@@ -61,18 +69,19 @@ function Fail([string] $Class, [bool] $Permanent) {
     return @{ ok = $false; class = $Class; permanent = $Permanent }
 }
 
-# The mailbox's primary address and every SMTP address (prefix kept).
-function Get-Addresses([string] $Identity) {
-    $m = Get-Mailbox -Identity $Identity -ErrorAction Stop
-    return @{
-        primary   = [string] $m.PrimarySmtpAddress
-        addresses = @($m.EmailAddresses | ForEach-Object { [string] $_ } | Where-Object { $_ -like 'smtp:*' })
-    }
-}
-
-function Test-Alias($State, [string] $Alias) {
-    foreach ($a in $State.addresses) {
-        if ($a -ieq "smtp:$Alias") { return $true }
+# Set-Addresses changes Identity's addresses and says whether Exchange
+# changed nothing: its warning "The command completed successfully but no
+# settings of '…' have been modified." (an address added that was there, one
+# taken off that was not). The warning's text never leaves the script.
+# The warning is caught with -WarningVariable: a module's cmdlet does not see
+# the caller's $WarningPreference, only its own common parameters.
+function Set-Addresses([string] $Identity, [hashtable] $Change) {
+    $warnings = $null
+    Set-Mailbox -Identity $Identity -EmailAddresses $Change -ErrorAction Stop -WarningAction SilentlyContinue -WarningVariable warnings | Out-Null
+    foreach ($w in @($warnings)) {
+        if ([string] $w.Message -match 'no settings of .* (have|has) been modified|has not been modified|hasn''t been modified|wasn''t modified|no changes were made') {
+            return $true
+        }
     }
     return $false
 }
@@ -81,49 +90,31 @@ function Invoke-Request($Request, [string] $Mailbox) {
     $alias = [string] $Request.alias
     switch ([string] $Request.op) {
         'add' {
-            $before = Get-Addresses $Mailbox
-            if (Test-Alias $before $alias) { return @{ ok = $true; already = $true } }
-            Set-Mailbox -Identity $Mailbox -EmailAddresses @{ add = "smtp:$alias" } -ErrorAction Stop | Out-Null
-            $after = Get-Addresses $Mailbox
-            if ($after.primary -ine $before.primary) { return Fail 'primary_changed' $true }
-            if (-not (Test-Alias $after $alias)) { return Fail 'postcondition' $false }
-            return @{ ok = $true; already = $false }
+            if ($alias -ieq $Mailbox) { return @{ ok = $true; already = $true } }
+            $nothing = Set-Addresses $Mailbox @{ add = "smtp:$alias" }
+            return @{ ok = $true; already = $nothing }
         }
         'remove' {
-            $before = Get-Addresses $Mailbox
-            if ($before.primary -ieq $alias) { return Fail 'primary_address' $true }
-            if (-not (Test-Alias $before $alias)) { return @{ ok = $true; already = $true } }
-            Set-Mailbox -Identity $Mailbox -EmailAddresses @{ remove = "smtp:$alias" } -ErrorAction Stop | Out-Null
-            $after = Get-Addresses $Mailbox
-            if ($after.primary -ine $before.primary) { return Fail 'primary_changed' $true }
-            if (Test-Alias $after $alias) { return Fail 'postcondition' $false }
-            return @{ ok = $true; already = $false }
-        }
-        'has' {
-            return @{ ok = $true; present = (Test-Alias (Get-Addresses $Mailbox) $alias) }
-        }
-        'read' {
-            Get-Mailbox -Identity $Mailbox -ErrorAction Stop | Out-Null
-            return @{ ok = $true }
+            if ($alias -ieq $Mailbox) { return Fail 'primary_address' $true }
+            $nothing = Set-Addresses $Mailbox @{ remove = "smtp:$alias" }
+            return @{ ok = $true; already = $nothing }
         }
         'probe_other_write' {
-            # A write that changes nothing (the mailbox's own primary address
-            # added again): refused when the role's write scope holds.
+            # The other mailbox's own primary address added again: nothing
+            # would change even if the write scope let it through.
             $target = [string] $Request.target
-            $state = Get-Addresses $target
-            $own = $state.addresses | Where-Object { $_ -cmatch '^SMTP:' } | Select-Object -First 1
-            if ($null -eq $own) { $own = 'SMTP:' + $state.primary }
-            Set-Mailbox -Identity $target -EmailAddresses @{ add = $own } -ErrorAction Stop | Out-Null
+            Set-Mailbox -Identity $target -EmailAddresses @{ add = "SMTP:$target" } -ErrorAction Stop | Out-Null
             return @{ ok = $true }
         }
         'probe_param' {
-            # A parameter the role does not allow, with its own value.
-            $m = Get-Mailbox -Identity $Mailbox -ErrorAction Stop
-            Set-Mailbox -Identity $Mailbox -DisplayName ([string] $m.DisplayName) -ErrorAction Stop | Out-Null
+            # -DisplayName, which the role lacks, on an identity that does
+            # not exist: refused before Exchange (parameter_not_found) when
+            # the role holds; "not found" if the parameter were there.
+            Set-Mailbox -Identity ([string] $Request.target) -DisplayName 'skymail-prova' -ErrorAction Stop | Out-Null
             return @{ ok = $true }
         }
     }
-    return Fail 'protocol' $true
+    return Fail 'protocol' $false
 }
 
 # The session.
@@ -132,7 +123,7 @@ if ($null -eq $line) { exit 1 }
 try {
     $session = $line | ConvertFrom-Json
 } catch {
-    Send-Line @{ ready = $false; class = 'protocol'; permanent = $true }
+    Send-Line @{ ready = $false; class = 'protocol'; permanent = $false }
     exit 1
 }
 $line = $null
@@ -141,7 +132,7 @@ $mailbox = [string] $session.mailbox
 try {
     Import-Module ExchangeOnlineManagement -ErrorAction Stop
 } catch {
-    Send-Line @{ ready = $false; class = 'module'; permanent = $true }
+    Send-Line @{ ready = $false; class = 'module'; permanent = $false }
     exit 1
 }
 
@@ -164,7 +155,7 @@ try {
         [Array]::Clear($pfx, 0, $pfx.Length)
     }
 } catch {
-    Send-Line @{ ready = $false; class = 'certificate'; permanent = $true }
+    Send-Line @{ ready = $false; class = 'certificate'; permanent = $false }
     exit 1
 }
 $session.certificate = $null
@@ -172,7 +163,7 @@ $session.key = $null
 
 try {
     Connect-ExchangeOnline -Certificate $certificate -AppId ([string] $session.app_id) -Organization ([string] $session.organization) `
-        -CommandName Get-Mailbox, Set-Mailbox -ShowBanner:$false -SkipLoadingFormatData -ErrorAction Stop | Out-Null
+        -CommandName Set-Mailbox -ShowBanner:$false -SkipLoadingFormatData -ErrorAction Stop | Out-Null
 } catch {
     $class, $permanent = Get-FailureClass $_
     Send-Line @{ ready = $false; class = $class; permanent = $permanent }

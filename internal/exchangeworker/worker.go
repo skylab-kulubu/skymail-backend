@@ -168,11 +168,16 @@ func (w *Worker) consume(ctx context.Context, conn *amqp.Connection) (started bo
 //     the DLQ;
 //   - a command SkyMail does not know (its record answers 404): to the DLQ,
 //     no result;
-//   - a command no longer live (its record answers 410: taken back,
-//     expired, answered): acked, nothing applied, no result;
-//   - a command it can name but not apply (malformed, expired, a record
-//     that is not the command's, an address it may not set, or Exchange
-//     refusing it for good): a failed result, then ack;
+//   - a command no longer live (its expires_at passed, or its record
+//     answers 410: taken back, expired, answered): acked, nothing applied,
+//     no result (the backend's sweeper marks an expired one);
+//   - a command it can name but not apply (malformed, a record that is not
+//     the command's, an address it may not set, or Exchange refusing the
+//     address for good): a failed result, then ack;
+//   - the session or the configuration failing (a certificate, the mailbox
+//     not found or outside the write scope, a cmdlet or parameter the role
+//     lacks): transient like the rest, so it ends in the DLQ and its alarm,
+//     never in a result that would blame the address;
 //   - done: an added or removed result, then ack;
 //   - a transient failure (SkyMail's API or Exchange): tried again in the
 //     process (1 and 5 s), then its copy goes to the next wait queue and the
@@ -206,7 +211,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 	for attempt := 0; ; attempt++ {
 		now := w.opts.Now()
 		if cmd.Expired(now) {
-			w.finish(ctx, d, exchangecmd.Failed(cmd, exchangecmd.ReasonExpired, now), started)
+			w.stale(d, cmd, "expired")
 			return
 		}
 		var err error
@@ -215,7 +220,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 			c, err = w.claims.Claim(ctx, cmd.ID)
 			switch {
 			case errors.Is(err, ErrClaimGone):
-				w.stale(d, cmd)
+				w.stale(d, cmd, "gone")
 				return
 			case errors.Is(err, ErrClaimUnknown):
 				w.deadLetter(d, cmd.ID.String(), cmd.Type(), DLQUnknownCommand)
@@ -249,6 +254,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 			w.finish(ctx, d, exchangecmd.Failed(cmd, op.Reason(), w.opts.Now()), started)
 			return
 		}
+		w.metrics.attemptFailed(class)
 		if attempt >= len(w.opts.RetryDelays) {
 			w.retryLater(ctx, d, cmd, class)
 			return
@@ -262,16 +268,16 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 	}
 }
 
-// stale acks d whose command is no longer live: SkyMail took it back, its
-// expiry passed or it was answered. Nothing was applied, no result goes:
-// SkyMail has moved on.
-func (w *Worker) stale(d amqp.Delivery, cmd exchangecmd.Command) {
+// stale acks d whose command is no longer live: its expiry passed (why
+// "expired"), or SkyMail took it back, let it expire or had it answered
+// ("gone", 410). Nothing was applied, no result goes: SkyMail has moved on.
+func (w *Worker) stale(d amqp.Delivery, cmd exchangecmd.Command, why string) {
 	if err := d.Ack(false); err != nil {
 		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
 		return
 	}
 	w.metrics.command(cmd.Operation, OutcomeStale)
-	w.opts.Logf(`{"event":"exchange_command_stale","id":%q,"type":%q,"version":%d}`, cmd.ID, cmd.Operation, cmd.Version)
+	w.opts.Logf(`{"event":"exchange_command_stale","id":%q,"type":%q,"version":%d,"why":%q}`, cmd.ID, cmd.Operation, cmd.Version, why)
 }
 
 // finish publishes r and acks d once the broker confirmed it. A result the

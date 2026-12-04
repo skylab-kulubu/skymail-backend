@@ -40,8 +40,10 @@ type pwshInit struct {
 	Mailbox      string `json:"mailbox"`
 }
 
-// Request is one operation on the mailbox: add, remove, has, read; prova's
-// probe_other_write (on Target) and probe_param.
+// Request is one operation on the mailbox: add, remove; prova's
+// probe_other_write (a no-op write to Target, its own primary address) and
+// probe_param (a parameter the role lacks, on Target, an identity that does
+// not exist).
 type Request struct {
 	ID     string `json:"id"`
 	Op     string `json:"op"`
@@ -49,14 +51,13 @@ type Request struct {
 	Target string `json:"target,omitempty"`
 }
 
-// Response is pwsh's answer: done (OK) with Already or Present, or not done
-// with a Class.
+// Response is pwsh's answer: done (OK) with Already (Exchange said nothing
+// changed), or not done with a Class.
 type Response struct {
 	ID        string `json:"id"`
 	Ready     *bool  `json:"ready,omitempty"`
 	OK        bool   `json:"ok"`
 	Already   bool   `json:"already"`
-	Present   bool   `json:"present"`
 	Class     string `json:"class"`
 	Permanent bool   `json:"permanent"`
 }
@@ -223,11 +224,15 @@ func (p *Pwsh) Do(ctx context.Context, req Request) (Response, error) {
 			if class == "" {
 				class = ClassProtocol
 			}
-			if !res.Permanent && (class == ClassAuth || class == ClassSessionLost) {
+			// Only a failure about the address is permanent (a result);
+			// whatever pwsh says of the rest (the configuration, the
+			// session) is transient here.
+			permanent := res.Permanent && PermanentClass(class)
+			if !permanent && (class == ClassAuth || class == ClassSessionLost) {
 				// The session itself: a new one next time.
 				p.stop(class)
 			}
-			return res, &OpError{Class: class, Permanent: res.Permanent}
+			return res, &OpError{Class: class, Permanent: permanent}
 		}
 	}
 }
@@ -340,7 +345,10 @@ func (p *Pwsh) start(ctx context.Context) (*pwshProc, string, error) {
 			if class == "" {
 				class = ClassUnknown
 			}
-			return nil, class, &OpError{Class: class, Permanent: res.Permanent}
+			// A session that does not open (a certificate, the module, the
+			// application unknown to Entra …) is the configuration's, never
+			// a command's: transient, the retries, then the DLQ's alarm.
+			return nil, class, transient(class)
 		}
 	}
 }

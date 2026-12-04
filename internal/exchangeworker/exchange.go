@@ -18,14 +18,21 @@ type Exchange interface {
 	Up() bool
 }
 
-// The classes of a failure, as exchange.ps1 names them. The permanent ones
-// that are a result's reason are exchangecmd's (address_in_use,
-// primary_address, invalid_alias, forbidden, mailbox_not_found); the rest
-// are the bridge's own.
+// The classes of a failure, as exchange.ps1 names them. Only the ones about
+// the address are permanent and a failed result's reason (exchangecmd's
+// address_in_use, primary_address, invalid_alias: PermanentClass); every
+// other class is the session's, the configuration's or Exchange's state and
+// transient: tried again, then the DLQ, whose alarm calls ops (a result
+// would make YK think the address is at fault).
 const (
-	// Permanent, not a reason: prova's probes.
+	// The configuration: a cmdlet or parameter the role lacks, the
+	// mailbox not found or outside the write scope. Transient (the DLQ).
 	ClassParameterNotFound = "parameter_not_found"
 	ClassCommandNotFound   = "command_not_found"
+	ClassForbidden         = "forbidden"
+	ClassMailboxNotFound   = "mailbox_not_found"
+	ClassCertificate       = "certificate"
+	ClassModule            = "module"
 	// Transient.
 	ClassThrottled          = "throttled"
 	ClassAuth               = "auth"
@@ -33,10 +40,27 @@ const (
 	ClassTimeout            = "timeout"
 	ClassSessionLost        = "session_lost"
 	ClassSessionUnavailable = "session_unavailable"
-	ClassPostcondition      = "postcondition"
 	ClassProtocol           = "protocol"
 	ClassUnknown            = "unknown"
 )
+
+// PermanentClass says whether class is about the address itself, the only
+// failures that are a result (the rest are tried again, then the DLQ).
+func PermanentClass(class string) bool {
+	switch class {
+	case exchangecmd.ReasonAddressInUse, exchangecmd.ReasonPrimaryAddress, exchangecmd.ReasonInvalidAlias:
+		return true
+	}
+	return false
+}
+
+// TransientClasses are the classes the attempt-failure metric counts by
+// name; any other is counted as unknown.
+var TransientClasses = []string{
+	ClassParameterNotFound, ClassCommandNotFound, ClassForbidden, ClassMailboxNotFound, ClassCertificate, ClassModule,
+	ClassThrottled, ClassAuth, ClassNetwork, ClassTimeout, ClassSessionLost, ClassSessionUnavailable, ClassProtocol,
+	ClassUnknown, ClassAPIUnavailable, ClassAPIUnauthorized, ClassAPIForbidden,
+}
 
 // OpError is a change Exchange did not make: its class and whether trying
 // again can help. It names no address and quotes no text of Exchange's.
@@ -76,9 +100,11 @@ func classOf(err error) (string, bool) {
 	return ClassUnknown, false
 }
 
-// FakePrefix starts the local part of an alias the fake refuses for good:
-// exchange-fail-<reason>.<anything>@ fails with <reason> (its hyphens
-// underscores), so the sandbox can show the Adresler screen a failure.
+// FakePrefix starts the local part of an alias the fake refuses:
+// exchange-fail-<class>.<anything>@ fails with <class> (its hyphens
+// underscores), for good when it is about the address (address_in_use …:
+// the sandbox's Adresler screen shows a failure), transiently otherwise
+// (forbidden …: the retries, then the DLQ).
 const FakePrefix = "exchange-fail-"
 
 // Fake is EXCHANGE_WORKER_MODE=fake: the mailbox's aliases in memory, lost
@@ -110,7 +136,11 @@ func (f *Fake) Apply(_ context.Context, op exchangecmd.Operation, address string
 	}
 	if local, _, _ := strings.Cut(address, "@"); strings.HasPrefix(local, FakePrefix) {
 		reason, _, _ := strings.Cut(strings.TrimPrefix(local, FakePrefix), ".")
-		return false, permanent(strings.ReplaceAll(reason, "-", "_"))
+		class := strings.ReplaceAll(reason, "-", "_")
+		if PermanentClass(class) {
+			return false, permanent(class)
+		}
+		return false, transient(class)
 	}
 	if address == f.primary {
 		if op == exchangecmd.OperationRemove {

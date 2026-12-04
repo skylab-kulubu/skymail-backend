@@ -2,6 +2,7 @@ package exchangeworker
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +47,7 @@ type Metrics struct {
 	mu         sync.Mutex
 	commands   map[[2]string]int64
 	failures   map[string]int64
+	attempts   map[string]int64
 	dlq        map[string]int64
 	retries    int64
 	durations  map[string]*histogram
@@ -77,7 +79,7 @@ type histogram struct {
 // publishing is the publishing connection.
 func NewMetrics(session func() bool, publishing *amqppub.Connection) *Metrics {
 	m := &Metrics{
-		commands: map[[2]string]int64{}, failures: map[string]int64{}, dlq: map[string]int64{},
+		commands: map[[2]string]int64{}, failures: map[string]int64{}, attempts: map[string]int64{}, dlq: map[string]int64{},
 		durations: map[string]*histogram{}, publish: map[[2]string]int64{},
 		session: session, publishing: publishing,
 	}
@@ -113,6 +115,18 @@ func (m *Metrics) deadLettered(op exchangecmd.Operation, reason string) {
 	defer m.mu.Unlock()
 	m.commands[[2]string{typeLabel(op), OutcomeDeadLettered}]++
 	m.dlq[reason]++
+}
+
+// attemptFailed counts a transient failure of one attempt by its class (the
+// session's, the configuration's, SkyMail's API, Exchange's state): the
+// alarm's lead before the DLQ. A class it does not know counts as unknown.
+func (m *Metrics) attemptFailed(class string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !slices.Contains(TransientClasses, class) {
+		class = ClassUnknown
+	}
+	m.attempts[class]++
 }
 
 func (m *Metrics) retried() {
@@ -168,6 +182,10 @@ func (m *Metrics) Prometheus() string {
 	b.WriteString("# TYPE skymail_exchange_failures_total counter\n")
 	for _, r := range exchangecmd.Reasons {
 		fmt.Fprintf(&b, "skymail_exchange_failures_total{reason=%q} %d\n", r, m.failures[r])
+	}
+	b.WriteString("# TYPE skymail_exchange_attempt_failures_total counter\n")
+	for _, c := range TransientClasses {
+		fmt.Fprintf(&b, "skymail_exchange_attempt_failures_total{class=%q} %d\n", c, m.attempts[c])
 	}
 	b.WriteString("# TYPE skymail_exchange_dead_lettered_total counter\n")
 	for _, r := range dlqReasons {

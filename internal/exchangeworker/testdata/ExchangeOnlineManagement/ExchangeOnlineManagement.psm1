@@ -1,6 +1,8 @@
 # A stand-in for ExchangeOnlineManagement in the tests of exchange.ps1
-# (internal/exchangeworker, TestExchangeScript): the three cmdlets the worker
-# is given, over an in-memory tenant, failing the way Exchange Online does.
+# (internal/exchangeworker, TestExchangeScript): what the worker's role has
+# (Set-Mailbox -Identity -EmailAddresses; no Get-Mailbox), over an in-memory
+# tenant, failing and warning the way Exchange Online does: an address added
+# that is there, or taken off that is not, changes nothing and says so.
 # Its errors quote addresses on purpose: none may reach the worker's lines.
 #   alias local part   inuse*     the proxy address is another recipient's
 #                      throttle*  throttled
@@ -8,6 +10,8 @@
 #                      die*       pwsh exits
 #   other domain       not an accepted domain
 #   AppId bad-app      AADSTS700016
+#   skymail-prova-dddd*  adding it again fails (an Exchange that is not idempotent)
+#   skymail-prova-eeee*  a change that changes nothing says nothing (no warning)
 
 $script:Connected = $false
 $script:Mailboxes = @{
@@ -44,18 +48,12 @@ function Find-Mailbox([string] $Identity) {
     return $m
 }
 
-function Get-Mailbox {
-    [CmdletBinding()]
-    param([string] $Identity)
-    $m = Find-Mailbox $Identity
-    $primary = ($m.Addresses | Where-Object { $_ -cmatch '^SMTP:' } | Select-Object -First 1).Substring(5)
-    return [pscustomobject]@{ DisplayName = $m.DisplayName; PrimarySmtpAddress = $primary; EmailAddresses = @($m.Addresses) }
-}
-
 function Set-Mailbox {
     [CmdletBinding()]
     param([string] $Identity, [hashtable] $EmailAddresses)
     $m = Find-Mailbox $Identity
+    $script:Changed = $false
+    $script:Quiet = $false
     if ($script:WriteScope -notcontains $Identity.ToLowerInvariant()) {
         throw "The operation on mailbox `"$Identity`" failed because it's out of the current user's write scope."
     }
@@ -68,14 +66,23 @@ function Set-Mailbox {
         if ($local -like 'throttle*') { throw "Server is busy: the request for $address was throttled (MicroDelay)." }
         if ($local -like 'slow*') { Start-Sleep -Seconds 3 }
         if ($local -like 'die*') { [Environment]::Exit(3) }
-        if (-not ($m.Addresses | Where-Object { $_ -ieq "smtp:$address" })) { $m.Addresses.Add("smtp:$address") }
+        if ($m.Addresses | Where-Object { $_ -ieq "smtp:$address" }) {
+            if ($local -like 'skymail-prova-dddd*') { throw "The proxy address `"SMTP:$address`" is already being used by the proxy addresses or LegacyExchangeDN. Please choose another proxy address." }
+            $script:Changed = $false
+        } else { $m.Addresses.Add("smtp:$address"); $script:Changed = $true }
+        if ($local -like 'skymail-prova-eeee*') { $script:Quiet = $true }
     }
     foreach ($entry in @($EmailAddresses['remove'])) {
         if ($null -eq $entry) { continue }
         $address = $entry -replace '^(?i)smtp:', ''
+        if ($address -like 'skymail-prova-eeee*') { $script:Quiet = $true }
         $found = $m.Addresses | Where-Object { $_ -ieq "smtp:$address" } | Select-Object -First 1
-        if ($found) { [void] $m.Addresses.Remove($found) }
+        if ($found -cmatch '^SMTP:') { throw "The primary SMTP address `"$found`" can't be removed." }
+        if ($found) { [void] $m.Addresses.Remove($found); $script:Changed = $true } else { $script:Changed = $false }
+    }
+    if (-not $script:Changed -and -not $script:Quiet) {
+        Write-Warning "The command completed successfully but no settings of '$($m.DisplayName)' have been modified."
     }
 }
 
-Export-ModuleMember -Function Connect-ExchangeOnline, Disconnect-ExchangeOnline, Get-Mailbox, Set-Mailbox
+Export-ModuleMember -Function Connect-ExchangeOnline, Disconnect-ExchangeOnline, Set-Mailbox

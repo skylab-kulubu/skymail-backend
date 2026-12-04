@@ -4,7 +4,7 @@
   "info": {
     "title": "skymail-exchange-worker komutları ve sonuçları",
     "version": "1.0.0",
-    "description": "SkyMail'in Exchange işçisi (hub bilet 10, e-skylab ADR 0104): arka ucun komutlarını `skymail.exchange`'ten okur, her komutun kaydını SkyMail'in API'sinden kendi servis hesabıyla okur (claim check: `GET /v1/exchange-commands/{id}`, uygulama izni `skymail:exchange`, ADR 0101; mesajda adres yok), kulüp adresini `info@`'ya takma ad olarak ekler ya da kaldırır, sonucu `skymail.events`'e yayımlar. Komutlar arka ucun (`asyncapi.json`, `sendAliasCommands`); bu belge işçinin gözüyle `receive`, sonuçlar işçinin `send`'i. Hedef kutu mesajda yok, işçinin yapılandırmasındadır (`EXCHANGE_MAILBOX`). Sonuç kimliği UUIDv5(`ae25264f-78ee-5112-8e2a-792d7b245dfb`, komut kimliği): aynı komutun yeniden işlenmesi aynı kimliği verir, arka uç `(source, id)` ile eler. Yalnız kalıcı sonuç yayımlanır; geçici hata süreç içinde 1 ve 5 sn sonra, sonra bekleme kuyruklarıyla (10 sn, 1, 10, 60 dk) yeniden denenir, sonra DLQ. Kimliği okunamayan teslim (zarf, tür, kaynak, şema sürümü, veride sürüm yok) ve SkyMail'in tanımadığı komut (kayıt 404) sonuçsuz DLQ'ya; artık canlı olmayan komut (kayıt 410: geri alındı, süresi geçti, cevaplandı) uygulanmaz, sonuçsuz ack'lenir."
+    "description": "SkyMail'in Exchange işçisi (hub bilet 10, e-skylab ADR 0104): arka ucun komutlarını `skymail.exchange`'ten okur, her komutun kaydını SkyMail'in API'sinden kendi servis hesabıyla okur (claim check: `GET /v1/exchange-commands/{id}`, uygulama izni `skymail:exchange`, ADR 0101; mesajda adres yok), kulüp adresini `info@`'ya takma ad olarak ekler ya da kaldırır, sonucu `skymail.events`'e yayımlar. Komutlar arka ucun (`asyncapi.json`, `sendAliasCommands`); bu belge işçinin gözüyle `receive`, sonuçlar işçinin `send`'i. Hedef kutu mesajda yok, işçinin yapılandırmasındadır (`EXCHANGE_MAILBOX`). Sonuç kimliği UUIDv5(`ae25264f-78ee-5112-8e2a-792d7b245dfb`, komut kimliği): aynı komutun yeniden işlenmesi aynı kimliği verir, arka uç `(source, id)` ile eler. Yalnız adrese özgü kalıcı sonuç yayımlanır; geçici hata süreç içinde 1 ve 5 sn sonra, sonra bekleme kuyruklarıyla (10 sn, 1, 10, 60 dk) yeniden denenir, sonra DLQ. Kimliği okunamayan teslim (zarf, tür, kaynak, şema sürümü, veride sürüm yok) ve SkyMail'in tanımadığı komut (kayıt 404) sonuçsuz DLQ'ya; artık canlı olmayan komut (kayıt 410: geri alındı, süresi geçti, cevaplandı) uygulanmaz, sonuçsuz ack'lenir."
   },
   "defaultContentType": "application/json",
   "servers": {
@@ -556,7 +556,7 @@
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz (`failed`, `expired`)."
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; arka ucun süpürücüsü `expired` yapar)."
           }
         }
       },
@@ -577,7 +577,7 @@
           "expires_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz (`failed`, `expired`)."
+            "description": "Oluşturma + 3 saat. Süresi geçmiş komut uygulanmaz ve cevaplanmaz (410 gibi sonuçsuz ack; arka ucun süpürücüsü `expired` yapar)."
           }
         }
       },
@@ -804,12 +804,9 @@
               "address_in_use",
               "primary_address",
               "invalid_alias",
-              "expired",
-              "forbidden",
-              "mailbox_not_found",
               "rejected"
             ],
-            "description": "Kalıcı hata: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `expired` `expires_at` geçti; `forbidden` yazma kapsamı dışı; `mailbox_not_found` kutu yok; `rejected` komut okunamadı, kaydı komutun kendisi değil ya da Exchange başka kalıcı nedenle reddetti. Geçici hata sonuç değildir, yeniden denenir."
+            "description": "Kalıcı hata, yalnız adrese ya da komutun kendisine özgü: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `rejected` komut okunamadı ya da kaydı komutun kendisi değil. Oturum ve yapılandırma hataları (kutu bulunamadı, yazma kapsamı dışı, rolde olmayan cmdlet ya da parametre, sertifika) ve geçici hatalar sonuç değildir: yeniden denenir, sonra DLQ (alarm)."
           }
         }
       }
