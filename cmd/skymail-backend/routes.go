@@ -73,6 +73,9 @@ type appDeps struct {
 	// AccountErasure serves core's Erasure command (ticket 20); nil leaves
 	// its route out.
 	AccountErasure *handlers.AccountErasure
+	// ExchangeCommands serves the Exchange worker's claim check (hub ticket
+	// 10); nil leaves the route out.
+	ExchangeCommands *handlers.ExchangeCommands
 	// NoticeMetrics are the notices' queue and give-ups on /v1/metrics
 	// (RabbitMQ audit S8); nil leaves them out.
 	NoticeMetrics *notices.Metrics
@@ -126,6 +129,13 @@ func newApp(deps appDeps) *fiber.App {
 	if h := deps.AccountErasure; h != nil {
 		app.Put("/v1/account-erasures/:request_id", h.Erase)
 	}
+	// The Exchange worker's claim check (hub ticket 10, e-skylab ADR 0104):
+	// an application permission, skymail-exchange-worker's service account
+	// token with skymail:exchange, checked by the route itself; before the
+	// /v1 group for the same reason.
+	if h := deps.ExchangeCommands; h != nil {
+		app.Get("/v1/exchange-commands/:id", h.Get)
+	}
 
 	// Every /v1 route needs a SkyMail token; a role or none (ticket 35:
 	// any Member may have an address). Each route below says what it needs
@@ -145,6 +155,7 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/addresses/:address/release", manage, h.Release)
 		v1.Post("/addresses/:address/request-removal", manage, h.RequestRemoval)
 		v1.Post("/addresses/:address/confirm-removed", manage, h.ConfirmRemoved)
+		v1.Post("/addresses/:address/exchange-retry", manage, h.RetryExchange)
 		// Leaving YK does not release an address: YK answers (ticket 35).
 		v1.Post("/addresses/:address/release-question", manage, h.AnswerReleaseQuestion)
 		// The caller's own address: any SkyMail token, a role or none (any
