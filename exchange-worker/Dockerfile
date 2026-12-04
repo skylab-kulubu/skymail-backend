@@ -61,5 +61,7 @@ ENV EXCHANGE_WORKER_PORT=3001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=4 \
   CMD ["/app/skymail-exchange-worker", "healthcheck"]
 # On SIGTERM a command in hand goes back to the queue unacked; it stops
-# within 25 s: give the service a stop grace period of 30 s.
-CMD ["/app/skymail-exchange-worker"]
+# within 25 s: give the service a stop grace period of 30 s. The binary is
+# the entrypoint, so `docker run … <image> prova` (hub ticket 09) and
+# `… healthcheck` run its subcommands.
+ENTRYPOINT ["/app/skymail-exchange-worker"]
