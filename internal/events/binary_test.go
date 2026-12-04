@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
 )
 
 // A CloudEvent in the AMQP binding's binary mode (ADR-0071, 2026-12-04
