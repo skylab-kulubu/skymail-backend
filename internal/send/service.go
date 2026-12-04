@@ -67,6 +67,8 @@ type Service struct {
 	logger  zerolog.Logger
 	// timeout bounds Graph's part of one send (sendTimeout).
 	timeout time.Duration
+	// recordTime bounds one write of a send's record (recordTimeout).
+	recordTime time.Duration
 
 	// near are the mailbox's limits whose use was at least NearLimit at
 	// the last send: the warning is given once as it gets there.
@@ -92,11 +94,15 @@ func WithLogger(logger zerolog.Logger) Option { return func(s *Service) { s.logg
 // sendTimeout (tests).
 func WithSendTimeout(d time.Duration) Option { return func(s *Service) { s.timeout = d } }
 
+// WithRecordTimeout bounds one write of a send's record (record) by d
+// instead of recordTimeout (tests).
+func WithRecordTimeout(d time.Duration) Option { return func(s *Service) { s.recordTime = d } }
+
 // NewService sends from mailbox through client (nil: no Graph, every send
 // is refused before it is recorded) within limits.
 func NewService(store *Store, client *graph.Client, mailbox string, limits Limits, now func() time.Time, opts ...Option) *Service {
 	s := &Service{store: store, graph: client, mailbox: strings.ToLower(mailbox), limits: limits, now: now, logger: zerolog.Nop(),
-		timeout: sendTimeout, near: map[string]bool{}}
+		timeout: sendTimeout, recordTime: recordTimeout, near: map[string]bool{}}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -211,6 +217,16 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	if rec.Attempts > 1 {
 		s.metrics.count("retried")
 	}
+	// fail stops the send. A saved draft's quote comes off its body first
+	// (ticket 24), while the record still says sending: until the failure
+	// is recorded the draft is nobody's to open or save, so no window ever
+	// sees its body with the quote in it.
+	fail := func(draftID string, cause error) (Send, bool, error) {
+		if saved != "" && p.quote != nil {
+			s.unquote(ctx, rec.ID, saved, *p.quote)
+		}
+		return s.fail(ctx, rec, draftID, cause)
+	}
 
 	// Graph's part runs to its end whatever the client does.
 	gctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.timeout)
@@ -228,8 +244,15 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		// The draft is the send's before Graph is asked: while it is being
 		// sent, and after unless it failed, it is not a draft (never
 		// changed, never deleted).
-		if err = s.record(ctx, func(ctx context.Context) error { return s.store.markDraftSending(ctx, saved, rec.ID, p.draftRevision) }); err == nil {
+		if err = s.record(ctx, func(ctx context.Context) error {
+			return s.store.markDraftSending(ctx, saved, rec.ID, p.draftRevision, p.quoteMode())
+		}); err == nil {
 			err = s.graph.SetSendID(gctx, s.mailbox, draftID, rec.ID.String())
+		}
+		if err == nil && p.quote != nil {
+			// The original goes below its body now (ticket 24); a failed
+			// send takes it off again (fail).
+			err = s.graph.SetBody(gctx, s.mailbox, draftID, p.quote.quoted)
 		}
 	case r == nil:
 		draftID, err = s.graph.CreateDraft(gctx, s.mailbox, graph.Message{
@@ -256,13 +279,13 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		drop = ""
 	}
 	if err != nil {
-		return s.fail(ctx, rec, drop, err)
+		return fail(drop, err)
 	}
 	size := p.Size - p.AttachmentSum
 	for _, f := range p.Files {
 		size += int64(len(f.Data))
 		if err := s.attach(gctx, draftID, f); err != nil {
-			return s.fail(ctx, rec, drop, err)
+			return fail(drop, err)
 		}
 	}
 	if r != nil {
@@ -271,17 +294,17 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		for _, a := range r.Carried {
 			f, err := s.carried(gctx, r.Original, a, MaxMessageSize-size)
 			if err != nil {
-				return s.fail(ctx, rec, drop, err)
+				return fail(drop, err)
 			}
 			size += int64(len(f.Data))
 			if err := s.attach(gctx, draftID, f); err != nil {
-				return s.fail(ctx, rec, drop, err)
+				return fail(drop, err)
 			}
 		}
 		// Only the sender's attachments go: one Graph put on the draft
 		// that is still there is never sent.
 		if err := s.onlyOwn(gctx, draftID, len(p.Files)+len(r.Carried)); err != nil {
-			return s.fail(ctx, rec, draftID, err)
+			return fail(draftID, err)
 		}
 	}
 
@@ -295,11 +318,11 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 			active, err = s.store.StillActive(ctx, rec.ID, p.From)
 			return err
 		}); err != nil {
-			return s.fail(ctx, rec, drop, err)
+			return fail(drop, err)
 		}
 	}
 	if !active {
-		return s.fail(ctx, rec, drop, errAddressGone)
+		return fail(drop, errAddressGone)
 	}
 
 	err = s.graph.SendDraft(gctx, s.mailbox, draftID)
@@ -311,7 +334,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 		s.metrics.count("sent")
 		return rec, false, nil
 	case graph.Refused(err):
-		return s.fail(ctx, rec, drop, err)
+		return fail(drop, err)
 	}
 	// It may have gone: never sent again, never reported failed.
 	class := reader.FailureClass(err)
@@ -463,7 +486,7 @@ func (s *Service) carried(ctx context.Context, original string, a graph.Attachme
 // (recordTimeout), whatever the client did and whatever is left of
 // Graph's time.
 func (s *Service) record(ctx context.Context, write func(context.Context) error) error {
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.recordTime)
 	defer cancel()
 	return write(rctx)
 }
@@ -561,6 +584,11 @@ func Outcome(rec Send, now time.Time) error {
 		return ErrTooLarge.WithParams(params)
 	case rec.Error == errDraftMoved.Error():
 		return ErrDraftChanged.WithParams(params)
+	case strings.HasPrefix(rec.Error, "graph: 413"):
+		// Graph's own limit of a request (a saved draft's body with its
+		// quote, ticket 24): too large to send so.
+		params["limit_bytes"], params["part"] = graph.MaxJSONRequest, "body"
+		return ErrTooLarge.WithParams(params)
 	case strings.HasPrefix(rec.Error, "graph: 429"):
 		e = ErrGraphBusy.WithParams(params)
 	default:

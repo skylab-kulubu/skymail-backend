@@ -92,6 +92,9 @@ type Server struct {
 	// unsized the folders that answer no size (Unsized).
 	folders []*folder
 	unsized map[string]bool
+	// graphLikeIDs: new attachments get ids as Graph's are, base64 with
+	// "+", "/" and "=" in them.
+	graphLikeIDs bool
 }
 
 // folder is a folder AddFolder made: its parent (empty: the top level),
@@ -320,6 +323,15 @@ func (s *Server) PageAttachments(n int) {
 	s.attachmentPage = n
 }
 
+// GraphLikeAttachmentIDs gives the attachments added from now on ids as
+// Graph's are: base64, "+", "/" and "=" in them (a route that takes one in
+// its path gets it percent-encoded).
+func (s *Server) GraphLikeAttachmentIDs(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.graphLikeIDs = on
+}
+
 // IgnoreFrom makes sends go out from the mailbox itself whatever their
 // from says, as Graph would if Microsoft changed what sending as an alias
 // does (undocumented; the reader's check of every send catches it).
@@ -502,6 +514,9 @@ func (s *Server) attachmentsOf(in []graph.Attachment) []graph.Attachment {
 		s.seq++
 		a.ODataType = graph.FileAttachmentType
 		a.ID = fmt.Sprintf("fake-attachment-%06d", s.seq)
+		if s.graphLikeIDs {
+			a.ID = fmt.Sprintf("AAMkAGI2+fake/attachment%06d=", s.seq)
+		}
 		a.Size = int64(len(a.ContentBytes))
 		out = append(out, a)
 	}
@@ -1408,6 +1423,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request, token strin
 	added := s.attachmentsOf([]graph.Attachment{up.att})[0]
 	it.attachments = append(it.attachments, added)
 	it.msg.HasAttachments = ptr(true)
-	w.Header().Set("Location", BaseURL+"/users/"+url.PathEscape(s.mailbox)+"/messages/"+url.PathEscape(it.msg.ID)+"/attachments/"+added.ID)
+	w.Header().Set("Location", BaseURL+"/users/"+url.PathEscape(s.mailbox)+"/messages/"+url.PathEscape(it.msg.ID)+"/attachments/"+url.PathEscape(added.ID))
 	w.WriteHeader(http.StatusCreated)
 }

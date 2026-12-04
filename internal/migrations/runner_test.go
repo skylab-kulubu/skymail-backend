@@ -198,3 +198,58 @@ func TestClubEmailMigrationWantsTheActiveAddresses(t *testing.T) {
 		t.Fatalf("%d tables left %v", n, err)
 	}
 }
+
+// The draft quote's migration (ticket 24): a draft made before it has its
+// quote in its body (none); the quote is only a reply's or a forward's; down
+// drops it and keeps the drafts.
+func TestDraftQuoteMigration(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	source, err := iofs.New(dbmigrations.Files, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := migrate.NewWithSourceInstance("iofs", source, db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = runner.Close() }()
+	if err := runner.Migrate(20261204110000); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := db.Pool.Exec(ctx, `INSERT INTO drafts (graph_id, owner_sub, from_address, kind, created_at, updated_at)
+		VALUES ('eski', 'a', 'a@yildizskylab.com', 'reply', now(), now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrations.Run(ctx, db.URL); err != nil {
+		t.Fatal(err)
+	}
+	var quote string
+	if err := db.Pool.QueryRow(ctx, `SELECT quote FROM drafts WHERE graph_id = 'eski'`).Scan(&quote); err != nil || quote != "none" {
+		t.Fatalf("a draft made before: %q %v", quote, err)
+	}
+	insert := func(kind, quote string) error {
+		_, err := db.Pool.Exec(ctx, `INSERT INTO drafts (graph_id, owner_sub, from_address, kind, quote, created_at, updated_at)
+			VALUES ($1, 'a', 'a@yildizskylab.com', $2, $3, now(), now())`, kind+"-"+quote, kind, quote)
+		return err
+	}
+	if err := insert("reply", "reply"); err != nil {
+		t.Fatal(err)
+	}
+	if err := insert("forward", "forward"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][2]string{{"new", "reply"}, {"reply", "bogus"}} {
+		if err := insert(bad[0], bad[1]); err == nil {
+			t.Fatalf("%v taken", bad)
+		}
+	}
+	if err := runner.Migrate(20261204110000); err != nil {
+		t.Fatal(err)
+	}
+	var n, columns int
+	if err := db.Pool.QueryRow(ctx, `SELECT count(*), (SELECT count(*) FROM information_schema.columns WHERE table_name = 'drafts' AND column_name = 'quote')
+		FROM drafts`).Scan(&n, &columns); err != nil || n != 3 || columns != 0 {
+		t.Fatalf("after down: %d drafts, %d columns %v", n, columns, err)
+	}
+}
