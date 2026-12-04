@@ -13,9 +13,11 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 )
 
-// Outbox is the queue's name on the metrics' outbox label (as core's
-// skylab_outbox_* families): one table, address_notices, for the address
-// notices and the new mail notices.
+// Outbox is the queue's name on the metrics' outbox label. The families are
+// core's (skylab_outbox_*, core-backend docs/outbox-metrics.md): one name for
+// one measure across services, the service told apart by the scrape target,
+// not by a label. One table, address_notices, holds the address notices and
+// the new mail notices; kind tells them apart.
 const Outbox = "address_notices"
 
 // Why the worker gave a notice up (the given-up metric's reason): only the
@@ -41,14 +43,18 @@ const pendingTimeout = 2 * time.Second
 // counted): the queue now, by kind (pending; and, while the worker sends,
 // how long the oldest has waited: over 3600 s is the alarm), read from the
 // database at each scrape; and the notices this task gave up, by kind and
-// reason. Counts only, never a person or an address.
+// reason. A failed read of the queue is counted and the time of the last
+// good one written, as core's (the watchdog sees stale gauges). Counts only,
+// never a person or an address.
 type Metrics struct {
 	db      *pgxpool.Pool
 	now     func() time.Time
 	sending bool
 
-	mu      sync.Mutex
-	givenUp map[[2]string]int64
+	mu         sync.Mutex
+	givenUp    map[[2]string]int64
+	readErrors int64
+	lastRead   time.Time
 }
 
 // NewMetrics counts the notices queued in db (nil: none); sending says the
@@ -112,6 +118,13 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 		ctx, cancel := context.WithTimeout(ctx, pendingTimeout)
 		p, err := PendingOf(ctx, m.db, m.now())
 		cancel()
+		m.mu.Lock()
+		if err != nil {
+			m.readErrors++
+		} else {
+			m.lastRead = m.now()
+		}
+		m.mu.Unlock()
 		if err == nil {
 			kinds := slices.Clone(metricsKinds)
 			for kind := range p.Count {
@@ -120,21 +133,31 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 				}
 			}
 			slices.Sort(kinds)
-			b.WriteString("# HELP skymail_outbox_pending Notices to people waiting to go to SkyNotify, by kind (not sent, not given up).\n# TYPE skymail_outbox_pending gauge\n")
+			b.WriteString("# HELP skylab_outbox_pending Notices to people waiting to go to SkyNotify, by kind (not sent, not given up).\n# TYPE skylab_outbox_pending gauge\n")
 			for _, kind := range kinds {
-				fmt.Fprintf(&b, "skymail_outbox_pending{outbox=%q,kind=%q} %d\n", Outbox, kind, p.Count[kind])
+				fmt.Fprintf(&b, "skylab_outbox_pending{outbox=%q,kind=%q} %d\n", Outbox, kind, p.Count[kind])
 			}
 			if m.sending {
 				// Without SKYNOTIFY_URL nothing sends: the queue waits by
 				// design, its age is no alarm.
-				b.WriteString("# HELP skymail_outbox_oldest_pending_seconds How long the oldest waiting notice of each kind has waited since it was queued (over 3600: the alarm; given up after 72 h, a new mail notice after 12 h). Only while the worker sends.\n# TYPE skymail_outbox_oldest_pending_seconds gauge\n")
+				b.WriteString("# HELP skylab_outbox_oldest_pending_seconds How long the oldest waiting notice of each kind has waited since it was queued (over 3600: the alarm; given up after 72 h, a new mail notice after 12 h). Only while the worker sends.\n# TYPE skylab_outbox_oldest_pending_seconds gauge\n")
 				for _, kind := range kinds {
-					fmt.Fprintf(&b, "skymail_outbox_oldest_pending_seconds{outbox=%q,kind=%q} %d\n", Outbox, kind, int64(p.Oldest[kind]/time.Second))
+					fmt.Fprintf(&b, "skylab_outbox_oldest_pending_seconds{outbox=%q,kind=%q} %d\n", Outbox, kind, int64(p.Oldest[kind]/time.Second))
 				}
 			}
 		}
 	}
 	m.mu.Lock()
+	if m.db != nil {
+		b.WriteString("# HELP skylab_outbox_read_errors_total Failed reads of the outbox gauges on this task.\n# TYPE skylab_outbox_read_errors_total counter\n")
+		fmt.Fprintf(&b, "skylab_outbox_read_errors_total %d\n", m.readErrors)
+		var last int64
+		if !m.lastRead.IsZero() {
+			last = m.lastRead.Unix()
+		}
+		b.WriteString("# HELP skylab_outbox_last_read_timestamp_seconds Unix time of the last good read of the outbox gauges; 0 before the first.\n# TYPE skylab_outbox_last_read_timestamp_seconds gauge\n")
+		fmt.Fprintf(&b, "skylab_outbox_last_read_timestamp_seconds %d\n", last)
+	}
 	keys := make([][2]string, 0, len(m.givenUp))
 	for k := range m.givenUp {
 		keys = append(keys, k)
@@ -145,9 +168,9 @@ func (m *Metrics) Write(ctx context.Context, w io.Writer) {
 		}
 		return strings.Compare(a[1], b[1])
 	})
-	b.WriteString("# HELP skymail_outbox_given_up_total Notices this task gave up, by kind and reason (expired: not sent in time; refused: SkyNotify refused it for good). Any increase is the alarm.\n# TYPE skymail_outbox_given_up_total counter\n")
+	b.WriteString("# HELP skylab_outbox_given_up_total Notices this task gave up, by kind and reason (expired: not sent in time; refused: SkyNotify refused it for good). Any increase is the alarm.\n# TYPE skylab_outbox_given_up_total counter\n")
 	for _, k := range keys {
-		fmt.Fprintf(&b, "skymail_outbox_given_up_total{outbox=%q,kind=%q,reason=%q} %d\n", Outbox, k[0], k[1], m.givenUp[k])
+		fmt.Fprintf(&b, "skylab_outbox_given_up_total{outbox=%q,kind=%q,reason=%q} %d\n", Outbox, k[0], k[1], m.givenUp[k])
 	}
 	m.mu.Unlock()
 	_, _ = io.WriteString(w, b.String())
