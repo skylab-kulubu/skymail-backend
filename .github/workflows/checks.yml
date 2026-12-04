@@ -64,7 +64,7 @@ jobs:
               echo "the path filter would skip $path, which the build or the tests read" >&2
               exit 1
             fi
-          done < <(git ls-files '*.go' 'db/migrations/*' go.mod go.sum Dockerfile 'docs/*')
+          done < <(git ls-files '*.go' 'db/migrations/*' go.mod go.sum Dockerfile 'docs/*' 'exchange-worker/*')
           for path in README.md LICENSE; do
             skips_go "$path" || { echo "the path filter would run the jobs for $path" >&2; exit 1; }
           done
@@ -150,7 +150,10 @@ jobs:
       # every example against its schemas and the CloudEvents rule.
       # internal/coreevents' tests read every example through SkyMail's
       # decoder and handler, and core's (contracts/, the producer's copy
-      # pinned by SHA-256) too.
+      # pinned by SHA-256) too. exchange-worker/asyncapi.json is the Exchange
+      # worker's (hub ticket 10): the commands it reads, the results it
+      # sends; internal/exchangeworker's tests make its examples with the
+      # code.
       - uses: actions/setup-node@v6
         with:
           node-version: 22.22.1
@@ -158,7 +161,7 @@ jobs:
       - name: Event contract (asyncapi.json)
         run: |
           npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
-          node scripts/asyncapi/check.cjs asyncapi.json
+          node scripts/asyncapi/check.cjs asyncapi.json exchange-worker/asyncapi.json
           node scripts/asyncapi/upstream.cjs contracts/producers.json
 
       # internal/events is core-backend's consumer, copied: it must be what
@@ -188,7 +191,9 @@ jobs:
         env:
           CGO_ENABLED: "0"
           GOOS: linux
-        run: go build -o "$RUNNER_TEMP/skymail-backend" ./cmd/skymail-backend
+        run: |
+          go build -o "$RUNNER_TEMP/skymail-backend" ./cmd/skymail-backend
+          go build -o "$RUNNER_TEMP/skymail-exchange-worker" ./cmd/skymail-exchange-worker
 
   test:
     needs: scope
@@ -198,7 +203,9 @@ jobs:
     steps:
       # The integration tests start their own throwaway PostgreSQL through the
       # runner's Docker (internal/testpostgres). Pulling the image now keeps it
-      # off the tests' clock.
+      # off the tests' clock. The Exchange worker's script tests run the
+      # runner's own pwsh (ubuntu-latest has PowerShell 7) over a stand-in
+      # module; without pwsh they skip, and the skip fails the job.
       - name: Start fetching what the integration tests use
         run: nohup docker pull --quiet postgres:17-alpine >/dev/null 2>&1 &
 
@@ -223,13 +230,15 @@ jobs:
             exit 1
           fi
 
-  # The image release.yml builds, built here without pushing, so a broken
-  # Dockerfile shows on the pull request rather than after the merge.
+  # The images release.yml builds, built here without pushing, so a broken
+  # Dockerfile shows on the pull request rather than after the merge: the
+  # backend's and the Exchange worker's (exchange-worker/Dockerfile, whose
+  # PowerShell and module downloads are checked against their digests).
   image:
     needs: scope
     if: needs.scope.outputs.go == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -240,6 +249,29 @@ jobs:
           push: false
           platforms: linux/amd64
           cache-from: type=gha
+      - name: docker build (exchange worker)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: exchange-worker/Dockerfile
+          push: false
+          load: true
+          tags: skymail-exchange-worker:check
+          platforms: linux/amd64
+          cache-from: type=gha,scope=exchange-worker
+      # The image's pwsh loads the pinned module, and the worker answers
+      # its subcommands (no broker, no Exchange).
+      - name: exchange worker image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
+            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.10') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+          out=$(docker run --rm -i -e EXO_APP_ID=app -e EXO_ORGANIZATION=example.onmicrosoft.com \
+            -e EXCHANGE_MAILBOX=info@example.com -e PROVA_OTHER_MAILBOX=other@example.com \
+            skymail-exchange-worker:check prova </dev/null || true)
+          echo "$out"
+          grep -qx 'PROVA girdi KALDI sertifika' <<<"$out"
+          grep -qx 'PROVA: KALDI' <<<"$out"
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
   # have passed.

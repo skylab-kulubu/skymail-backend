@@ -1,0 +1,157 @@
+package exchangeworker_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
+)
+
+func provaEnv(over map[string]string) func(string) string {
+	env := map[string]string{
+		exchangeworker.AppIDEnv:             "app",
+		exchangeworker.OrganizationEnv:      "skylab.onmicrosoft.com",
+		exchangeworker.MailboxEnv:           "info@yildizskylab.com",
+		exchangeworker.ProvaOtherMailboxEnv: "other@yildizskylab.com",
+	}
+	for k, v := range over {
+		env[k] = v
+	}
+	return func(name string) string { return env[name] }
+}
+
+// TestProva runs prova with exchange.ps1 over the stand-in module, whose
+// role refuses -DisplayName and writes to other@: every step passes, and
+// no line names an address.
+func TestProva(t *testing.T) {
+	path := pwshPath(t)
+	_, input := testCredentials(t)
+	options := scriptOptions(t, path, exchangeworker.PwshOptions{OpTimeout: 30 * time.Second, StartTimeout: time.Minute})
+	var out, stderr bytes.Buffer
+	code := exchangeworker.Prova(context.Background(), provaEnv(nil), bytes.NewReader(input), &out, &stderr,
+		exchangeworker.ProvaOptions{Pwsh: &options, Random: bytes.NewReader(bytes.Repeat([]byte{0xab}, 8))})
+	want := `PROVA baglanti GECTI ok
+PROVA okuma GECTI ok
+PROVA kapsam_disi_yazma GECTI forbidden
+PROVA izinsiz_parametre GECTI parameter_not_found
+PROVA takma_ad_ekle GECTI ok
+PROVA takma_ad_var GECTI ok
+PROVA takma_ad_kaldir GECTI ok
+PROVA takma_ad_yok GECTI ok
+PROVA: GEÇTİ
+`
+	if code != 0 || out.String() != want {
+		t.Fatalf("exit %d\n%s\nstderr: %s", code, out.String(), stderr.String())
+	}
+	noAddress(t, out.String()+stderr.String())
+
+	t.Run("a session refused", func(t *testing.T) {
+		var out bytes.Buffer
+		code := exchangeworker.Prova(context.Background(), provaEnv(map[string]string{exchangeworker.AppIDEnv: "bad-app"}),
+			bytes.NewReader(input), &out, &stderr, exchangeworker.ProvaOptions{Pwsh: &options})
+		if code != 1 || !strings.HasPrefix(out.String(), "PROVA baglanti KALDI auth\nPROVA okuma KALDI atlandi\n") ||
+			!strings.HasSuffix(out.String(), "PROVA takma_ad_yok KALDI atlandi\nPROVA: KALDI\n") {
+			t.Fatalf("exit %d\n%s", code, out.String())
+		}
+	})
+
+	t.Run("the other mailbox is the mailbox itself", func(t *testing.T) {
+		var out bytes.Buffer
+		code := exchangeworker.Prova(context.Background(), provaEnv(map[string]string{exchangeworker.ProvaOtherMailboxEnv: "info@YILDIZSKYLAB.com"}),
+			bytes.NewReader(input), &out, &stderr, exchangeworker.ProvaOptions{Pwsh: &options})
+		if code != 1 || !strings.Contains(out.String(), "PROVA girdi KALDI eksik_degisken\n") {
+			t.Fatalf("exit %d\n%s", code, out.String())
+		}
+	})
+}
+
+func TestProvaInput(t *testing.T) {
+	_, input := testCredentials(t)
+	for name, c := range map[string]struct {
+		env   map[string]string
+		stdin []byte
+		class string
+	}{
+		"no application":   {map[string]string{exchangeworker.AppIDEnv: ""}, input, "eksik_degisken"},
+		"no other mailbox": {map[string]string{exchangeworker.ProvaOtherMailboxEnv: ""}, input, "eksik_degisken"},
+		"no key":           {nil, input[bytes.Index(input, []byte("-----BEGIN CERTIFICATE")):], "sertifika"},
+		"nothing":          {nil, nil, "sertifika"},
+	} {
+		var out, stderr bytes.Buffer
+		code := exchangeworker.Prova(context.Background(), provaEnv(c.env), bytes.NewReader(c.stdin), &out, &stderr, exchangeworker.ProvaOptions{})
+		if code != 1 || !strings.HasPrefix(out.String(), "PROVA girdi KALDI "+c.class+"\n") || !strings.HasSuffix(out.String(), "PROVA: KALDI\n") {
+			t.Fatalf("%s: exit %d\n%s", name, code, out.String())
+		}
+		if strings.Contains(stderr.String(), "BEGIN") {
+			t.Fatalf("%s: stderr quotes the input", name)
+		}
+	}
+}
+
+func TestConfigFromEnv(t *testing.T) {
+	creds, input := testCredentials(t)
+	certPEM := string(input[bytes.Index(input, []byte("-----BEGIN CERTIFICATE")):])
+	keyPEM := string(input[:bytes.Index(input, []byte("-----BEGIN CERTIFICATE"))])
+	commandKey := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	env := map[string]string{
+		exchangeworker.ModeEnv: "exo", exchangeworker.MailboxEnv: " Info@YildizSkylab.com ",
+		"RABBITMQ_HOST": "rabbitmq", "RABBITMQ_USERNAME": "skymail_exchange_a", "RABBITMQ_PASSWORD": "broker-secret",
+		exchangecmd.KeyEnv: commandKey, exchangeworker.AppIDEnv: "app", exchangeworker.OrganizationEnv: "skylab.onmicrosoft.com",
+		exchangeworker.CertEnv: base64.StdEncoding.EncodeToString([]byte(certPEM)), exchangeworker.KeyEnv: keyPEM,
+	}
+	getenv := func(name string) string { return env[name] }
+	c, err := exchangeworker.ConfigFromEnv(getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Mailbox != "info@yildizskylab.com" || c.Domain != "yildizskylab.com" || c.Port != 3001 || !c.Broker.Enabled ||
+		c.EXO.Credentials.Thumbprint != creds.Thumbprint || c.EXO.Pwsh != exchangeworker.DefaultPwsh || c.EXO.Script != exchangeworker.DefaultScript {
+		t.Fatalf("%#v", c)
+	}
+	for _, s := range []string{c.String(), c.GoString(), c.EXO.Credentials.String()} {
+		if strings.Contains(s, "broker-secret") || strings.Contains(s, commandKey) || strings.Contains(s, "PRIVATE") {
+			t.Fatalf("a secret prints: %s", s)
+		}
+	}
+	for name, change := range map[string]map[string]string{
+		"mode":        {exchangeworker.ModeEnv: ""},
+		"mailbox":     {exchangeworker.MailboxEnv: "info"},
+		"broker":      {"RABBITMQ_HOST": ""},
+		"command key": {exchangecmd.KeyEnv: "short"},
+		"application": {exchangeworker.AppIDEnv: ""},
+		"credentials": {exchangeworker.KeyEnv: strings.Replace(keyPEM, "MII", "MIJ", 1)},
+		"port":        {exchangeworker.PortEnv: "0"},
+	} {
+		bad := map[string]string{}
+		for k, v := range env {
+			bad[k] = v
+		}
+		for k, v := range change {
+			bad[k] = v
+		}
+		_, err := exchangeworker.ConfigFromEnv(func(name string) string { return bad[name] })
+		if err == nil || strings.Contains(err.Error(), "broker-secret") || strings.Contains(err.Error(), "BEGIN") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	// fake needs no Exchange credentials.
+	delete(env, exchangeworker.AppIDEnv)
+	delete(env, exchangeworker.KeyEnv)
+	env[exchangeworker.ModeEnv] = "fake"
+	if _, err := exchangeworker.ConfigFromEnv(getenv); err != nil {
+		t.Fatal(err)
+	}
+	// A key that is not the certificate's.
+	_, otherInput := testCredentials(t)
+	env[exchangeworker.ModeEnv] = "exo"
+	env[exchangeworker.AppIDEnv] = "app"
+	env[exchangeworker.KeyEnv] = string(otherInput[:bytes.Index(otherInput, []byte("-----BEGIN CERTIFICATE"))])
+	if _, err := exchangeworker.ConfigFromEnv(getenv); err == nil || !strings.Contains(err.Error(), "not the certificate's") {
+		t.Fatalf("%v", err)
+	}
+}
