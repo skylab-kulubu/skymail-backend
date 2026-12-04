@@ -7,6 +7,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -127,7 +128,13 @@ func writable(scope mail.Scope) error {
 
 // prepareDraft checks a draft's m in scope's view: from own (the caller's
 // active club address), or in the team's also from info@ (the default).
-func (h *Send) prepareDraft(scope mail.Scope, m send.Message, own string) (send.Prepared, error) {
+// The body of a draft whose original is quoted when it is sent (quoted,
+// ticket 24) is a new message's at most: the two together are what a
+// reply's draft with its quote in it was.
+func (h *Send) prepareDraft(scope mail.Scope, m send.Message, own string, quoted bool) (send.Prepared, error) {
+	if quoted && len(m.Body.Content) > send.MaxBody {
+		return send.Prepared{}, send.ErrBodyTooLarge.WithParams(map[string]any{"limit_bytes": send.MaxBody})
+	}
 	if scope.Team {
 		return send.PrepareTeamDraft(m, own, h.service.Mailbox(), h.service.Limits())
 	}
@@ -160,12 +167,12 @@ func readDraftRequest(c fiber.Ctx) (send.DraftRequest, error) {
 // CreateDraft godoc
 //
 //	@Summary		New draft
-//	@Description	Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB and a reply's quote, about 3 MB). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, the original quoted below the body (made safe; quote false: none), a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).
+//	@Description	Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB, about 3 MB without a quote to come). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Its body is the caller's text alone (ticket 24, the Gmail way): quote says the original goes below it when it is sent (reply or forward; quote false: none), made safe on the server, as the message is then; show it below the text from GET /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).
 //	@Tags			Drafts
 //	@Accept			json
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision is a save's)"
+//	@Param			body	body		send.DraftRequest	true	"What the draft says (revision and quote are a save's)"
 //	@Success		201		{object}	send.DraftDetail
 //	@Failure		400		{object}	apperrors.Problem	"mail.bad_message, mail.bad_recipient, mail.too_many_recipients, mail.bad_subject, mail.attachment_blocked, mail.bad_attachment"
 //	@Failure		401		{object}	apperrors.Problem
@@ -198,7 +205,7 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if r.Revision != nil {
+	if r.Revision != nil || r.Quote != nil {
 		return send.ErrBadMessage
 	}
 	if !h.service.Available() {
@@ -226,8 +233,10 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 		if err != nil {
 			return err
 		}
+		// The quote goes below the text when the draft is sent (ticket 24):
+		// its body is not read now.
 		quote := a.Quote == nil || *a.Quote
-		orig, attachments, body, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward, quote)
+		orig, attachments, _, err := h.service.Original(c.Context(), m.GraphID(), kind == graph.Forward, false)
 		if err != nil {
 			return err
 		}
@@ -237,11 +246,8 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 		answer = &send.Response{Kind: kind, Original: m.GraphID(), Quote: quote}
 		originalID = &a.MessageID
 		message, _ := r.Merge(base)
-		p, err := h.prepareDraft(scope, message, own)
+		p, err := h.prepareDraft(scope, message, own, quote)
 		if err != nil {
-			return err
-		}
-		if p, *answer, err = send.WithQuote(p, *answer, orig, body); err != nil {
 			return err
 		}
 		if kind == graph.Forward {
@@ -252,7 +258,7 @@ func (h *Send) CreateDraft(c fiber.Ctx) error {
 		return h.newDraft(c, draftOwner(scope, sub), sub, p, answer, originalID)
 	}
 	message, _ := r.Merge(base)
-	p, err := h.prepareDraft(scope, message, own)
+	p, err := h.prepareDraft(scope, message, own, false)
 	if err != nil {
 		return err
 	}
@@ -272,7 +278,7 @@ func (h *Send) newDraft(c fiber.Ctx, owner, sub string, p send.Prepared, answer 
 // Drafts godoc
 //
 //	@Summary		My drafts
-//	@Description	The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).
+//	@Description	The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one), a reply's or a forward's original_id and quote (what goes below the body when it is sent, ticket 24). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth
@@ -321,7 +327,7 @@ func (h *Send) Drafts(c fiber.Ctx) error {
 // Draft godoc
 //
 //	@Summary		One of my drafts
-//	@Description	A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. Anyone else's, or one that was sent, is 404 mail.draft_not_found.
+//	@Description	A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. A reply's or a forward's body is the caller's text alone when quote is reply or forward (ticket 24): the message original_id is quoted below it when it is sent (show it from GET /v1/me/messages/{original_id}); quote none: nothing is (a draft made before ticket 24 has its quote in the body). Anyone else's, or one that was sent, is 404 mail.draft_not_found.
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth
@@ -367,7 +373,7 @@ func (h *Send) Draft(c fiber.Ctx) error {
 // SaveDraft godoc
 //
 //	@Summary		Save a draft
-//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says; body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
+//	@Description	Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come; quote "none" takes the quote off, ticket 24, as "Alıntısız gönder" after 409 mail.original_gone; another value is 400 mail.bad_message); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.
 //	@Tags			Drafts
 //	@Accept			json
 //	@Produce		json
@@ -410,7 +416,8 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	if r.Answers != nil {
+	// The quote only comes off (ticket 24): none.
+	if r.Answers != nil || (r.Quote != nil && *r.Quote != send.QuoteNone) {
 		return send.ErrBadMessage
 	}
 	// The team's draft may be open in another YK member's window: a save
@@ -442,12 +449,16 @@ func (h *Send) SaveDraft(c fiber.Ctx) error {
 			own = d.From
 		}
 	}
+	quote := d.Quote
+	if r.Quote != nil {
+		quote = send.QuoteNone
+	}
 	message, body := r.Merge(d)
-	p, err := h.prepareDraft(scope, message, own)
+	p, err := h.prepareDraft(scope, message, own, quote != send.QuoteNone)
 	if err != nil {
 		return err
 	}
-	saved, err := h.service.SaveDraft(c.Context(), d, sub, p, body)
+	saved, err := h.service.SaveDraft(c.Context(), d, sub, p, body, quote)
 	if errors.Is(err, send.ErrDraftChanged) {
 		if now, err := h.service.Draft(c.Context(), owner, id, false); err == nil {
 			return send.ErrDraftChanged.WithParams(map[string]any{"revision": now.Revision})
@@ -596,7 +607,13 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
-	out, err := h.service.RemoveDraftAttachment(c.Context(), d, sub, c.Params("aid"))
+	// Graph's attachment ids are base64 ("=", "+", "/"): a client sends one
+	// percent-encoded, and the router does not decode the path.
+	aid, err := url.PathUnescape(c.Params("aid"))
+	if err != nil {
+		return send.ErrBadAttachment.WithParams(map[string]any{"attachment_id": c.Params("aid")})
+	}
+	out, err := h.service.RemoveDraftAttachment(c.Context(), d, sub, aid)
 	if err != nil {
 		return err
 	}
@@ -607,7 +624,7 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 // SendDraft godoc
 //
 //	@Summary		Send a draft
-//	@Description	Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
+//	@Description	Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large; also the body with it past Graph's 4 MB request, params.part body: send it with quote none) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft with quote "none" to send it so). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).
 //	@Tags			Drafts
 //	@Produce		json
 //	@Security		BearerAuth
@@ -619,7 +636,8 @@ func (h *Send) RemoveDraftAttachment(c fiber.Ctx) error {
 //	@Failure		401				{object}	apperrors.Problem
 //	@Failure		403				{object}	apperrors.Problem	"mail.no_active_address, mail.from_not_allowed"
 //	@Failure		404				{object}	apperrors.Problem	"mail.draft_not_found"
-//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed"
+//	@Failure		409				{object}	apperrors.Problem	"mail.send_as_denied, mail.send_in_progress, mail.draft_busy, mail.draft_changed, mail.original_gone"
+//	@Failure		413				{object}	apperrors.Problem	"mail.too_large"
 //	@Failure		422				{object}	apperrors.Problem	"mail.idempotency_key_reused"
 //	@Failure		429				{object}	apperrors.Problem	"mail.rate_limited, mail.mailbox_rate_limited"
 //	@Failure		502				{object}	apperrors.Problem	"mail.send_failed"
@@ -706,9 +724,14 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if p = p.Saved(d); d.Quote != send.QuoteNone {
+		if p, err = h.quoteOriginal(c, scope, d, p); err != nil {
+			return err
+		}
+	}
 	caller, _ := middlewares.CallerOf(c)
 	// The draft is marked the send's before Graph is asked (SendDraft).
-	rec, replayed, err := h.service.SendDraft(c.Context(), sub, caller.FullName, key, d, p.Saved(d))
+	rec, replayed, err := h.service.SendDraft(c.Context(), sub, caller.FullName, key, d, p)
 	if err != nil {
 		return err
 	}
@@ -717,6 +740,24 @@ func (h *Send) SendDraft(c fiber.Ctx) error {
 	}
 	noStore(c)
 	return c.Status(fiber.StatusAccepted).JSON(rec)
+}
+
+// quoteOriginal is p, the saved draft d's send, with the message it answers
+// quoted below its body (ticket 24), as scope's view sees it now: one
+// deleted from the index, no longer seen (the person's view, the team's) or
+// gone from info@ is 409 mail.original_gone, nothing sent.
+func (h *Send) quoteOriginal(c fiber.Ctx, scope mail.Scope, d send.Draft, p send.Prepared) (send.Prepared, error) {
+	if d.OriginalID == nil {
+		return p, send.ErrOriginalGone
+	}
+	m, err := h.messages.Message(c.Context(), scope, *d.OriginalID)
+	switch {
+	case errors.Is(err, mail.ErrNotFound):
+		return p, send.ErrOriginalGone
+	case err != nil:
+		return p, err
+	}
+	return h.service.QuoteDraft(c.Context(), d, p, m.GraphID())
 }
 
 // DeleteDraft godoc
