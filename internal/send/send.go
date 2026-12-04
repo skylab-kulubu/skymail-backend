@@ -162,6 +162,9 @@ type Prepared struct {
 	// draftRevision is the saved draft's revision sent: it is marked the
 	// send's only while it is still that one.
 	draftRevision int
+	// quote is what the saved draft's send puts below its body (ticket 24,
+	// QuoteDraft).
+	quote *draftQuote
 }
 
 // AsMailbox says p is sent as info@ itself (from the team's mailbox).
@@ -308,7 +311,8 @@ func prepare(m Message, files []File, own, mailbox string, limits Limits, draft 
 	content := strings.ReplaceAll(m.Body.Content, "\x00", "")
 	limit := MaxBody
 	if draft {
-		// A saved reply's body has the original quoted in it.
+		// A reply's draft made before ticket 24 has the original quoted in
+		// its body.
 		limit = MaxDraftBody
 	}
 	if len(content) > limit {

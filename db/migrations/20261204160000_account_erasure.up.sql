@@ -16,3 +16,14 @@ CREATE TABLE account_erasure_receipts (
     counts jsonb NOT NULL DEFAULT '{}'::jsonb
         CONSTRAINT account_erasure_receipts_counts CHECK (jsonb_typeof(counts) = 'object')
 );
+
+-- What SkyNotify keeps of a notice SkyMail sent it is its Idempotency-Key and
+-- its source's ref, for good: its account erasure does not reach them. They
+-- must not name the person (idempotency_key does: the person or their
+-- address, SkyMail's own dedup, deleted with their account). wire_key is a
+-- random id of the notice's own, sent in their place ("skymail:<wire_key>"):
+-- the same for every retry of the notice, linked to nobody once SkyMail
+-- deletes the row.
+ALTER TABLE address_notices ADD COLUMN wire_key uuid NOT NULL DEFAULT gen_random_uuid();
+CREATE UNIQUE INDEX address_notices_wire_key ON address_notices (wire_key);
+

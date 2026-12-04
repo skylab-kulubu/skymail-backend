@@ -17,8 +17,8 @@ import (
 // One person's check, for core's member events: the hourly check's rule on
 // that person's addresses alone, core asked only for an owner; a dry run
 // counts; off does nothing; core down changes nothing; the brake holds a
-// release past the hourly limit, counting the releases SkyMail made in the
-// last hour.
+// release past the check's limit, counting the releases SkyMail made in the
+// check's window (24 hours).
 func TestPerson(t *testing.T) {
 	db := testpostgres.StartDatabase(t)
 	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
@@ -91,8 +91,8 @@ func TestPerson(t *testing.T) {
 	if err != nil || r.Outcomes[addresses.OutcomeNotAMember] != 1 || state("uyelikten.cikan@yildizskylab.com") != addresses.StateReleased {
 		t.Fatalf("left the club: %+v %v", r, err)
 	}
-	// The brake: 8 owners, limit max(5, 10%) = 5; one release made this
-	// hour, four more go, the sixth is held.
+	// The brake: 8 owners, limit max(5, 10%) = 5; one release made in the
+	// window, four more go, the fifth and sixth are held.
 	for i := 0; i < 6; i++ {
 		f.set(person(10+i), outsider)
 	}
@@ -105,6 +105,6 @@ func TestPerson(t *testing.T) {
 		held += r.Outcomes[membership.OutcomeHeld]
 	}
 	if held != 2 {
-		t.Fatalf("held %d, want 2 (5 releases in the hour)", held)
+		t.Fatalf("held %d, want 2 (5 releases in the window)", held)
 	}
 }

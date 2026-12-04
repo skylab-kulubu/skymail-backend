@@ -88,6 +88,9 @@ type Server struct {
 	// attachmentPage: a message's attachment list comes in pages of this
 	// many (0: one page).
 	attachmentPage int
+	// graphLikeIDs: new attachments get ids as Graph's are, base64 with
+	// "+", "/" and "=" in them.
+	graphLikeIDs bool
 }
 
 type item struct {
@@ -222,6 +225,15 @@ func (s *Server) PageAttachments(n int) {
 	s.attachmentPage = n
 }
 
+// GraphLikeAttachmentIDs gives the attachments added from now on ids as
+// Graph's are: base64, "+", "/" and "=" in them (a route that takes one in
+// its path gets it percent-encoded).
+func (s *Server) GraphLikeAttachmentIDs(on bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.graphLikeIDs = on
+}
+
 // IgnoreFrom makes sends go out from the mailbox itself whatever their
 // from says, as Graph would if Microsoft changed what sending as an alias
 // does (undocumented; the reader's check of every send catches it).
@@ -336,6 +348,18 @@ func (s *Server) Deliver(in Inbound) string {
 	return s.add(m, s.attachmentsOf(in.Attachments))
 }
 
+// Remove takes an item out of the mailbox, as someone deleting it for good
+// in Outlook; false when there is none.
+func (s *Server) Remove(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.items[id]; !ok {
+		return false
+	}
+	delete(s.items, id)
+	return true
+}
+
 // Move puts an item in another well-known folder; its id stays (immutable
 // ids).
 func (s *Server) Move(id, folder string) bool {
@@ -404,6 +428,9 @@ func (s *Server) attachmentsOf(in []graph.Attachment) []graph.Attachment {
 		s.seq++
 		a.ODataType = graph.FileAttachmentType
 		a.ID = fmt.Sprintf("fake-attachment-%06d", s.seq)
+		if s.graphLikeIDs {
+			a.ID = fmt.Sprintf("AAMkAGI2+fake/attachment%06d=", s.seq)
+		}
 		a.Size = int64(len(a.ContentBytes))
 		out = append(out, a)
 	}
@@ -556,6 +583,12 @@ func (s *Server) message(w http.ResponseWriter, r *http.Request, id string, rest
 	case len(rest) == 0 && r.Method == http.MethodPatch:
 		s.patch(w, r, it)
 	case len(rest) == 0 && r.Method == http.MethodDelete:
+		// Someone deleting it in Outlook (the tests): gone. SkyMail deletes
+		// only drafts, with permanentDelete.
+		delete(s.items, id)
+		w.WriteHeader(http.StatusNoContent)
+	case len(rest) == 1 && rest[0] == "permanentDelete" && r.Method == http.MethodPost:
+		// Recoverable Items' purges: out of the mailbox's folders.
 		delete(s.items, id)
 		w.WriteHeader(http.StatusNoContent)
 	case len(rest) == 1 && rest[0] == "send" && r.Method == http.MethodPost:
@@ -1280,6 +1313,6 @@ func (s *Server) uploadChunk(w http.ResponseWriter, r *http.Request, token strin
 	added := s.attachmentsOf([]graph.Attachment{up.att})[0]
 	it.attachments = append(it.attachments, added)
 	it.msg.HasAttachments = ptr(true)
-	w.Header().Set("Location", BaseURL+"/users/"+url.PathEscape(s.mailbox)+"/messages/"+url.PathEscape(it.msg.ID)+"/attachments/"+added.ID)
+	w.Header().Set("Location", BaseURL+"/users/"+url.PathEscape(s.mailbox)+"/messages/"+url.PathEscape(it.msg.ID)+"/attachments/"+url.PathEscape(added.ID))
 	w.WriteHeader(http.StatusCreated)
 }

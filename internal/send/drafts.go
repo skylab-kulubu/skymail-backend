@@ -50,6 +50,22 @@ const (
 // draftKinds are a reply's or a forward's kind by Graph's way to answer.
 var draftKinds = map[string]string{graph.Reply: KindReply, graph.ReplyAll: KindReplyAll, graph.Forward: KindForward}
 
+// What goes below a draft's body when it is sent (ticket 24, the Gmail
+// way): the draft keeps the person's text alone, and the original is quoted
+// below it in info@ just before the send. QuoteNone is nothing: a draft
+// made with quote false, a new message, or one whose body has its quote
+// already (made before ticket 24, or whose failed send could not take the
+// quote off again): it is sent as info@ has it, never quoted twice.
+const (
+	QuoteNone    = "none"
+	QuoteReply   = "reply"
+	QuoteForward = "forward"
+)
+
+// quoteKinds are the quote of a reply's or a forward's draft by Graph's way
+// to answer.
+var quoteKinds = map[string]string{graph.Reply: QuoteReply, graph.ReplyAll: QuoteReply, graph.Forward: QuoteForward}
+
 // MaxDrafts bounds a person's drafts, and the team's: they live in info@'s
 // Drafts.
 const MaxDrafts = 200
@@ -90,6 +106,14 @@ type Draft struct {
 	// Kind: new, or a reply, a reply to all or a forward of OriginalID.
 	Kind       string `json:"kind" enums:"new,reply,reply_all,forward"`
 	OriginalID *int64 `json:"original_id,omitempty" example:"42"`
+	// Quote (ticket 24) is what goes below the body when the draft is
+	// sent: the message original_id quoted as a reply (reply, a reply to
+	// all too) or as a forward, made safe on the server, as it is then; the
+	// body is the person's text alone (show the original below it from GET
+	// /v1/me/messages/{original_id}). none: nothing goes below it (a draft
+	// made with quote false, a new message, or one whose body has its quote
+	// already: made before ticket 24).
+	Quote string `json:"quote" enums:"none,reply,forward"`
 	// AttachmentCount and SizeBytes (the body and the attachments).
 	AttachmentCount int   `json:"attachment_count"`
 	SizeBytes       int64 `json:"size_bytes"`
@@ -161,10 +185,17 @@ type DraftRequest struct {
 	Bcc     *[]Recipient `json:"bcc,omitempty"`
 	Subject *string      `json:"subject,omitempty"`
 	// Body: HTML made safe on the server (the allow-list of a sent body)
-	// or text; at most 1 MB and a reply's quote (MaxDraftBody). Left out, or
-	// the same as the one last written, the body is not saved again.
+	// or text: the person's text alone. At most 1 MB when a quote goes
+	// below it as it is sent (quote reply or forward); else MaxDraftBody (a
+	// draft made before ticket 24 has its quote in it). Left out, or the
+	// same as the one last written, the body is not saved again.
 	Body       *Body   `json:"body,omitempty"`
 	Importance *string `json:"importance,omitempty" enums:"low,normal,high"`
+	// Quote (a save only): "none" takes the quote off a reply's or a
+	// forward's draft (ticket 24: "Alıntısız gönder", as when its original
+	// is gone, 409 mail.original_gone); it is sent with the text alone. Only
+	// none: a quote is never put back.
+	Quote *string `json:"quote,omitempty" enums:"none"`
 	// Revision (a save only): the revision the window changes; another one
 	// (it was saved meanwhile from another window) is 409
 	// mail.draft_changed, params.revision the draft's. Left out, the save
@@ -177,13 +208,15 @@ type DraftRequest struct {
 
 // DraftAnswers makes a new draft a reply, a reply to all or a forward of a
 // message the caller sees (anyone else's: 404 mail.not_found): its defaults
-// (GET /v1/me/messages/{id}/compose) fill what the request leaves out, the
-// original is quoted below the body (made safe), a forward carries the
-// original's attachments, read again and checked as new ones.
+// (GET /v1/me/messages/{id}/compose) fill what the request leaves out, a
+// forward carries the original's attachments, read again and checked as
+// new ones. The draft's body is the text alone: the original is quoted
+// below it when it is sent (ticket 24).
 type DraftAnswers struct {
 	MessageID int64  `json:"message_id" example:"42"`
 	Mode      string `json:"mode" enums:"reply,reply-all,forward"`
-	// Quote (default true).
+	// Quote (default true): the original goes below the body when the
+	// draft is sent (the draft's quote: reply or forward); false: none.
 	Quote *bool `json:"quote,omitempty"`
 	// OriginalAttachments (a forward): as the forward route's.
 	OriginalAttachments *[]string `json:"original_attachments,omitempty"`
@@ -252,7 +285,7 @@ func (d Draft) WithoutBcc() Draft {
 }
 
 const draftColumns = `d.id, d.graph_id, CASE WHEN d.team THEN '` + TeamOwner + `' ELSE d.owner_sub END, d.from_address, d.kind,
-	d.original_id, d.subject, d.to_recipients, d.cc_recipients, d.bcc_recipients, d.importance, d.attachments, d.size_bytes,
+	d.original_id, d.quote, d.subject, d.to_recipients, d.cc_recipients, d.bcc_recipients, d.importance, d.attachments, d.size_bytes,
 	d.revision, d.send_id, d.created_at, d.updated_at, (d.send_id IS NOT NULL AND coalesce(s.state, 'failed') <> 'failed'),
 	d.body_hash, CASE WHEN d.team THEN coalesce(d.updated_by, '') ELSE '' END`
 
@@ -261,7 +294,7 @@ const draftFrom = `FROM drafts d LEFT JOIN sends s ON s.id = d.send_id`
 func scanDraft(row pgx.Row) (Draft, error) {
 	var d Draft
 	var to, cc, bcc []byte
-	err := row.Scan(&d.ID, &d.graphID, &d.owner, &d.From, &d.Kind, &d.OriginalID, &d.Subject, &to, &cc, &bcc,
+	err := row.Scan(&d.ID, &d.graphID, &d.owner, &d.From, &d.Kind, &d.OriginalID, &d.Quote, &d.Subject, &to, &cc, &bcc,
 		&d.Importance, &d.AttachmentCount, &d.SizeBytes, &d.Revision, &d.LastSendID, &d.CreatedAt, &d.UpdatedAt, &d.sent, &d.bodyHash,
 		&d.UpdatedBy)
 	if err != nil {
@@ -353,8 +386,9 @@ func recipientsJSON(list []graph.Recipient) []byte {
 }
 
 // insertDraft records owner's (a person's, or TeamOwner's) new draft
-// graphID, p's, kind answering originalID, its body's hash body, made by by.
-func (s *Store) insertDraft(ctx context.Context, owner, by, graphID, kind string, originalID *int64, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
+// graphID, p's, kind answering originalID with quote below it when it is
+// sent, its body's hash body, made by by.
+func (s *Store) insertDraft(ctx context.Context, owner, by, graphID, kind string, originalID *int64, quote string, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
 	var id int64
 	var sub *string
 	if owner != TeamOwner {
@@ -376,10 +410,10 @@ func (s *Store) insertDraft(ctx context.Context, owner, by, graphID, kind string
 			return ErrTooManyDrafts.WithParams(map[string]any{"limit": MaxDrafts})
 		}
 		return tx.QueryRow(ctx, `
-			INSERT INTO drafts (graph_id, owner_sub, team, from_address, kind, original_id, subject, to_recipients, cc_recipients,
+			INSERT INTO drafts (graph_id, owner_sub, team, from_address, kind, original_id, quote, subject, to_recipients, cc_recipients,
 				bcc_recipients, importance, attachments, size_bytes, body_hash, updated_by, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16) RETURNING id`,
-			graphID, sub, sub == nil, p.From, kind, originalID, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc),
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17) RETURNING id`,
+			graphID, sub, sub == nil, p.From, kind, originalID, quote, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc),
 			recipientsJSON(p.Bcc), p.Importance, attachments, size, body, by, now).Scan(&id)
 	})
 	if err != nil {
@@ -462,14 +496,15 @@ func (s *Store) countDrafts(ctx context.Context, owner string) (int, error) {
 }
 
 // saveDraft records d saved by by as p (size its size now, body its body's
-// hash), one revision on; ErrDraftChanged when it was saved meanwhile.
-func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
+// hash, quote its quote), one revision on; ErrDraftChanged when it was
+// saved meanwhile.
+func (s *Store) saveDraft(ctx context.Context, d Draft, by string, p Prepared, quote string, attachments int, size int64, body []byte, now time.Time) (Draft, error) {
 	tag, err := s.db.Exec(ctx, `
 		UPDATE drafts SET subject = $3, to_recipients = $4, cc_recipients = $5, bcc_recipients = $6, importance = $7,
-			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11, updated_by = $12
+			attachments = $8, size_bytes = $9, body_hash = $10, revision = revision + 1, updated_at = $11, updated_by = $12, quote = $13
 		WHERE id = $1 AND revision = $2 AND `+notSending,
 		d.ID, d.Revision, p.Subject, recipientsJSON(p.To), recipientsJSON(p.Cc), recipientsJSON(p.Bcc), p.Importance,
-		attachments, size, body, now, by)
+		attachments, size, body, now, by, quote)
 	if err != nil {
 		return d, err
 	}
@@ -491,9 +526,14 @@ var errDraftMoved = errors.New("draft_changed")
 // asked to send it: from then on (unless the send failed) it is not a
 // draft. Only the revision being sent, and only while no other send of it
 // may have gone (send is the same request's try again): errDraftMoved.
-func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.UUID, revision int) error {
-	tag, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2 WHERE graph_id = $1 AND revision = $3 AND (send_id = $2 OR `+notSending+`)`,
-		graphID, send, revision)
+// quote is the draft's quote the send puts below its body ("": none): only
+// while the draft still says it, and from then on the draft says none (its
+// body is getting the quote; a failed send takes it off and says it again,
+// unquote).
+func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.UUID, revision int, quote string) error {
+	tag, err := s.db.Exec(ctx, `UPDATE drafts SET send_id = $2, quote = CASE WHEN $4::text = '' THEN quote ELSE 'none' END
+		WHERE graph_id = $1 AND revision = $3 AND (send_id = $2 OR `+notSending+`) AND ($4::text = '' OR quote = $4::text)`,
+		graphID, send, revision, quote)
 	if err != nil {
 		return err
 	}
@@ -501,6 +541,34 @@ func (s *Store) markDraftSending(ctx context.Context, graphID string, send uuid.
 		return errDraftMoved
 	}
 	return nil
+}
+
+// quoting says the send's quote went into the saved draft graphID's body:
+// the draft is marked send's and says none (markDraftSending).
+func (s *Store) quoting(ctx context.Context, graphID string, send uuid.UUID) (bool, error) {
+	var marked bool
+	err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM drafts WHERE graph_id = $1 AND send_id = $2 AND quote = 'none')`,
+		graphID, send).Scan(&marked)
+	return marked, err
+}
+
+// unquoted says the saved draft graphID's quote again (quote) after the
+// failed send took it off its body.
+func (s *Store) unquoted(ctx context.Context, graphID string, send uuid.UUID, quote string) error {
+	_, err := s.db.Exec(ctx, `UPDATE drafts SET quote = $3 WHERE graph_id = $1 AND send_id = $2 AND quote = 'none'`, graphID, send, quote)
+	return err
+}
+
+// quoteLeft records that the failed send's quote could not be taken off
+// the saved draft graphID's body: it says none (sent as info@ has it, never
+// quoted twice), one revision on (a window that has the text alone reads
+// it again before a save: 409 mail.draft_changed), and its body's hash is
+// forgotten (the next save's body is written, whatever it is: a body saved
+// without the quote is never sent with it).
+func (s *Store) quoteLeft(ctx context.Context, graphID string, send uuid.UUID, now time.Time) error {
+	_, err := s.db.Exec(ctx, `UPDATE drafts SET revision = revision + 1, updated_at = $3, body_hash = NULL
+		WHERE graph_id = $1 AND send_id = $2 AND quote = 'none'`, graphID, send, now)
+	return err
 }
 
 // deleteDraft forgets the draft d; a team's, deleted by by, is written to
@@ -546,6 +614,10 @@ func (s *Service) draftFailed(err error) error {
 	if errors.As(err, &refused) && refused.Status == 429 {
 		return ErrGraphBusy.WithRetryAfter(5)
 	}
+	if errors.As(err, &refused) && refused.Status == 413 {
+		// Graph's own limit of a request.
+		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest, "part": "body"})
+	}
 	if errors.Is(err, graph.ErrGone) {
 		return ErrDraftNotFound
 	}
@@ -556,10 +628,11 @@ func (s *Service) draftFailed(err error) error {
 // info@, made by by, from p.From with name as its display name (as info@
 // none: the mailbox's own shows), and records it; r makes it a reply, a
 // reply to all or a forward of originalID (Graph's createReply/All/Forward,
-// its attachments taken off, a forward's carried added again, the original
-// quoted below the body when r.Quote). What it uploads counts against by's
-// bytes of 5 minutes and the mailbox's. A draft Graph made but could not
-// finish is deleted.
+// its attachments taken off, a forward's carried added again). Its body is
+// p's text alone: with r.Quote the original is quoted below it when it is
+// sent (ticket 24, QuoteDraft). What it uploads counts against by's bytes
+// of 5 minutes and the mailbox's. A draft Graph made but could not finish
+// is deleted.
 func (s *Service) NewDraft(ctx context.Context, owner, by, name string, p Prepared, r *Response, originalID *int64) (DraftDetail, error) {
 	if s.graph == nil {
 		return DraftDetail{}, apperrors.ErrServiceUnavailable
@@ -580,7 +653,7 @@ func (s *Service) NewDraft(ctx context.Context, owner, by, name string, p Prepar
 		name = ""
 	}
 	from := graph.Recipient{EmailAddress: graph.EmailAddress{Name: displayName(name), Address: p.From}}
-	kind, body := KindNew, p.Body
+	kind, quote, body := KindNew, QuoteNone, p.Body
 	var id string
 	var size int64
 	if r == nil {
@@ -590,6 +663,9 @@ func (s *Service) NewDraft(ctx context.Context, owner, by, name string, p Prepar
 		})
 	} else {
 		kind = draftKinds[r.Kind]
+		if r.Quote {
+			quote = quoteKinds[r.Kind]
+		}
 		id, body, size, err = s.answerDraft(gctx, from, p, *r)
 	}
 	var list []DraftAttachment
@@ -599,7 +675,7 @@ func (s *Service) NewDraft(ctx context.Context, owner, by, name string, p Prepar
 	if err == nil {
 		var d Draft
 		size = int64(len(body.Content)+len(p.Subject)) + attachmentsSize(list)
-		if d, err = s.store.insertDraft(ctx, owner, by, id, kind, originalID, p, len(list), size, bodyHash(body.Content), s.now()); err == nil {
+		if d, err = s.store.insertDraft(ctx, owner, by, id, kind, originalID, quote, p, len(list), size, bodyHash(body.Content), s.now()); err == nil {
 			return DraftDetail{Draft: d, Body: &Body{ContentType: ContentHTML, Content: body.Content}, Attachments: list}, nil
 		}
 	}
@@ -619,8 +695,8 @@ func attachmentsSize(list []DraftAttachment) int64 {
 
 // answerDraft writes a reply's or a forward's draft from from (as a send's,
 // but no UUID: that is written when it is sent) and answers its id, its
-// body (the text, the original quoted below it as SkyMail writes it) and the
-// bytes it carried.
+// body (the text alone, Exchange's quote never kept: the original is quoted
+// when the draft is sent) and the bytes it carried.
 func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepared, r Response) (string, graph.ItemBody, int64, error) {
 	id, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
 	if errors.Is(err, graph.ErrDraftUnread) {
@@ -658,9 +734,7 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 		return id, graph.ItemBody{}, 0, err
 	}
 	body := p.Body
-	if r.Quote {
-		body = Quoted(p.Body, r.quoted)
-	} else if body.ContentType != ContentHTML {
+	if body.ContentType != ContentHTML {
 		body = graph.ItemBody{ContentType: ContentHTML, Content: plainHTML(body.Content)}
 	}
 	return id, body, size, s.graph.UpdateDraft(ctx, s.mailbox, id, graph.DraftChange{
@@ -669,13 +743,14 @@ func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepa
 }
 
 // SaveDraft saves d as p, by by (ticket 17: every few seconds as the person
-// writes): its recipients, subject and importance, and its body when body.
+// writes): its recipients, subject and importance, its body when body, and
+// its quote (ticket 24: none takes it off; only SkyMail's record changes).
 // A body the same as the one last written (its hash) is not written again
-// nor counted; a save that changes nothing is not written at all. What it
-// uploads counts against by's bytes of 5 minutes and the mailbox's; d's
-// revision is the one changed (ErrDraftChanged when it was saved
-// meanwhile).
-func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared, body bool) (Draft, error) {
+// nor counted; a save that changes nothing is not written at all, one that
+// changes only the quote not in info@. What it uploads counts against by's
+// bytes of 5 minutes and the mailbox's; d's revision is the one changed
+// (ErrDraftChanged when it was saved meanwhile).
+func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared, body bool, quote string) (Draft, error) {
 	if s.graph == nil {
 		return d, apperrors.ErrServiceUnavailable
 	}
@@ -683,9 +758,13 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 	if body && bytes.Equal(bodyHash(p.Body.Content), d.bodyHash) {
 		body = false
 	}
-	if !body && p.Subject == d.Subject && p.Importance == d.Importance && bytes.Equal(recipientsJSON(p.To), recipientsOf(d.To)) &&
-		bytes.Equal(recipientsJSON(p.Cc), recipientsOf(d.Cc)) && bytes.Equal(recipientsJSON(p.Bcc), recipientsOf(d.Bcc)) {
+	same := !body && p.Subject == d.Subject && p.Importance == d.Importance && bytes.Equal(recipientsJSON(p.To), recipientsOf(d.To)) &&
+		bytes.Equal(recipientsJSON(p.Cc), recipientsOf(d.Cc)) && bytes.Equal(recipientsJSON(p.Bcc), recipientsOf(d.Bcc))
+	switch {
+	case same && quote == d.Quote:
 		return d, nil
+	case same:
+		return s.store.saveDraft(ctx, d, by, p, quote, d.AttachmentCount, d.SizeBytes, hash, s.now())
 	}
 	size := d.SizeBytes
 	change := graph.DraftChange{ToRecipients: p.To, CcRecipients: p.Cc, BccRecipients: p.Bcc, Subject: p.Subject, Importance: p.Importance}
@@ -707,7 +786,7 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 	if err := s.graph.UpdateDraft(ctx, s.mailbox, d.graphID, change); err != nil {
 		return d, s.draftFailed(err)
 	}
-	return s.store.saveDraft(ctx, d, by, p, d.AttachmentCount, size, hash, s.now())
+	return s.store.saveDraft(ctx, d, by, p, quote, d.AttachmentCount, size, hash, s.now())
 }
 
 // recipientsOf is a draft's list as recipientsJSON writes it.
@@ -867,7 +946,7 @@ func (s *Service) attachmentsChanged(ctx context.Context, d Draft, by string, be
 	}
 	size := max(d.SizeBytes-attachmentsSize(before), 0) + attachmentsSize(list)
 	p := Prepared{From: d.From, Subject: d.Subject, Importance: d.Importance, To: graphRecipients(d.To), Cc: graphRecipients(d.Cc), Bcc: graphRecipients(d.Bcc)}
-	saved, err := s.store.saveDraft(ctx, d, by, p, len(list), size, d.bodyHash, s.now())
+	saved, err := s.store.saveDraft(ctx, d, by, p, d.Quote, len(list), size, d.bodyHash, s.now())
 	if err != nil {
 		return DraftDetail{}, err
 	}
@@ -908,7 +987,7 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 	if now, err := s.store.Draft(ctx, d.owner, d.ID, true); err != nil || now.sent {
 		return ErrDraftNotFound
 	}
-	if err := s.graph.DeleteMessage(ctx, s.mailbox, d.graphID); err != nil {
+	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
 		return s.draftFailed(err)
 	}
 	return s.store.deleteDraft(ctx, d, by)
@@ -917,15 +996,107 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 // discard deletes a draft Graph made but SkyMail could not finish (best
 // effort, in time of its own).
 func (s *Service) discard(ctx context.Context, id string) {
-	if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteMessage(ctx, s.mailbox, id) }); err != nil {
+	if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteDraft(ctx, s.mailbox, id) }); err != nil {
 		s.logger.Warn().Str("event", "draft_left").Str("error", reader.FailureClass(err)).Msg("an unfinished draft was not deleted")
 	}
 }
 
-// SendDraft sends sub's saved draft d as p (Prepared.Saved), as Send sends
-// a new message: recorded first under the Idempotency-Key, the send UUID
-// written on the draft, the address checked again, send. A draft whose send
-// failed stays a draft (it is not deleted); its record says why.
+// SendDraft sends sub's saved draft d as p (Prepared.Saved, and QuoteDraft
+// when d has a quote), as Send sends a new message: recorded first under
+// the Idempotency-Key, the send UUID written on the draft, its quote put
+// below its body, the address checked again, send. A draft whose send
+// failed stays a draft (it is not deleted), its quote taken off again; its
+// record says why.
 func (s *Service) SendDraft(ctx context.Context, sub, name, key string, d Draft, p Prepared) (Send, bool, error) {
 	return s.sendDraft(ctx, sub, name, key, p, d.graphID)
+}
+
+// draftQuote is what a saved draft's send puts below its body (ticket 24):
+// its body as info@ has it (text) and with the original quoted below it
+// (quoted); mode is the draft's quote, said again when the send fails.
+type draftQuote struct {
+	mode         string
+	text, quoted graph.ItemBody
+}
+
+// quoteMode is the quote p's send puts below the saved draft's body ("":
+// none).
+func (p Prepared) quoteMode() string {
+	if p.quote == nil {
+		return ""
+	}
+	return p.quote.mode
+}
+
+// QuoteDraft is p, the saved draft d's send (Prepared.Saved), with the
+// message original (its immutable id in info@) quoted below d's body
+// (ticket 24): d's body read from info@ as it is now, the quote as a
+// reply's is written (QuoteOf: its header lines SkyMail's, its body made
+// safe). The quote counts in the message's size (413 mail.too_large past 25
+// MB; the body with it past Graph's 4 MB request too, params.part body),
+// and the body with it in what goes to Graph (the person's and the
+// mailbox's bytes of 5 minutes). ErrOriginalGone when info@ no longer has
+// the original: the text is not sent alone.
+func (s *Service) QuoteDraft(ctx context.Context, d Draft, p Prepared, original string) (Prepared, error) {
+	if s.graph == nil {
+		return p, apperrors.ErrServiceUnavailable
+	}
+	o, _, body, err := s.Original(ctx, original, false, true)
+	if err != nil {
+		return p, err
+	}
+	text, err := s.graph.MessageBody(ctx, s.mailbox, d.graphID)
+	if err != nil {
+		return p, s.draftFailed(err)
+	}
+	quote := QuoteOf(o, body)
+	p.Size += int64(len(quote))
+	if p.Size > MaxMessageSize {
+		return p, ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
+	}
+	quoted := Quoted(text, quote)
+	// One request writes it (SetBody): over Graph's 4 MB it would be
+	// refused (413). The text alone still goes (quote none).
+	if graph.BodyRequestSize(quoted) > graph.MaxJSONRequest {
+		return p, ErrTooLarge.WithParams(map[string]any{"limit_bytes": graph.MaxJSONRequest, "part": "body"})
+	}
+	p.Outgoing += int64(len(quoted.Content))
+	p.quote = &draftQuote{mode: d.Quote, text: text, quoted: quoted}
+	return p, nil
+}
+
+// unquote takes the quote off the saved draft graphID's body as its send
+// fails (ticket 24), before the failure is recorded (the draft is still the
+// send's then: nobody opens or saves it meanwhile): only when that send
+// marked it (markDraftSending; the draft says none since), the body written
+// back as it was, and the draft's quote said again. A body that could not
+// be written back may keep the quote: the draft stays none (sent as info@
+// has it, the same key's retry too: never quoted twice) and moves one
+// revision on, so a window that has the text alone reads it again before a
+// save. Each step in time of its own: Graph's running out of time never
+// takes the record's write with it.
+func (s *Service) unquote(ctx context.Context, send uuid.UUID, graphID string, q draftQuote) {
+	var marked bool
+	err := s.record(ctx, func(ctx context.Context) error {
+		var err error
+		marked, err = s.store.quoting(ctx, graphID, send)
+		return err
+	})
+	if err == nil && marked {
+		written := s.record(ctx, func(ctx context.Context) error { return s.graph.SetBody(ctx, s.mailbox, graphID, q.text) })
+		if written != nil {
+			s.logger.Warn().Str("event", "draft_quote_left").Str("send_id", send.String()).Str("error", reader.FailureClass(written)).
+				Msg("a failed send's quote was not taken off its draft; the draft is sent as info@ has it")
+		}
+		err = s.record(ctx, func(ctx context.Context) error {
+			if written != nil {
+				return s.store.quoteLeft(ctx, graphID, send, s.now())
+			}
+			return s.store.unquoted(ctx, graphID, send, q.mode)
+		})
+	}
+	if err != nil {
+		s.logger.Warn().Str("event", "draft_quote_unrecorded").Str("send_id", send.String()).Str("error", reader.FailureClass(err)).
+			Msg("a failed send's draft was not said quoted again; it is sent as info@ has it")
+	}
 }

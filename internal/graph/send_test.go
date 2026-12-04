@@ -160,14 +160,18 @@ func TestOnlyAThrottleRetriesAPost(t *testing.T) {
 		if !graph.Refused(err) || !graph.SendAsDenied(err) || strings.Contains(err.Error(), alias) {
 			t.Fatalf("%v", err)
 		}
-		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+		if err := c.DeleteDraft(ctx, mailbox, id); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.DeleteMessage(ctx, mailbox, id); err != nil {
+		if err := c.DeleteDraft(ctx, mailbox, id); err != nil {
 			t.Fatalf("a draft gone already: %v", err)
 		}
 		if len(fake.Messages()) != 0 {
 			t.Fatal("the draft is still there")
+		}
+		// For good (permanentDelete), not to Deleted Items (DELETE).
+		if count(fake, "POST", "/permanentDelete") != 2 || count(fake, "DELETE", "/"+id) != 0 {
+			t.Fatalf("deleted with %d permanentDelete, %d DELETE", count(fake, "POST", "/permanentDelete"), count(fake, "DELETE", "/"+id))
 		}
 	})
 }
@@ -297,6 +301,24 @@ func TestAResponseDraft(t *testing.T) {
 	}
 	if string(patch["ccRecipients"]) != "[]" || string(patch["bccRecipients"]) != "[]" || strings.Contains(string(patch["body"]), "\\u003c") {
 		t.Fatalf("the change: %q %q %q", patch["ccRecipients"], patch["bccRecipients"], patch["body"])
+	}
+	// The body alone (ticket 24: a saved draft's quote at its send): the
+	// recipients and the subject stay.
+	if err := c.SetBody(ctx, mailbox, draft.ID, graph.ItemBody{ContentType: "html", Content: "<p>Teşekkürler</p><hr><div>alıntı</div>"}); err != nil {
+		t.Fatal(err)
+	}
+	patch = nil
+	for _, r := range fake.Requests() {
+		if r.Method == "PATCH" {
+			patch = nil
+			_ = json.Unmarshal(r.Body, &patch)
+		}
+	}
+	if len(patch) != 1 || strings.Contains(string(patch["body"]), "\\u003c") {
+		t.Fatalf("the body's change: %v", patch)
+	}
+	if m, _ := fake.Message(draft.ID); m.Body == nil || m.Body.Content != "<p>Teşekkürler</p><hr><div>alıntı</div>" || len(m.ToRecipients) != 1 || *m.Subject != "RE: Teklif" {
+		t.Fatalf("the draft: %+v", m)
 	}
 	if err := c.SendDraft(ctx, mailbox, draft.ID); err != nil {
 		t.Fatal(err)

@@ -173,6 +173,10 @@ func TestAccountErasure(t *testing.T) {
 	// DK opened his view: the audit line names it.
 	f.get(fmt.Sprintf("/v1/people/%s/messages/%d", subYK, only), subDK, nil)
 
+	// His account carries the address already (the sync wrote it).
+	if _, err := f.db.Pool.Exec(ctx, `UPDATE club_email_sync SET synced_address = want_address, synced_version = want_version WHERE owner_sub = $1`, subYK); err != nil {
+		t.Fatal(err)
+	}
 	graphIDs := map[int64]string{}
 	for _, d := range []send.DraftDetail{own, teamFromHim} {
 		var id string
@@ -223,7 +227,7 @@ func TestAccountErasure(t *testing.T) {
 	t.Run("info@ down or out of time: the drafts wait, nothing else is done", func(t *testing.T) {
 		f.t = t
 		down := f.hooked(func(r *http.Request) error {
-			if r.Method == "DELETE" {
+			if on(r, "/permanentDelete") {
 				return errors.New("connection reset")
 			}
 			return nil
@@ -232,6 +236,19 @@ func TestAccountErasure(t *testing.T) {
 		done, err := f.drafts(f.fake.Graph()).EraseDrafts(ctx, subYK, []string{kagan}, time.Now().Add(-time.Second))
 		if !errors.Is(err, send.ErrDraftsLeft) || done.Deleted+done.Forgotten != 0 {
 			t.Fatalf("out of time: %+v %v", done, err)
+		}
+		// Graph hanging: its call ends at the deadline, 202's way.
+		hang := f.hooked(func(r *http.Request) error {
+			if on(r, "/permanentDelete") {
+				<-r.Context().Done()
+				return r.Context().Err()
+			}
+			return nil
+		})
+		began := time.Now()
+		done, err = f.drafts(hang).EraseDrafts(ctx, subYK, []string{kagan}, time.Now().Add(300*time.Millisecond))
+		if !errors.Is(err, send.ErrDraftsLeft) || done.Deleted != 0 || time.Since(began) > 3*time.Second {
+			t.Fatalf("Graph hanging: %+v %v after %s", done, err, time.Since(began))
 		}
 		if f.count(`SELECT count(*) FROM drafts WHERE owner_sub = $1 OR (team AND from_address = $2)`, subYK, kagan) != 3 ||
 			f.count(`SELECT count(*) FROM account_erasure_receipts WHERE completed_at IS NOT NULL`) != 0 ||
@@ -261,8 +278,27 @@ func TestAccountErasure(t *testing.T) {
 				t.Errorf("count %q", k)
 			}
 		}
-		if left := f.naming(subYK); len(left) > 0 {
+		// Nothing names him but the Club e-mail outbox's row, while his
+		// account still carries the address: the worker needs his sub to
+		// take it off (marked erased, nothing wanted); it goes once
+		// Keycloak has nothing.
+		left := f.naming(subYK)
+		if len(left) != 1 || !strings.HasPrefix(left[0], "club_email_sync: ") || !strings.Contains(left[0], `"want_address":null`) ||
+			!strings.Contains(left[0], `"owner_erased":true`) {
 			t.Fatalf("still naming him:\n%s", strings.Join(left, "\n"))
+		}
+		if _, err := f.db.Pool.Exec(ctx, `UPDATE club_email_sync SET synced_address = NULL WHERE owner_sub = $1`, subYK); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.PruneClubEmail(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if left := f.naming(subYK); len(left) > 0 {
+			t.Fatalf("still naming him after Keycloak:\n%s", strings.Join(left, "\n"))
+		}
+		// Deleted for good (permanentDelete), not moved to Deleted Items.
+		if n := f.requests("POST", "/permanentDelete"); n != 2 {
+			t.Fatalf("%d permanentDelete", n)
 		}
 		// No message is deleted; in info@ only his two drafts went.
 		if n := f.count(`SELECT count(*) FROM messages`); n != messages {

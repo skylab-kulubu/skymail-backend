@@ -114,7 +114,7 @@ type AccountErasureReceipt struct {
 // Erase godoc
 //
 //	@Summary		Erase a person's data (core's account erasure command)
-//	@Description	Application permission (ADR 0101): only core-erasure's service account token (client credentials; client_id = azp = core-erasure) issued for skymail with SkyMail's role skymail:account:erase may call it; a person's token is refused with 403 whatever roles it holds. core must be erasing the person (POST /v1/members/resolve answers erasing, or no longer knows them), or nothing is erased (409). It releases the person's club addresses (nobody told; the Club e-mail is wanted off their account), deletes their drafts from info@ (a draft whose send may have gone out is the sent copy and stays), their view of the mail and its state, signature, assignments and reassignments; the stretches their addresses were theirs name nobody; a message no person sees any more goes to the team (info@ / Sahipsiz, unowned, archived); their sends' records stay without them; every row naming them as who did something (the audit log included) names Silinmiş kullanıcı. No message is deleted. The addresses in emails are not used. Idempotent on request_id: a repeat answers the stored 200; 202 with Retry-After while drafts are left to delete from info@. Each caller has 60 calls a minute (429). Errors are RFC 7807 problems with a fixed code and never echo the body.
+//	@Description	Application permission (ADR 0101): only core-erasure's service account token (client credentials; client_id = azp = core-erasure) issued for skymail with SkyMail's role skymail:account:erase may call it; a person's token is refused with 403 whatever roles it holds. core must be erasing the person (POST /v1/members/resolve answers erasing, or no longer knows them), or nothing is erased (409). It releases the person's club addresses (nobody told; the Club e-mail is wanted off their account), deletes their drafts from info@ for good (Graph permanentDelete; a draft whose send may have gone out is the sent copy and stays), their view of the mail and its state, signature, assignments and reassignments; the stretches their addresses were theirs name nobody; a message no person sees any more goes to the team (info@ / Sahipsiz, unowned, archived); their sends' records stay without them; every row naming them as who did something (the audit log included) names Silinmiş kullanıcı. No message is deleted. The addresses in emails are not used. Idempotent on request_id: a repeat answers the stored 200; 202 with Retry-After while drafts are left to delete from info@. Each caller has 60 calls a minute (429). Errors are RFC 7807 problems with a fixed code and never echo the body.
 //	@Tags			Service
 //	@Accept			json
 //	@Produce		json
@@ -134,6 +134,8 @@ type AccountErasureReceipt struct {
 // Erase runs the command. Logs carry the request id and a fixed code only:
 // never the body, the subject, an address or a name.
 func (h *AccountErasure) Erase(c fiber.Ctx) error {
+	// The answer is due RequestBudget from now, the token's check included.
+	deadline := time.Now().Add(erasure.RequestBudget)
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	requestID, validPath := parseCanonicalishUUID(c.Params("request_id"))
 	logID := ""
@@ -161,6 +163,7 @@ func (h *AccountErasure) Erase(c fiber.Ctx) error {
 		return erasureProblem(c, logID, fiber.StatusBadRequest, erasureInvalidCommand, "Geçersiz silme komutu.")
 	}
 
+	command.Deadline = deadline
 	receipt, err := h.eraser.Erase(c.Context(), command)
 	switch {
 	case errors.Is(err, erasure.ErrInProgress):

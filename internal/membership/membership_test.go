@@ -308,6 +308,32 @@ func TestJob(t *testing.T) {
 		}
 	})
 
+	t.Run("the limit is a day's: the releases of the 24 hours before count", func(t *testing.T) {
+		// 13 released already today (2, then the meant 11); one more leaves
+		// UYELER: within the limit alone, over it with the day's.
+		f.set(person(150), outsider)
+		clock = time.Date(2026, 12, 7, 2, 0, 0, 0, time.UTC)
+		ran, report, err := job.Tick(ctx)
+		if !ran || err != nil || !report.Held || report.Releases != 1 || report.Recent != 13 || report.Limit != 9 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if state("uye50@yildizskylab.com") != addresses.StateActive {
+			t.Fatal("released past the day's limit")
+		}
+		// A day on (the releases older than the window): it goes.
+		if _, err := db.Pool.Exec(ctx, `UPDATE audit_log SET at = at - interval '25 hours'`); err != nil {
+			t.Fatal(err)
+		}
+		clock = clock.Add(time.Hour)
+		ran, report, err = job.Tick(ctx)
+		if !ran || err != nil || report.Held || report.Recent != 0 || report.Outcomes[addresses.OutcomeNotAMember] != 1 {
+			t.Fatalf("ran %v %v %+v", ran, err, report)
+		}
+		if state("uye50@yildizskylab.com") != addresses.StateReleased {
+			t.Fatal("not released")
+		}
+	})
+
 	t.Run("another task holding the lock: this one does not run", func(t *testing.T) {
 		conn, err := db.Pool.Acquire(ctx)
 		if err != nil {

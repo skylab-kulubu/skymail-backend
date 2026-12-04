@@ -28,10 +28,6 @@ type PersonReport struct {
 	Outcomes map[string]int
 }
 
-// eventReleaseWindow is the window of the event path's brake: the releases
-// SkyMail itself made in it count against the check's limit.
-const eventReleaseWindow = time.Hour
-
 // Person checks sub's active addresses with what core says of sub now, as
 // the hourly check does (Check, then addresses.Store.ApplyMembership; a dry
 // run only counts addresses.Predict). The brake of mass releases holds here
@@ -72,14 +68,14 @@ func (j *Job) Person(ctx context.Context, sub string, now time.Time) (PersonRepo
 	limit := j.cfg.ReleaseLimit(len(owners))
 	for _, a := range owned {
 		if m.Releases() != "" {
-			released, err := j.recentReleases(ctx)
+			released, err := j.releasedWithin(ctx, ReleaseWindow)
 			if err != nil {
 				return report, err
 			}
 			if released+1 > limit {
 				report.Outcomes[OutcomeHeld]++
-				j.logger.Error().Str("event", "membership_event_release_held").Int("released_last_hour", released).Int("limit", limit).
-					Msg("a release core's event asks for would pass the hourly limit: not made; the hourly check decides with its own brake")
+				j.logger.Error().Str("event", "membership_event_release_held").Int("released_in_window", released).Int("limit", limit).
+					Msg("a release core's event asks for would pass the check's limit: not made; the hourly check decides with its own brake")
 				continue
 			}
 		}
@@ -94,17 +90,4 @@ func (j *Job) Person(ctx context.Context, sub string, now time.Time) (PersonRepo
 		report.Outcomes[outcome]++
 	}
 	return report, nil
-}
-
-// recentReleases is how many addresses SkyMail itself released, because
-// the owner left the club or the account is gone, in the last window by the
-// database's clock (audit_log's own): the hourly check's and the events'
-// together.
-func (j *Job) recentReleases(ctx context.Context) (int, error) {
-	var n int
-	err := j.db.QueryRow(ctx, `SELECT count(*) FROM audit_log
-		WHERE actor_sub IS NULL AND action = $1 AND at > clock_timestamp() - make_interval(secs => $2)
-		  AND details->>'reason' IN ($3, $4)`,
-		addresses.ActionReleased, eventReleaseWindow.Seconds(), addresses.ReleasedNotAMember, addresses.ReleasedAccountGone).Scan(&n)
-	return n, err
 }
