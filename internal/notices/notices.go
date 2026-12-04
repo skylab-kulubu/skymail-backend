@@ -59,10 +59,21 @@ const (
 	TypeTeamDigest = "skymail.team-digest"
 )
 
+// YK's warning that info@ is getting full (ticket 20, SPEC §10; package
+// mailboxsize): to every YK member with an active address, whatever their
+// choice of new mail notices; e-mail only. Its variables are the size, the
+// quota and the percent.
+const (
+	KindMailboxSize = "mailbox_size"
+	TypeMailboxSize = "skymail.mailbox-size"
+)
+
 // TypeOf is the Notification type of a notice of kind (addresses.Notice…,
 // Kind…).
 func TypeOf(kind string) string {
 	switch kind {
+	case KindMailboxSize:
+		return TypeMailboxSize
 	case addresses.NoticeReleased:
 		return TypeRemoved
 	case KindDigest:
@@ -155,7 +166,7 @@ type Notice struct {
 // is a required type with the address alone; a mail notice an optional type
 // the person asked for, its variables as queued.
 func body(n Notice) map[string]any {
-	if isMail(n.Kind) {
+	if isMail(n.Kind) || n.Kind == KindMailboxSize {
 		variables := n.Variables
 		if variables == nil {
 			variables = map[string]any{}
