@@ -5,6 +5,7 @@
 package middlewares
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -175,4 +176,33 @@ func skymailRoles(granted []string) []string {
 		}
 	}
 	return roles
+}
+
+// IssuerMismatchEvent is the event of the error line written when the
+// realm's discovery document names another issuer than KEYCLOAK_REALM_URL:
+// every token would be refused, and the task is kept not ready.
+const IssuerMismatchEvent = "v1_token_issuer_mismatch"
+
+// IssuerUncheckedEvent is the event of the line written while the realm's
+// discovery document cannot be read (the check is asked again, from a second
+// up to a minute apart); the task stays ready meanwhile.
+const IssuerUncheckedEvent = "v1_token_issuer_unchecked"
+
+// StartIssuerCheck compares realmURL with the issuer the realm's discovery
+// document names (OpenID Connect Discovery 1.0 §4.3), in the background until
+// the realm answers or ctx ends, and returns readiness's gate: nil until a
+// mismatch, the mismatch after (health.Options.Gate). A realm that is down at
+// start blocks nothing.
+func StartIssuerCheck(ctx context.Context, realmURL string) func() error {
+	check := oidc.NewIssuerCheck(oidc.Config{Issuer: strings.TrimRight(realmURL, "/")})
+	logger := log.Logger.With().Str("service", "auth").Logger()
+	go check.Run(ctx, func(err error) {
+		if errors.Is(err, oidc.ErrIssuerMismatch) {
+			logger.Error().Err(err).Str("event", IssuerMismatchEvent).
+				Msg("KEYCLOAK_REALM_URL is not the realm's issuer: every token would be refused; the task is not ready")
+			return
+		}
+		logger.Warn().Err(err).Str("event", IssuerUncheckedEvent).Msg("the realm's discovery document could not be read; asked again")
+	})
+	return check.Err
 }
