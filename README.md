@@ -195,7 +195,7 @@ flowchart LR
 | HTML | `golang.org/x/net/html` (gövde süzgeci), `golang.org/x/net/idna` (ana makine adları) |
 | API belgesi | swag v2 (OpenAPI 3.1, `go tool swag`), Scalar arayüzü (`/docs`) |
 | Ayar, günlük | viper 1.21, zerolog 1.34 (JSON satırları) |
-| Olaylar | RabbitMQ (`amqp091-go`), CloudEvents 1.0, AsyncAPI 3.0; tüketici core-backend'in `internal/events` kopyası |
+| Olaylar | RabbitMQ (`amqp091-go`), CloudEvents 1.0, AsyncAPI 3.0; tüketici ortak modül [`skykit-go/events`](https://github.com/skylab-kulubu/skykit-go) (core'la aynı kod) |
 | Metrik | Prometheus metin biçimi (`/v1/metrics`) |
 | Kapsayıcı | Docker (çok aşamalı), GHCR, Dokploy |
 
@@ -233,16 +233,14 @@ skymail-backend/
 │   ├── erasuretoken/      hesap silme komutunun token denetimi (realm anahtarları)
 │   ├── oidc/              /v1 token'ının yerel doğrulaması: JWKS önbelleği, issuer denetimi (skynotify-backend'le aynı)
 │   ├── audit/             denetim kaydı (değişiklikle aynı işlemde)
-│   ├── events/            RabbitMQ tüketicisi (core-backend'in kopyası, UPSTREAM'de kaynak commit)
 │   ├── coreevents/        core'un üyelik olaylarının işleyicisi
 │   ├── migrations/        gömülü göç koşucusu
-│   ├── testpostgres/      testler için geçici PostgreSQL konteyneri
-│   └── testrabbitmq/      testler için geçici RabbitMQ konteyneri
+│   └── testpostgres/      testler için geçici PostgreSQL konteyneri
 ├── pkg/validator/         yapı doğrulayıcı (go-playground/validator)
 ├── db/migrations/         YYYYMMDDHHMMSS_ad.up.sql / .down.sql, ikiliye gömülü
 ├── docs/                  OpenAPI 3.1 (swagger.json, swagger.yaml, docs.go): make docs üretir, elle değişmez
 ├── asyncapi.json          tüketilen olayların sözleşmesi; contracts/ core'un belgesinin kopyası ve sha256'sı
-├── scripts/               asyncapi denetimi, events-copy.sh (tüketici kopyasının denetimi)
+├── scripts/               asyncapi denetimi
 ├── examples/              docker-compose.yml: hazır imajla deneme
 ├── compose.dev.yml        yerel PostgreSQL (make db)
 └── Dockerfile, Makefile, .env.example, THIRD_PARTY_NOTICES.md
@@ -406,10 +404,10 @@ ADR-0071 ve ADR-0100'ün 2026-12-04 ekleri; core `docs/core-events.md`. core ki�
 - **Ne yapılır:** olayın kişisinin etkin adresi yoksa olay işsizdir (`unrelated`, core'a sorulmaz). Varsa SkyMail core'a o kişiyi sorar (`POST /v1/members/resolve`) ve saatlik denetimin kuralını yalnız onun adreslerine uygular (`membership.Job.Person`; karar yine `addresses.Predict`). Olayın türüne değil core'un o anki cevabına bakılır: olayların sırası önemsiz. Kip saatlik denetiminkidir (`SKYMAIL_MEMBERSHIP_CHECK`): `dry-run` yalnız sayar, `off` olayları işsiz sayar.
 - **Tek işlem:** olayın tüketildi kaydı (`consumed_events`) ve adres değişikliği (`addresses.Store.ApplyMembershipIn`: bırakma, soru, işaret, bildirim ve Club e-mail kuyruğu) aynı veritabanı işlemindedir: ikisi birlikte yazılır ya da hiçbiri (ADR-0071 karar 6).
 - **Fren:** olayla yapılacak bir bırakma, son 24 saatte SkyMail'in kendi yaptığı bırakmalarla (`audit_log`, denetiminki dahil; denetimin freniyle aynı pencere) denetimin sınırını (`max(5, sahiplerin %10'u)` ya da `SKYMAIL_MEMBERSHIP_MAX_RELEASES`) geçecekse yapılmaz (`release_held`, `membership_event_release_held` hata satırı); bir sonraki saatlik denetim kendi freniyle karar verir (Microsoft Entra "accidental deletions"). Sayım ve bırakma bırakma kilidi altında (`ReleaseLockName`, işlem danışma kilidi): olay kilidi kendi işleminde dener (`pg_try_advisory_xact_lock`), başkası tutuyorsa olay geçici hatadır ve yeniden denenir; saatlik denetim aynı kilidi en çok 1 dakika bekler. Tutulan bırakmalar `skymail_membership_releases_held_total{by="check|event"}`'tedir; bekçi son 24 saatte artınca uyarır (`tutulan:skymail`).
-- **Tüketici:** core'un tüketicisinin kopyası (`internal/events`; `internal/events/UPSTREAM` core-backend'in kaynak commit'idir, CI `scripts/events-copy.sh check` ile kopyanın o commit'le aynı olduğunu denetler, `sync` yeniden yazar): elle ack, `consumed_events`'te tekrar eleme (30 gün), zehirli mesaj DLQ'ya (`skymail.core.dlq`), geçici hata süreç içinde 1 ve 5 sn sonra, sonra gecikmeli yeniden deneme: kopya `skymail.retry`'a (`skymail.core.retry.10s|1m|10m|1h` bekleme kuyrukları, TTL ve ölü mektupla geri), dördü de geçerse DLQ. Kopyalar tek yayın bağlantısında (`skymail-backend-publisher`) tek confirm kanalıyla gider; bellek ya da disk alarmında bağlantı bloklanınca kopya hemen hata verir, hiçbir çağrı 10 sn'den uzun beklemez.
+- **Tüketici:** ortak modül `github.com/skylab-kulubu/skykit-go/events` (core'un tüketicisiyle aynı kod; SkyMail'e özgü olan `EVENTS_ENABLED`, bağlantı adı `skymail-backend` ve yeniden deneme exchange'i `skymail.retry`, `cmd/skymail-backend/events_settings.go`): elle ack, `consumed_events`'te tekrar eleme (30 gün), zehirli mesaj DLQ'ya (`skymail.core.dlq`), geçici hata süreç içinde 1 ve 5 sn sonra, sonra gecikmeli yeniden deneme: kopya `skymail.retry`'a (`skymail.core.retry.10s|1m|10m|1h` bekleme kuyrukları, TTL ve ölü mektupla geri), dördü de geçerse DLQ. Kopyalar tek yayın bağlantısında (`skymail-backend-publisher`) tek confirm kanalıyla gider; bellek ya da disk alarmında bağlantı bloklanınca kopya hemen hata verir, hiçbir çağrı 10 sn'den uzun beklemez. TLS: `RABBITMQ_TLS=true` (port 5671, zincir `RABBITMQ_CA_CERT_FILE`'a, ad `RABBITMQ_HOST`'a karşı doğrulanır).
 - **Bağlantı:** `EVENTS_ENABLED=true` ve `RABBITMQ_*` (aşağıda); kapalıyken (varsayılan) RabbitMQ'ya bağlanılmaz, `consumed_events` temizliği yine koşar. Açıkken `CORE_URL` şarttır. Broker kapalıysa SkyMail açılır, arka planda yeniden bağlanır. SkyMail'in RabbitMQ kullanıcısı yalnız `skymail.core`'u adıyla okur ve `skymail.retry`'a yazar, hiçbir şey kuramaz.
 - **Sözleşme:** `asyncapi.json` (alıcı gözüyle: `skymail.core` `receive`, `skymail.retry` `send`); CI `scripts/asyncapi` ile belgeyi, örnekleri ve CloudEvents kuralını denetler, `internal/coreevents` testi örnekleri SkyMail'in çözücüsünden ve işleyicisinden geçirir. Yayıncı tarafı: core'un `asyncapi.json`'unun kopyası `contracts/core.asyncapi.json`, özeti `contracts/producers.json`'da sabit (core-backend'in kalıbı); CI `scripts/asyncapi/upstream.cjs` ile kopyayı özetle karşılaştırır, `TestProducerExamplesAreReadBySkyMail` core'un `core.events` örneklerini SkyMail'in çözücüsünden ve işleyicisinden geçirir; e-skylab'ın gece işi özeti core'un main'iyle karşılaştırır. Çözücü CloudEvents AMQP bağlamasının iki kipini de okur (yapılı ve ikili, `cloudEvents_*` başlıkları).
-- **Metrik:** `skymail_events_*` (tüketici: bağlantı, işlenen, DLQ, yeniden deneme), `skymail_core_events_total{type,result="checked|no_address|check_off|unknown_type"}` (`type` her zaman CloudEvents türü, ör. `com.yildizskylab.core.member.left`), `skymail_core_event_outcomes_total{outcome}`, `skymail_membership_releases_held_total{by}`; bilinen tür ve sonuçların serileri 0'dan başlar, sayaçlar olayın işlemi commit edilince artar (`events.AfterCommit`). Günlük: `core_member_event` (tür, olay kimliği, sayılar; kişi yok).
+- **Metrik:** `skylab_events_*` (tüketici: bağlantı, işlenen, DLQ, yeniden deneme; core'la aynı aile, kazıma hedefi ayırır), `skymail_core_events_total{type,result="checked|no_address|check_off|unknown_type"}` (`type` her zaman CloudEvents türü, ör. `com.yildizskylab.core.member.left`), `skymail_core_event_outcomes_total{outcome}`, `skymail_membership_releases_held_total{by}`; bilinen tür ve sonuçların serileri 0'dan başlar, sayaçlar olayın işlemi commit edilince artar (`events.AfterCommit`). Günlük: `core_member_event` (tür, olay kimliği, sayılar; kişi yok).
 
 ### Kulüp e-postası eşitlemesi (bilet 32)
 
