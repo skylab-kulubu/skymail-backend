@@ -1,0 +1,266 @@
+package coreevents_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/skylab-kulubu/skymail-backend/internal/coreevents"
+	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skymail-backend/internal/membership"
+)
+
+type fakePerson struct {
+	report membership.PersonReport
+	err    error
+	asked  []string
+}
+
+func (f *fakePerson) Person(_ context.Context, _ pgx.Tx, sub string, _ time.Time) (membership.PersonReport, error) {
+	f.asked = append(f.asked, sub)
+	return f.report, f.err
+}
+
+const sub = "5f7c2a8e-0000-4000-8000-000000000001"
+
+func event(typ, data string) events.Event {
+	return events.Event{ID: "e-1", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab." + typ,
+		DataSchema: "tag:yildizskylab.com,2026:schema:" + typ + ":1", Data: []byte(data)}
+}
+
+// What SkyMail does with each event: core's five types check their person;
+// a person without an active address, the check off and a type SkyMail does
+// not know are unrelated; another source, another schema version or data
+// without a person go to the DLQ; core or the database not answering is
+// transient.
+func TestHandle(t *testing.T) {
+	checked := membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{"released_not_a_member": 1}}
+	for name, tc := range map[string]struct {
+		e      events.Event
+		report membership.PersonReport
+		err    error
+		want   string // ok, unrelated, permanent, transient
+		asked  bool
+	}{
+		"left the club":    {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true},
+		"left YK":          {event("core.yk.left", `{"sub":"`+sub+`","version":4}`), checked, nil, "ok", true},
+		"erasure started":  {event("core.account.erasure_started", `{"sub":"`+sub+`","version":5}`), checked, nil, "ok", true},
+		"no address":       {event("core.member.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, nil, "unrelated", true},
+		"check off":        {event("core.yk.joined", `{"sub":"`+sub+`","version":4}`), membership.PersonReport{}, membership.ErrOff, "unrelated", true},
+		"a later type":     {event("core.team.renamed", `{"team":"x"}`), checked, nil, "unrelated", false},
+		"core down":        {event("core.member.left", `{"sub":"`+sub+`","version":4}`), checked, errors.New("members resolve: 503"), "transient", true},
+		"the old source":   {events.Event{ID: "e", Source: "/core", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
+		"schema 2":         {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", DataSchema: "tag:yildizskylab.com,2026:schema:core.member.left:2", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "permanent", false},
+		"no person":        {event("core.member.left", `{"version":4}`), checked, nil, "permanent", false},
+		"upper-case sub":   {event("core.member.left", `{"sub":"`+strings.ToUpper(sub)+`"}`), checked, nil, "permanent", false},
+		"not an object":    {event("core.member.left", `[]`), checked, nil, "permanent", false},
+		"no dataschema ok": {events.Event{ID: "e", Source: "https://api.yildizskylab.com", Type: "com.yildizskylab.core.member.left", Data: []byte(`{"sub":"` + sub + `"}`)}, checked, nil, "ok", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &fakePerson{report: tc.report, err: tc.err}
+			var logs []string
+			h := coreevents.NewHandler(p, nil, func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) })
+			if h.Subscription().Queue != "skymail.core" {
+				t.Fatal("queue")
+			}
+			err := h.Handle(context.Background(), nil, tc.e)
+			got := "transient"
+			switch {
+			case err == nil:
+				got = "ok"
+			case errors.Is(err, events.ErrUnrelated):
+				got = "unrelated"
+			case events.IsPermanent(err):
+				got = "permanent"
+			}
+			if got != tc.want {
+				t.Fatalf("%s: %v, want %s", got, err, tc.want)
+			}
+			if asked := len(p.asked) == 1 && p.asked[0] == sub; asked != tc.asked {
+				t.Fatalf("asked %v", p.asked)
+			}
+			for _, line := range logs {
+				if strings.Contains(line, sub) {
+					t.Fatalf("a log line names the person: %s", line)
+				}
+			}
+		})
+	}
+	// Every known type's and outcome's series is there at 0 before the
+	// first event; the type label is always the CloudEvents type, a type
+	// SkyMail does not know too.
+	h := coreevents.NewHandler(&fakePerson{report: checked}, nil, nil)
+	for _, want := range []string{
+		`skymail_core_events_total{type="com.yildizskylab.core.member.left",result="checked"} 0`,
+		`skymail_core_events_total{type="com.yildizskylab.core.account.erasure_started",result="check_off"} 0`,
+		`skymail_core_event_outcomes_total{outcome="release_held"} 0`,
+		`skymail_core_event_outcomes_total{outcome="released_not_a_member"} 0`,
+	} {
+		if !strings.Contains(h.Prometheus(), want+"\n") {
+			t.Fatalf("metrics lack %s:\n%s", want, h.Prometheus())
+		}
+	}
+	_ = h.Handle(context.Background(), nil, event("core.member.left", `{"sub":"`+sub+`","version":4}`))
+	_ = h.Handle(context.Background(), nil, event("core.team.renamed", `{"team":"x"}`))
+	metrics := h.Prometheus()
+	for _, want := range []string{
+		`skymail_core_events_total{type="com.yildizskylab.core.member.left",result="checked"} 1`,
+		`skymail_core_events_total{type="com.yildizskylab.core.team.renamed",result="unknown_type"} 1`,
+		`skymail_core_event_outcomes_total{outcome="released_not_a_member"} 1`,
+	} {
+		if !strings.Contains(metrics, want+"\n") {
+			t.Fatalf("metrics lack %s:\n%s", want, metrics)
+		}
+	}
+	if strings.Contains(metrics, `type="other"`) || strings.Contains(metrics, `type="core.`) {
+		t.Fatalf("a type label that is no CloudEvents type:\n%s", metrics)
+	}
+}
+
+// Every example of SkyMail's asyncapi.json on skymail.core goes through the
+// queue's decoder, as the broker would hand it over, and is checked by the
+// handler: the catalog says what SkyMail reads, and SkyMail reads it.
+func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
+	raw, err := os.ReadFile("../../asyncapi.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		DefaultContentType string `json:"defaultContentType"`
+		Channels           map[string]struct {
+			Address  string `json:"address"`
+			Messages map[string]struct {
+				Ref string `json:"$ref"`
+			} `json:"messages"`
+		} `json:"channels"`
+		Components struct {
+			Messages map[string]struct {
+				ContentType string `json:"contentType"`
+				Examples    []struct {
+					Name    string          `json:"name"`
+					Payload json.RawMessage `json:"payload"`
+				} `json:"examples"`
+			} `json:"messages"`
+		} `json:"components"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, channel := range doc.Channels {
+		if channel.Address != coreevents.Queue {
+			continue
+		}
+		for _, ref := range channel.Messages {
+			m := doc.Components.Messages[strings.TrimPrefix(ref.Ref, "#/components/messages/")]
+			for _, ex := range m.Examples {
+				e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: m.ContentType})
+				if err != nil {
+					t.Fatalf("%s: %v", ex.Name, err)
+				}
+				p := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
+				if err := coreevents.NewHandler(p, nil, nil).Handle(context.Background(), nil, e); err != nil || len(p.asked) != 1 {
+					t.Fatalf("%s: %v, asked %v", ex.Name, err, p.asked)
+				}
+				read++
+			}
+		}
+	}
+	if read != len(coreevents.Types) {
+		t.Fatalf("read %d examples for %d types", read, len(coreevents.Types))
+	}
+}
+
+// The consumer-driven side: every example core's own asyncapi.json gives
+// for core.events (contracts/core.asyncapi.json, the producer's copy pinned
+// by SHA-256 in contracts/producers.json and checked in CI by
+// scripts/asyncapi/upstream.cjs) goes through SkyMail's decoder and is
+// checked by the handler: what core sends, SkyMail reads.
+func TestProducerExamplesAreReadBySkyMail(t *testing.T) {
+	raw, err := os.ReadFile("../../contracts/producers.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Producers []struct {
+			File  string `json:"file"`
+			Queue string `json:"queue"`
+		} `json:"producers"`
+	}
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	read := 0
+	for _, p := range manifest.Producers {
+		if p.Queue != coreevents.Queue {
+			t.Fatalf("%s: a queue this test does not know: %s", p.File, p.Queue)
+		}
+		doc, err := os.ReadFile("../../contracts/" + p.File)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var d struct {
+			DefaultContentType string `json:"defaultContentType"`
+			Channels           map[string]struct {
+				Messages map[string]struct {
+					Ref string `json:"$ref"`
+				} `json:"messages"`
+				Bindings struct {
+					AMQP struct {
+						Exchange struct {
+							Name string `json:"name"`
+						} `json:"exchange"`
+					} `json:"amqp"`
+				} `json:"bindings"`
+			} `json:"channels"`
+			Components struct {
+				Messages map[string]struct {
+					ContentType string `json:"contentType"`
+					Examples    []struct {
+						Name    string          `json:"name"`
+						Payload json.RawMessage `json:"payload"`
+					} `json:"examples"`
+				} `json:"messages"`
+			} `json:"components"`
+		}
+		if err := json.Unmarshal(doc, &d); err != nil {
+			t.Fatalf("%s: %v", p.File, err)
+		}
+		for name, channel := range d.Channels {
+			// core.events: the exchange skymail.core is bound to.
+			if channel.Bindings.AMQP.Exchange.Name != "core.events" {
+				continue
+			}
+			for key, ref := range channel.Messages {
+				m, ok := d.Components.Messages[strings.TrimPrefix(ref.Ref, "#/components/messages/")]
+				if !ok {
+					t.Fatalf("%s %s %s: %s is not in components", p.File, name, key, ref.Ref)
+				}
+				contentType := m.ContentType
+				if contentType == "" {
+					contentType = d.DefaultContentType
+				}
+				for _, ex := range m.Examples {
+					e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: contentType})
+					if err != nil || e.Legacy {
+						t.Fatalf("%s %s: %+v %v", p.File, ex.Name, e, err)
+					}
+					person := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
+					if err := coreevents.NewHandler(person, nil, nil).Handle(context.Background(), nil, e); err != nil || len(person.asked) != 1 {
+						t.Fatalf("%s %s: %v, asked %v", p.File, ex.Name, err, person.asked)
+					}
+					read++
+				}
+			}
+		}
+	}
+	if read != len(coreevents.Types) {
+		t.Fatalf("read %d of core's examples for %d types", read, len(coreevents.Types))
+	}
+}
