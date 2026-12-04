@@ -26,9 +26,10 @@ const (
 	StatePending = "pending"
 	// StateActive: an alias in Exchange, a YK member confirmed it.
 	StateActive = "active"
-	// StateReleased: its owner left YK or YK let it go. The alias stays in
-	// Exchange, mail to it is unowned, and only the same person may take it
-	// until the quarantine ends.
+	// StateReleased: YK let it go, its owner left UYELER or their account
+	// is gone. The alias stays in Exchange, mail to it is unowned, and only
+	// the same person may take it until the quarantine ends. Leaving YK does
+	// not release it: YK is asked (ReleaseQuestion).
 	StateReleased = "released"
 	// StateAvailable: the quarantine is over; anyone may be given it.
 	StateAvailable = "available"
@@ -38,6 +39,12 @@ const (
 
 // States are every state, in the order they usually come.
 var States = []string{StatePending, StateActive, StateReleased, StateAvailable, StateRemoved}
+
+// ErasedOwner is core's Silinmiş kullanıcı placeholder subject (core
+// user.DeletedSubject): the owner of a row whose person's account was
+// erased. It is nobody, so nobody takes back the address it holds in
+// quarantine, and core answers found: false for it.
+const ErasedOwner = "00000000-0000-4000-8000-000000000000"
 
 // QuarantineEnd is when the quarantine of an address released at t ends: 12
 // months on, nobody else may be given it before.
@@ -82,7 +89,56 @@ var (
 	// ErrWrongState: the step does not apply to the address's state.
 	ErrWrongState = apperrors.New("address.wrong_state",
 		"The step does not apply to the address in its current state.", fiber.StatusConflict)
+	// ErrNotAMember: the person is not a Member with an open account (core):
+	// params.reason says why.
+	ErrNotAMember = apperrors.New("address.not_a_member",
+		"A club address is given to a Member (in UYELER) whose account is open.", fiber.StatusUnprocessableEntity)
+	// ErrMembershipUnavailable: core could not say whether the person is a
+	// Member; nothing was assigned.
+	ErrMembershipUnavailable = apperrors.New("address.membership_unavailable",
+		"Whether the person is a Member could not be read from core; nothing was assigned. Try again later.", fiber.StatusServiceUnavailable)
+	// ErrNoReleaseQuestion: the address has no open question to answer.
+	ErrNoReleaseQuestion = apperrors.New("address.no_release_question",
+		"The address has no open question.", fiber.StatusConflict)
 )
+
+// Membership is what core says of a person (core docs/club-members.md,
+// POST /v1/members/resolve).
+type Membership struct {
+	// Found false: the account is gone (erased, unknown, a service account).
+	Found bool
+	// Erasing: core is erasing the person; Member, YK and Enabled are false.
+	Erasing bool
+	// Member: in UYELER's tree. YK: in a YK root's tree.
+	Member, YK bool
+	// Enabled: the account may sign in.
+	Enabled bool
+}
+
+// Why a person may not be given an address (ErrNotAMember's
+// params.reason).
+const (
+	ReasonAccountGone = "account_gone"
+	ReasonErasing     = "erasing"
+	ReasonNotAMember  = "not_a_member"
+	ReasonDisabled    = "disabled"
+)
+
+// Ineligible is why m may not be given a club address (ticket 35: a Member
+// whose account is open and who is not being erased), "" when they may.
+func (m Membership) Ineligible() string {
+	switch {
+	case !m.Found:
+		return ReasonAccountGone
+	case m.Erasing:
+		return ReasonErasing
+	case !m.Member:
+		return ReasonNotAMember
+	case !m.Enabled:
+		return ReasonDisabled
+	}
+	return ""
+}
 
 // Normalize is raw as SkyMail stores it: trimmed and lower-case. It is valid
 // when Validate accepts it.
@@ -106,7 +162,7 @@ func Validate(address string) error {
 type Address struct {
 	Address string `json:"address" example:"kagan.kivanc@yildizskylab.com"`
 	// The Keycloak subject of the person it is (or last was) assigned to;
-	// null only after that person's account erasure.
+	// ErasedOwner (Silinmiş kullanıcı) after that person's account erasure.
 	OwnerSub *string `json:"owner_sub" example:"6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e"`
 	State    string  `json:"state" enums:"pending,active,released,available,removed"`
 	// The YK member who assigned it last, and when.
@@ -123,6 +179,26 @@ type Address struct {
 	RemovalRequestedBy *string    `json:"removal_requested_by"`
 	// When a YK member said the alias was taken off Exchange.
 	RemovedAt *time.Time `json:"removed_at"`
+	// Pending or active: whether core last said the owner is in YK (the
+	// Adresler list's "YK'da değil" is false); null when core was not asked
+	// yet, and for the other states.
+	InYK *bool `json:"in_yk"`
+	// Pending or active: core is erasing the owner. The address is kept
+	// until the account deletion releases it.
+	OwnerErasing bool `json:"owner_erasing"`
+	// When core last said what in_yk and owner_erasing say.
+	OwnerCheckedAt *time.Time `json:"owner_checked_at"`
+	// The open "X YK'dan çıktı, kulüp adresi bırakılsın mı?" question; null
+	// when there is none.
+	ReleaseQuestion *ReleaseQuestion `json:"release_question"`
+}
+
+// ReleaseQuestion is YK's open question about an active address whose
+// owner left YK: release it or keep it (POST
+// /v1/addresses/{address}/release-question).
+type ReleaseQuestion struct {
+	ID       int64     `json:"id"`
+	OpenedAt time.Time `json:"opened_at"`
 }
 
 // assignment is what giving the address in row to owner at now makes of it:

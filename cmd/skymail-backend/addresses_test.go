@@ -13,6 +13,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
+	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
@@ -36,6 +37,33 @@ var rolesOf = map[string][]string{
 	subNoRole: {},
 	subMember: {middlewares.RoleUse, middlewares.RoleManage},
 }
+
+// fakeMembers is core's POST /v1/members/resolve: what it says of each
+// person (found: false for anyone it does not list); down refuses as core
+// does when Keycloak is down.
+type fakeMembers struct {
+	said  map[string]core.Member
+	down  bool
+	asked int
+}
+
+func (f *fakeMembers) Resolve(_ context.Context, subs []string) ([]core.Member, error) {
+	f.asked++
+	if f.down {
+		return nil, &core.StatusError{Status: 503, Code: "members_directory_unavailable", RetryAfter: 30 * time.Second}
+	}
+	out := make([]core.Member, len(subs))
+	for i, sub := range subs {
+		out[i] = f.said[sub]
+		out[i].Sub = sub
+	}
+	return out, nil
+}
+
+var (
+	coreYK     = core.Member{Found: true, Member: true, YK: true, Enabled: true}
+	coreMember = core.Member{Found: true, Member: true, Enabled: true}
+)
 
 // bearer is an unsigned JWT for sub with its roles; fakeKeycloak accepts it
 // as the real one accepts a token it signed.
@@ -108,11 +136,13 @@ func TestAddressRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	store := addresses.NewStore(db.Pool)
+	members := &fakeMembers{said: map[string]core.Member{subMember: coreYK, subUse: coreYK, subYK: coreYK}}
 	app := newApp(appDeps{
 		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
 		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
 		TrustedProxies: []string{"127.0.0.0/8"},
-		Addresses:      handlers.NewAddresses(addresses.NewStore(db.Pool), func() time.Time { return now }),
+		Addresses:      handlers.NewAddresses(store, func() time.Time { return now }).WithMembers(members),
 	})
 	c := client{t: t, app: app}
 	assign := `{"address": " Kagan.Kivanc@yildizskylab.com ", "owner_sub": "` + subMember + `"}`
@@ -126,6 +156,7 @@ func TestAddressRoutes(t *testing.T) {
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/request-removal", ""},
 			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/confirm-removed", ""},
 			{"DELETE", "/v1/addresses/kagan.kivanc@yildizskylab.com", ""},
+			{"POST", "/v1/addresses/kagan.kivanc@yildizskylab.com/release-question", `{"answer": "keep"}`},
 		}
 		for _, r := range writes {
 			for _, sub := range []string{subUse, subDK, subNoRole} {
@@ -146,14 +177,18 @@ func TestAddressRoutes(t *testing.T) {
 				}
 			}
 		}
-		// My address: use only.
-		for sub, want := range map[string]int{subUse: 404, subYK: 404, subDK: 403, subNoRole: 403} {
-			if status, _ := c.do("GET", "/v1/me/address", sub, ""); status != want {
-				t.Errorf("GET /v1/me/address as %s: %d, want %d", sub, status, want)
+		// My address: anyone's own, a role or none (any Member may have
+		// one); none yet is 404.
+		for _, sub := range []string{subUse, subYK, subDK, subNoRole} {
+			if status, body := c.do("GET", "/v1/me/address", sub, ""); status != 404 || !strings.Contains(body, "address.not_assigned") || !strings.Contains(body, "Adresin henüz atanmadı.") {
+				t.Errorf("GET /v1/me/address as %s: %d %s", sub, status, body)
 			}
 		}
-		if status, body := c.do("GET", "/v1/me/address", subUse, ""); !strings.Contains(body, "address.not_assigned") || !strings.Contains(body, "Adresin henüz atanmadı.") {
-			t.Errorf("no address: %d %s", status, body)
+		if status, _ := c.do("GET", "/v1/me/address", "", ""); status != 401 {
+			t.Errorf("GET /v1/me/address without a token: %d", status)
+		}
+		if members.asked != 0 {
+			t.Errorf("core was asked %d times for refused requests", members.asked)
 		}
 	})
 
@@ -247,9 +282,110 @@ func TestAddressRoutes(t *testing.T) {
 		}
 	})
 
+	t.Run("a Member, in YK or not, may be given one; anyone else not; core down assigns nothing", func(t *testing.T) {
+		const (
+			plain    = "a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a1"
+			outsider = "b2b2b2b2-b2b2-4b2b-8b2b-b2b2b2b2b2b2"
+			off      = "c3c3c3c3-c3c3-4c3c-8c3c-c3c3c3c3c3c3"
+			erasing  = "d4d4d4d4-d4d4-4d4d-8d4d-d4d4d4d4d4d4"
+			unknown  = "e5e5e5e5-e5e5-4e5e-8e5e-e5e5e5e5e5e5"
+		)
+		members.said[plain] = coreMember
+		members.said[outsider] = core.Member{Found: true, Enabled: true}
+		members.said[off] = core.Member{Found: true, Member: true}
+		members.said[erasing] = core.Member{Found: true, Erasing: true}
+		body := func(address, owner string) string {
+			return `{"address": "` + address + `", "owner_sub": "` + owner + `"}`
+		}
+		for owner, reason := range map[string]string{outsider: "not_a_member", off: "disabled", erasing: "erasing", unknown: "account_gone",
+			addresses.ErasedOwner: "account_gone"} {
+			status, resp := c.do("POST", "/v1/addresses", subYK, body("olmaz.kisi@yildizskylab.com", owner))
+			if status != 422 || !strings.Contains(resp, "address.not_a_member") || !strings.Contains(resp, `"reason":"`+reason+`"`) {
+				t.Errorf("%s: %d %s", owner, status, resp)
+			}
+		}
+		members.down = true
+		status, resp := c.do("POST", "/v1/addresses", subYK, body("cekirdek.yok@yildizskylab.com", plain))
+		if status != 503 || !strings.Contains(resp, "address.membership_unavailable") {
+			t.Fatalf("core down: %d %s", status, resp)
+		}
+		members.down = false
+		if found, _ := store.Lookup(context.Background(), []string{"olmaz.kisi@yildizskylab.com", "cekirdek.yok@yildizskylab.com"}); len(found) != 0 {
+			t.Fatalf("assigned anyway: %+v", found)
+		}
+		status, resp = c.do("POST", "/v1/addresses", subYK, body("yk.disi.uye@yildizskylab.com", plain))
+		if status != 201 || !strings.Contains(resp, `"in_yk":false`) || !strings.Contains(resp, `"release_question":null`) {
+			t.Fatalf("a Member outside YK: %d %s", status, resp)
+		}
+		// Without core (no CORE_URL) nobody is given an address.
+		noCore := newApp(appDeps{
+			Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
+			Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+			TrustedProxies: []string{"127.0.0.0/8"},
+			Addresses:      handlers.NewAddresses(store, func() time.Time { return now }),
+		})
+		if status, resp := (client{t: t, app: noCore}).do("POST", "/v1/addresses", subYK, body("cekirdeksiz@yildizskylab.com", plain)); status != 503 || !strings.Contains(resp, "address.membership_unavailable") {
+			t.Fatalf("no core: %d %s", status, resp)
+		}
+	})
+
+	t.Run("left YK: the question in the list, answered by YK only", func(t *testing.T) {
+		const (
+			leaver = "f6f6f6f6-f6f6-4f6f-8f6f-f6f6f6f6f6f6"
+			addr   = "yk.den.ayrilan@yildizskylab.com"
+		)
+		members.said[leaver] = coreYK
+		if status, resp := c.do("POST", "/v1/addresses", subYK, `{"address": "`+addr+`", "owner_sub": "`+leaver+`"}`); status != 201 {
+			t.Fatalf("assign: %d %s", status, resp)
+		}
+		if status, resp := c.do("POST", "/v1/addresses/"+addr+"/confirm-exchange", subYK, ""); status != 200 {
+			t.Fatalf("confirm: %d %s", status, resp)
+		}
+		path := "/v1/addresses/" + addr + "/release-question"
+		if status, resp := c.do("POST", path, subYK, `{"answer": "keep"}`); status != 409 || !strings.Contains(resp, "address.no_release_question") {
+			t.Fatalf("no question yet: %d %s", status, resp)
+		}
+		if _, err := store.ApplyMembership(context.Background(), addresses.Owner{Address: addr, Sub: leaver},
+			addresses.Membership{Found: true, Member: true, Enabled: true}, now.Add(24*time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		for _, q := range []string{"?release_question=open", "?in_yk=false", "?in_yk=false&release_question=open&state=active"} {
+			status, resp := c.do("GET", "/v1/addresses"+q, subDK, "")
+			if status != 200 || !strings.Contains(resp, `"address":"`+addr+`"`) || !strings.Contains(resp, `"release_question":{"id":`) ||
+				strings.Contains(resp, "kagan.kivanc@") {
+				t.Fatalf("%s: %d %s", q, status, resp)
+			}
+		}
+		for _, q := range []string{"?in_yk=maybe", "?release_question=closed"} {
+			if status, resp := c.do("GET", "/v1/addresses"+q, subYK, ""); status != 400 || !strings.Contains(resp, "address.bad_filter") {
+				t.Fatalf("%s: %d %s", q, status, resp)
+			}
+		}
+		for _, b := range []string{``, `{"answer": "maybe"}`, `{}`} {
+			if status, resp := c.do("POST", path, subYK, b); status != 400 || !strings.Contains(resp, "address.bad_answer") {
+				t.Fatalf("%q: %d %s", b, status, resp)
+			}
+		}
+		// DK sees it, never answers it.
+		if status, _ := c.do("POST", path, subDK, `{"answer": "release"}`); status != 403 {
+			t.Fatalf("DK answered: %d", status)
+		}
+		status, resp := c.do("POST", path, subYK, `{"answer": "keep"}`)
+		if status != 200 || !strings.Contains(resp, `"state":"active"`) || !strings.Contains(resp, `"release_question":null`) {
+			t.Fatalf("keep: %d %s", status, resp)
+		}
+		if status, resp := c.do("POST", path, subYK, `{"answer": "release"}`); status != 409 || !strings.Contains(resp, "address.no_release_question") {
+			t.Fatalf("answered twice: %d %s", status, resp)
+		}
+		if status, resp := c.do("GET", "/v1/addresses?release_question=open", subYK, ""); status != 200 || strings.Contains(resp, addr) {
+			t.Fatalf("still waiting: %d %s", status, resp)
+		}
+	})
+
 	t.Run("the API document lists the routes", func(t *testing.T) {
 		_, body := c.do("GET", "/docs/openapi.json", "", "")
-		for _, path := range []string{`"/v1/addresses"`, `"/v1/addresses/{address}/release"`, `"/v1/addresses/exchange-plan"`, `"/v1/me/address"`} {
+		for _, path := range []string{`"/v1/addresses"`, `"/v1/addresses/{address}/release"`, `"/v1/addresses/exchange-plan"`, `"/v1/me/address"`,
+			`"/v1/addresses/{address}/release-question"`} {
 			if !strings.Contains(body, path) {
 				t.Errorf("missing %s", path)
 			}

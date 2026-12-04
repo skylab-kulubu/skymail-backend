@@ -1,5 +1,5 @@
-// Command skymail-backend is SkyMail's API: the club addresses of YK members
-// and the shared info@ mailbox (e-skylab ADR-0100). So far:
+// Command skymail-backend is SkyMail's API: the club addresses of the
+// club's Members and the shared info@ mailbox (e-skylab ADR-0100). So far:
 // liveness, readiness, metrics, the API docs, /v1/me, the club address
 // mapping behind Keycloak, the reader that indexes info@, reading
 // "Benim postalarım" and sending from it.
@@ -25,9 +25,11 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
+	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
+	"github.com/skylab-kulubu/skymail-backend/internal/notices"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/internal/signature"
@@ -36,7 +38,7 @@ import (
 
 //	@title			SkyMail
 //	@version		1.0
-//	@description	SkyMail: YK üyelerinin kulüp adresleri ve ortak info@ kutusu (e-skylab ADR-0100).
+//	@description	SkyMail: üyelerin (Member) kulüp adresleri ve ortak info@ kutusu (e-skylab ADR-0100).
 
 //	@BasePath	/
 
@@ -83,13 +85,25 @@ func main() {
 		log.Fatal().Err(err).Msg("invalid Graph configuration")
 	}
 	// People's names from core (CORE_URL; skymail-service's token): DK's
-	// list of people. Without CORE_URL the list comes without names.
+	// list of people. Without CORE_URL the list comes without names, no
+	// address is assigned (whether the person is a Member cannot be asked)
+	// and the nightly membership check changes nothing.
 	names, err := core.FromEnv(config.Value, cfg.KeycloakRealmURL, core.WithLogger(log.Logger))
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid core configuration")
 	}
+	var members membership.Resolver
+	if names != nil {
+		members = names.Client()
+	}
+	// The address notices go to SkyNotify (SKYNOTIFY_URL); without it they
+	// are queued and wait.
+	notifier, err := notices.FromEnv(config.Value, cfg.KeycloakRealmURL)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid SkyNotify configuration")
+	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
-		Bool("core_names", names != nil).Msg("starting SkyMail")
+		Bool("core", names != nil).Bool("skynotify", notifier != nil).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -125,6 +139,17 @@ func main() {
 		}
 	})
 
+	// Every night the owners of active addresses are asked of core: an owner
+	// no longer a Member loses the address, one who left YK makes YK a
+	// question (ticket 35).
+	if members != nil {
+		go membership.NewJob(db, addressStore, members, time.Now, log.Logger).Run(stop, membership.TickInterval)
+	}
+	// The person is told when their address becomes active or is released.
+	if notifier != nil {
+		go notices.NewWorker(db, notifier, time.Now, log.Logger).Run(stop, notices.Interval)
+	}
+
 	// The reader indexes info@ every minute (SKYMAIL_READER; off by default).
 	readerMetrics := reader.NewMetrics(readerMode)
 	if readerMode != reader.ModeOff {
@@ -147,7 +172,7 @@ func main() {
 		Auth:           middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:      readiness,
 		TrustedProxies: trustedProxies,
-		Addresses:      handlers.NewAddresses(addressStore, time.Now),
+		Addresses:      handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
 		ReaderMetrics:  readerMetrics,
 		Mail:           mailHandler,
 		Send:           handlers.NewSend(sendService, mailStore),

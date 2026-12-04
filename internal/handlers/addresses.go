@@ -11,8 +11,10 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
+	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 )
 
@@ -26,17 +28,30 @@ var (
 		"The body is {\"address\": \"ad.soyad@yildizskylab.com\", \"owner_sub\": \"<Keycloak subject, a UUID>\"}.", fiber.StatusBadRequest)
 	errBadSuggest = apperrors.New("address.bad_suggestion_request",
 		"The body is {\"given_name\": \"…\", \"family_name\": \"…\"} (each at most 200 bytes), with an optional owner_sub.", fiber.StatusBadRequest)
+	errBadListFilter = apperrors.New("address.bad_filter",
+		"in_yk is true or false; release_question is open.", fiber.StatusBadRequest)
+	errBadAnswer = apperrors.New("address.bad_answer",
+		"The body is {\"answer\": \"release\"} or {\"answer\": \"keep\"}.", fiber.StatusBadRequest)
 )
 
 // Addresses serves the club address mapping (SPEC §5).
 type Addresses struct {
-	store *addresses.Store
-	now   func() time.Time
+	store   *addresses.Store
+	now     func() time.Time
+	members membership.Resolver
 }
 
 // NewAddresses serves store; now is the clock (time.Now outside tests).
+// Without WithMembers no address is assigned (503).
 func NewAddresses(store *addresses.Store, now func() time.Time) *Addresses {
 	return &Addresses{store: store, now: now}
+}
+
+// WithMembers asks core with members whether a person may be given an
+// address (core.Client; nil: nobody may, 503).
+func (h *Addresses) WithMembers(members membership.Resolver) *Addresses {
+	h.members = members
+	return h
 }
 
 func actor(c fiber.Ctx) (string, error) {
@@ -68,30 +83,47 @@ func noStore(c fiber.Ctx) {
 // List godoc
 //
 //	@Summary		List the club addresses
-//	@Description	Every club address SkyMail has, by address; state keeps the ones in the listed states. YK members without an address come from core with ticket 11. Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every night) and its open release question. state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Param			state	query		string	false	"Comma-separated states"	example(pending,active)
-//	@Success		200		{array}		addresses.Address
-//	@Failure		400		{object}	apperrors.Problem	"address.bad_state_filter"
-//	@Failure		401		{object}	apperrors.Problem
-//	@Failure		403		{object}	apperrors.Problem
+//	@Param			state				query		string	false	"Comma-separated states"	example(pending,active)
+//	@Param			in_yk				query		bool	false	"true or false"
+//	@Param			release_question	query		string	false	"open"	Enums(open)
+//	@Success		200					{array}		addresses.Address
+//	@Failure		400					{object}	apperrors.Problem	"address.bad_state_filter, address.bad_filter"
+//	@Failure		401					{object}	apperrors.Problem
+//	@Failure		403					{object}	apperrors.Problem
 //	@Router			/v1/addresses [get]
 func (h *Addresses) List(c fiber.Ctx) error {
-	var states []string
+	var f addresses.Filter
 	if raw := strings.TrimSpace(c.Query("state")); raw != "" {
 		for _, s := range strings.Split(raw, ",") {
 			s = strings.TrimSpace(s)
 			if !slices.Contains(addresses.States, s) {
 				return errBadState
 			}
-			if !slices.Contains(states, s) {
-				states = append(states, s)
+			if !slices.Contains(f.States, s) {
+				f.States = append(f.States, s)
 			}
 		}
 	}
-	list, err := h.store.List(c.Context(), states)
+	switch raw := c.Query("in_yk"); raw {
+	case "":
+	case "true", "false":
+		inYK := raw == "true"
+		f.InYK = &inYK
+	default:
+		return errBadListFilter
+	}
+	switch c.Query("release_question") {
+	case "":
+	case "open":
+		f.OpenQuestion = true
+	default:
+		return errBadListFilter
+	}
+	list, err := h.store.List(c.Context(), f)
 	if err != nil {
 		return err
 	}
@@ -99,18 +131,18 @@ func (h *Addresses) List(c fiber.Ctx) error {
 	return c.JSON(list)
 }
 
-// AssignRequest gives an address to a YK member.
+// AssignRequest gives an address to a Member.
 type AssignRequest struct {
 	// The club address; trimmed and lower-cased.
 	Address string `json:"address" example:"kagan.kivanc@yildizskylab.com"`
-	// The YK member's Keycloak subject.
+	// The Member's Keycloak subject.
 	OwnerSub string `json:"owner_sub" example:"6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e"`
 }
 
 // Assign godoc
 //
 //	@Summary		Assign a club address
-//	@Description	Gives the address to a YK member. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. Written to the audit log. Needs skymail:manage.
+//	@Description	Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Accept			json
 //	@Produce		json
@@ -121,6 +153,8 @@ type AssignRequest struct {
 //	@Failure		401		{object}	apperrors.Problem
 //	@Failure		403		{object}	apperrors.Problem
 //	@Failure		409		{object}	apperrors.Problem	"address.taken, address.quarantined (params.quarantine_until), address.owner_has_address (params.address)"
+//	@Failure		422		{object}	apperrors.Problem	"address.not_a_member (params.reason)"
+//	@Failure		503		{object}	apperrors.Problem	"address.membership_unavailable"
 //	@Router			/v1/addresses [post]
 func (h *Addresses) Assign(c fiber.Ctx) error {
 	who, err := actor(c)
@@ -136,12 +170,59 @@ func (h *Addresses) Assign(c fiber.Ctx) error {
 		return errBadAssign
 	}
 	address := addresses.Normalize(body.Address)
-	a, err := h.store.Assign(c.Context(), who, address, owner.String(), h.now())
+	// The address's own refusals first: core is asked only about an
+	// address that may be given.
+	if err := addresses.Validate(address); err != nil {
+		return err
+	}
+	if owner.String() == addresses.ErasedOwner {
+		return addresses.ErrNotAMember.WithParams(map[string]any{"reason": addresses.ReasonAccountGone})
+	}
+	m, err := membership.Check(c.Context(), h.members, owner.String())
+	if err != nil {
+		// The line names nobody: core's errors carry a status and a code.
+		log.Warn().Str("event", "address_membership_unavailable").Str("error", err.Error()).
+			Msg("core could not say whether the person is a Member; nothing was assigned")
+		return membership.Unavailable(err)
+	}
+	a, err := h.store.AssignMember(c.Context(), who, address, owner.String(), m, h.now())
 	if err != nil {
 		return err
 	}
 	noStore(c)
 	return c.Status(fiber.StatusCreated).JSON(a)
+}
+
+// AnswerRequest is YK's answer to a release question.
+type AnswerRequest struct {
+	Answer string `json:"answer" enums:"release,keep"`
+}
+
+// AnswerReleaseQuestion godoc
+//
+//	@Summary		Answer "X YK'dan çıktı, kulüp adresi bırakılsın mı?"
+//	@Description	Leaving YK does not release an address: the nightly check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).
+//	@Tags			Addresses
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			address	path		string					true	"The club address"	example(kagan.kivanc@yildizskylab.com)
+//	@Param			body	body		handlers.AnswerRequest	true	"The answer"
+//	@Success		200		{object}	addresses.Address
+//	@Failure		400		{object}	apperrors.Problem	"address.invalid, address.bad_answer"
+//	@Failure		401		{object}	apperrors.Problem
+//	@Failure		403		{object}	apperrors.Problem
+//	@Failure		404		{object}	apperrors.Problem	"address.not_found"
+//	@Failure		409		{object}	apperrors.Problem	"address.no_release_question, address.wrong_state"
+//	@Router			/v1/addresses/{address}/release-question [post]
+func (h *Addresses) AnswerReleaseQuestion(c fiber.Ctx) error {
+	var body AnswerRequest
+	if err := json.Unmarshal(c.Body(), &body); err != nil || !slices.Contains(addresses.Answers, body.Answer) {
+		return errBadAnswer
+	}
+	return h.change(c, func(who, address string) (addresses.Address, error) {
+		return h.store.AnswerReleaseQuestion(c.Context(), who, address, body.Answer, h.now())
+	})
 }
 
 // SuggestRequest is the person an address is suggested for.
@@ -228,7 +309,7 @@ func (h *Addresses) Suggest(c fiber.Ctx) error {
 // ConfirmExchange godoc
 //
 //	@Summary		Say the alias is in Exchange
-//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan). Written to the audit log. Needs skymail:manage.
+//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -249,7 +330,7 @@ func (h *Addresses) ConfirmExchange(c fiber.Ctx) error {
 // Release godoc
 //
 //	@Summary		Release an address
-//	@Description	active → released: the person left YK, or YK lets the address go. The alias stays in Exchange; mail to it is unowned ("bırakılmış adres") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.
+//	@Description	active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned ("bırakılmış adres") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's "Benim postalarım" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -361,7 +442,7 @@ func (h *Addresses) ExchangePlan(c fiber.Ctx) error {
 // Mine godoc
 //
 //	@Summary		My club address
-//	@Description	The caller's pending or active address. "Benim postalarım" opens only when it is active. 404 address.not_assigned ("Adresin henüz atanmadı.") when there is none. Needs skymail:use.
+//	@Description	The caller's pending or active address. "Benim postalarım" opens only when it is active. 404 address.not_assigned ("Adresin henüz atanmadı.") when there is none. Any SkyMail token, with a role or none (the address, not a role, opens "Benim postalarım").
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

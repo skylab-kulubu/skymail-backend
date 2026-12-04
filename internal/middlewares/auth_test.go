@@ -121,7 +121,11 @@ func TestAuthenticate(t *testing.T) {
 		{"another client's token", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse, RoleManage), "sky-app")), "/v1/me", 401},
 		{"no azp at all", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse, RoleManage), nil)), "/v1/me", 401},
 		{"SkyMail's own client", token(t, withAzp(claimsFor("ayse", "skymail", RoleUse), "skymail")), "/v1/me", 200},
-		{"no SkyMail role", token(t, claimsFor("other", "skymail", "skynotify:access")), "/v1/me", 403},
+		// No SkyMail role gets in (any Member may have a club address,
+		// ticket 35) and no further than the routes that need none.
+		{"no SkyMail role", token(t, claimsFor("other", "skymail", "skynotify:access")), "/v1/me", 200},
+		{"no SkyMail role, a route that needs one", token(t, claimsFor("other", "skymail", "skynotify:access")), "/v1/team", 403},
+		{"no roles at all", token(t, claimsFor("other", "skymail")), "/v1/team", 403},
 		{"a YK member", token(t, claimsFor("ayse", []any{"account", "skymail"}, RoleUse, RoleManage)), "/v1/me", 200},
 		{"YK reaches the team inbox", token(t, claimsFor("ayse", "skymail", RoleUse, RoleManage)), "/v1/team", 204},
 		{"use alone does not", token(t, claimsFor("ayse", "skymail", RoleUse)), "/v1/team", 403},
@@ -149,6 +153,23 @@ func TestAuthenticateKeepsTheCaller(t *testing.T) {
 	}
 	if caller.Subject != "ayse" || caller.Name != "Ayşe Yılmaz" || strings.Join(caller.Roles, ",") != "skymail:use,skymail:manage" {
 		t.Fatalf("caller %+v", caller)
+	}
+}
+
+// A token without a SkyMail role gets in with no roles: its caller is who
+// they are, and the routes that need a role refuse them.
+func TestAuthenticateWithoutARole(t *testing.T) {
+	kc := keycloak(t, map[string]string{"uye": "Bir Üye"})
+	status, body := call(t, app(kc.URL), "/v1/me", token(t, claimsFor("uye", "skymail", "skynotify:access", "skymail:other")))
+	if status != 200 {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	var caller Caller
+	if err := json.Unmarshal([]byte(body), &caller); err != nil {
+		t.Fatal(err)
+	}
+	if caller.Subject != "uye" || caller.Roles == nil || len(caller.Roles) != 0 || !strings.Contains(body, `"roles":[]`) {
+		t.Fatalf("caller %+v (%s)", caller, body)
 	}
 }
 

@@ -1,10 +1,10 @@
 # skymail-backend
 
-SkyMail'in arka ucu: YK üyelerinin kulüp adresleri (`ad.soyad@yildizskylab.com`) ve ortak `info@` kutusu, `mail.yildizskylab.com` (sandbox `sandbox-mail.`). Karar: e-skylab ADR-0100. Ön yüz: [skymail-frontend](https://github.com/skylab-kulubu/skymail-frontend).
+SkyMail'in arka ucu: kulüp üyelerinin (Member) kulüp adresleri (`ad.soyad@yildizskylab.com`) ve ortak `info@` kutusu, `mail.yildizskylab.com` (sandbox `sandbox-mail.`). Karar: e-skylab ADR-0100. Ön yüz: [skymail-frontend](https://github.com/skylab-kulubu/skymail-frontend).
 
 SkyNotify (bildirim ve toplu posta) ayrı bir üründür; bu servis onun içine girmez. Graph sertifika kodu (`internal/msauth`) skynotify-backend'den kopyadır; dosya başında kaynak commit yazar.
 
-Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür), "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur) ve kişinin kendi kulüp adresinden yeni posta göndermesi (ekler, sınırlar, gönderim sonrası `from` denetimi). Yanıt, tümünü yanıtla ve ilet (bilet 16), taslak ve imza (bilet 17) de var. Ekip kutusu "info@ / Sahipsiz" (bilet 18): okuma, ekip için tek durum, kişiye atama, `info@` adına gönderim ve yanıt, denetim kaydı. Ekip taslakları (`/v1/team/drafts`, bilet 41): bütün YK'nın, revizyon çakışması 409, DK salt okur.
+Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adres eşlemesi (kim hangi kulüp adresini kullanıyor), `info@`'yu dizine alan okuyucu (sınıflama, konuşma, kim neyi görür), "Benim postalarım"ın okuma uçları (liste, konuşma, ileti, ek, durumlar, arama, DK salt okur) ve kişinin kendi kulüp adresinden yeni posta göndermesi (ekler, sınırlar, gönderim sonrası `from` denetimi). Yanıt, tümünü yanıtla ve ilet (bilet 16), taslak ve imza (bilet 17) de var. Ekip kutusu "info@ / Sahipsiz" (bilet 18): okuma, ekip için tek durum, kişiye atama, `info@` adına gönderim ve yanıt, denetim kaydı. Ekip taslakları (`/v1/team/drafts`, bilet 41): bütün YK'nın, revizyon çakışması 409, DK salt okur. Kulüp e-postası kararı (bilet 35): adres her Member'a verilir, "Benim postalarım"ı rol değil etkin adres açar, gece üyelik denetimi, YK'dan çıkış sorusu, atama/bırakma bildirimi (SkyNotify), hesap silmenin adres kısmı.
 
 ## Uçlar
 
@@ -13,15 +13,16 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 | `GET /healthz` | Canlılık: süreç cevap verdikçe 204. Başka hiçbir şeye sormaz. |
 | `GET /readyz` | Hazırlık: görev kapanmıyor ve veritabanı cevap veriyorsa 204, değilse 503. Konteynerin sağlık denetimi (`skymail-backend healthcheck`) bunu sorar. |
 | `GET /v1/metrics` | Prometheus metni (`skymail_up`, `skymail_ready`, okuyucunun `skymail_reader_*` sayaçları). Yalnız Docker ağından: dış girişten gelen istek (`X-Forwarded-*`, `Forwarded`, `X-Real-IP` başlığı) 404 alır. |
-| `GET /v1/me` | Çağıran: Keycloak `sub`, ad ve SkyMail rolleri. |
-| `GET /v1/me/address` | Çağıranın `pending` ya da `active` adresi; yoksa 404 `address.not_assigned` ("Adresin henüz atanmadı."). `skymail:use`. |
-| `GET /v1/addresses?state=pending,active` | Bütün adresler (durum süzgeci isteğe bağlı), adrese göre sıralı. `skymail:manage` ya da `skymail:read` (DK salt okur). |
-| `POST /v1/addresses` | Adres ata: `{"address", "owner_sub"}`. `skymail:manage`. |
+| `GET /v1/me` | Çağıran: Keycloak `sub`, ad ve SkyMail rolleri (rolsüz Member için `[]`). |
+| `GET /v1/me/address` | Çağıranın `pending` ya da `active` adresi; yoksa 404 `address.not_assigned` ("Adresin henüz atanmadı."). Rol gerekmez. |
+| `GET /v1/addresses?state=pending,active&in_yk=false&release_question=open` | Bütün adresler, adrese göre sıralı; sahibi için core'un son sözü (`in_yk`, `owner_erasing`, `owner_checked_at`) ve açık soru (`release_question`). Süzgeçler isteğe bağlı: durum, "YK'da değil" (`in_yk=false`), "Karar bekleyen" (`release_question=open`). `skymail:manage` ya da `skymail:read` (DK salt okur). |
+| `POST /v1/addresses` | Adres ata: `{"address", "owner_sub"}`. Sahip Member olmalı (core'dan); değilse 422 `address.not_a_member`, core yanıt vermezse 503 `address.membership_unavailable`. `skymail:manage`. |
 | `POST /v1/addresses/suggestions` | Ad ve soyaddan adres önerisi, her biri boş mu: `{"given_name", "family_name", "owner_sub"?}`. Adlar URL'de değil gövdede. `skymail:manage`. |
 | `POST /v1/addresses/{address}/confirm-exchange` | `pending` → `active`: takma ad Exchange'te. `skymail:manage`. |
 | `POST /v1/addresses/{address}/release` | `active` → `released` (12 ay karantina). `skymail:manage`. |
 | `POST /v1/addresses/{address}/request-removal` | `released`/`available` adresin takma adının Exchange'ten kaldırılmasını iste. `skymail:manage`. |
 | `POST /v1/addresses/{address}/confirm-removed` | Kaldırma istenmiş adres → `removed`. `skymail:manage`. |
+| `POST /v1/addresses/{address}/release-question` | "X YK'dan çıktı, kulüp adresi bırakılsın mı?" sorusunun yanıtı: `{"answer": "release"\|"keep"}`. `skymail:manage` (DK görür, yanıtlayamaz). |
 | `DELETE /v1/addresses/{address}` | `pending` atamayı geri al. Yeni adres silinir (karantina yok); `released`/`available`/`removed`'dan yeniden atanmış adres önceki hâline döner, karantina ve kaldırma isteği dahil. `skymail:manage`. |
 | `GET /v1/addresses/exchange-plan` | Takma ad sihirbazının girdisi: eklenecek (`pending`) ve kaldırılacak (kaldırması istenmiş) adresler, `generated_at` ile. `skymail:manage` ya da `skymail:read`. |
 | `GET /v1/me/threads?view=…` | "Benim postalarım"daki konuşmalar, en yenisi önce, sayfalı. Görünüm `inbox` (varsayılan), `starred`, `sent`, `drafts` (boş: taslaklar `GET /v1/me/drafts`), `archive`, `junk`, `trash`; süzgeçler `unread`, `starred`, `has_attachments`, `from`, `to`, `after`, `before`, `page`, `page_size`. Etkin adres gerekir. |
@@ -53,13 +54,16 @@ Bu sürümde: sağlık uçları, metrik, API belgesi, Keycloak ile `/v1/me`, adr
 
 ### Kimlik
 
-Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın userinfo ucu kabul etmeli (canlı ve realm'in), `aud`'u `skymail` istemcisini adlandırmalı (yoksa 401), token'ın `azp`'si `skymail` olmalı (başka istemcinin token'ı 401) ve en az bir SkyMail rolü taşımalı (yoksa 403):
+Her `/v1` isteği `Authorization: Bearer <token>` taşır. Token'ı Keycloak'ın userinfo ucu kabul etmeli (canlı ve realm'in), `aud`'u `skymail` istemcisini adlandırmalı (yoksa 401) ve token'ın `azp`'si `skymail` olmalı (başka istemcinin token'ı 401). SkyMail rolü gerekmez (bilet 35: her Member adres alabilir; `skymail` istemcisinin audience'ı herkesin token'ında): rolsüz token girer, ama yalnız kendisine ait olanı görür. Her uç kendi koşulunu ayrıca sorar:
 
-| Rol | Kim | Ne açar |
+| Ne | Kim | Ne açar |
 |---|---|---|
-| `skymail:use` | YK | Benim postalarım |
+| etkin kulüp adresi | adresi `active` olan herkes, rolü olsun olmasın | Benim postalarım (`/v1/me/…`); her istekte bakılır, adres bırakılınca token'ı beklemeden kapanır |
 | `skymail:manage` | bütün YK | info@ / Sahipsiz, adresler |
 | `skymail:read` | DK | her şeyi salt okur |
+| `skymail:use` | YK | tek başına bir şey açmaz (bilet 35'ten beri); `/v1/me`'de listelenir |
+
+`/v1/me` ve `/v1/me/address` dışındaki her uç rol ya da etkin adres ister; rolsüz ve adressiz token bunların hepsinde 403 alır (`TestEveryRouteNeedsARoleOrAnAddress` bütün rotaları dener).
 
 ### Adres eşlemesi
 
@@ -69,15 +73,26 @@ Kulüp adresi `ad.soyad@yildizskylab.com`, `info@`'nun Exchange takma adıdır (
 |---|---|---|
 | `pending` | YK atadı, Exchange'te yok | yeni ya da `removed` adres atanınca; kaldırması istenmiş `released`/`available` adres atanınca |
 | `active` | takma ad Exchange'te | `confirm-exchange`; `released`/`available` adres atanınca doğrudan (takma ad Exchange'te duruyor) |
-| `released` | kişi YK'dan çıktı ya da YK bıraktı; takma ad Exchange'te kalır, gelen posta sahipsiz, 12 ay (`quarantine_until`) yalnız aynı kişi geri alabilir | `release` |
+| `released` | YK bıraktı, kişi üyelikten (`UYELER`) çıktı ya da hesabı yok/silindi; takma ad Exchange'te kalır, gelen posta sahipsiz, 12 ay (`quarantine_until`) yalnız aynı kişi geri alabilir. YK'dan çıkış tek başına bırakmaz | `release`, soru yanıtı `release`, gece üyelik denetimi, hesap silme |
 | `available` | karantina bitti; herkese atanabilir | gece işi (her saat koşar, `EndQuarantines`) |
 | `removed` | takma ad Exchange'ten kaldırıldı; posta geri döner. Süren karantina korunur | `request-removal` → sihirbaz → `confirm-removed` |
 
 Karantinadaki adres başkasına 409 `address.quarantined` (`params.quarantine_until`); kullanılan adres 409 `address.taken`; kişinin zaten adresi varsa 409 `address.owner_has_address`; adımın durumu tutmuyorsa 409 `address.wrong_state` (`params.state`).
 
-Her değişiklik aynı işlemde `audit_log`'a yazılır: kim (`actor_sub`; gece işi için boş), ne (`address.assigned`, `address.exchange_confirmed`, `address.released`, `address.removal_requested`, `address.removed`, `address.cancelled`, `address.quarantine_ended`), hangi adres, ayrıntı (sahip, önceki durum, karantina sonu). Saklama 3 yıl (SPEC §10; silme işi ayrı bilet).
+Her değişiklik aynı işlemde `audit_log`'a yazılır: kim (`actor_sub`; gece işi için boş), ne (`address.assigned`, `address.exchange_confirmed`, `address.released` (ayrıntıda `reason`: `yk`, `release_question`, `not_a_member`, `account_gone`, `account_erased`), `address.removal_requested`, `address.removed`, `address.cancelled`, `address.quarantine_ended`, `address.release_question_opened`, `address.release_question_answered`, `address.release_question_closed`, `address.owner_erasing`, `address.owner_erased`), hangi adres, ayrıntı (sahip, önceki durum, karantina sonu). Saklama 3 yıl (SPEC §10; silme işi ayrı bilet).
 
-YK'da olmayan kişiye atama denetimi ve adresi olmayan YK üyeleri core'dan gelir (bilet 11); gece YK'dan çıkış denetimi bilet 20.
+### Üyelik, YK'dan çıkış sorusu, bildirim, hesap silme (bilet 35)
+
+Kulüp e-postası kararı (ADR-0100'ün 2026-12-03 eki; tasarım K1, K2, K12, K13, K16). Kod: `internal/membership` (core'a soru, gece işi), `internal/addresses` (`membership.go`, `transitions.go`, `erasure.go`), `internal/notices` (SkyNotify), göç `20261204090000_membership`.
+
+- **Atama uygunluğu:** `POST /v1/addresses` sahibi o an core'a sorar (`POST /v1/members/resolve`, core'un `members:read`'i, `skymail-service` token'ı; core `docs/club-members.md`). Atanır: hesabı var, silinmekte değil, Member (`UYELER` ağacı), girişi açık; YK üyeliği koşul değil. Değilse 422 `address.not_a_member`, `params.reason`: `account_gone`, `erasing`, `not_a_member`, `disabled`. core yanıt vermezse, reddederse ya da `CORE_URL` yoksa hiçbir şey atanmaz: 503 `address.membership_unavailable` (`Retry-After` core'unki, yoksa 30). Silinmiş kullanıcı yer tutucusu (`00000000-0000-4000-8000-000000000000`) kimseye adres almaz. core'un o anki `yk` cevabı satırda kalır (`in_yk`, `owner_checked_at`).
+- **Gece üyelik denetimi:** her görev 15 dakikada bir bakar; günde bir kez, İstanbul 04:00'ten sonra ilk fırsatta (`job_runs`, danışma kilidiyle tek görev) bütün `active` sahipler core'a 100'erli sorulur. Önce herkesin cevabı alınır; core bir sayfada bile yanıt vermezse hiçbir şey değişmez ve 15 dakika sonra yeniden denenir. Sonra her adres, satırı kilitlenerek: hesap yok (`found:false`) → `released` (bildirim yok); silinmekte (`erasing`) → dokunulmaz, `owner_erasing` işaretlenir (Erasure bırakır); girişi kapalı (`enabled:false`) → hiçbir şeye dokunulmaz, `in_yk` da güncellenmez; Member değil → `released` ve bildirim; Member → `in_yk` güncellenir. Günlük satırı yalnız sayılar.
+- **YK'dan çıkış sorusu:** `in_yk` true iken core false derse (kişi YK'dan çıktı) YK'ya soru açılır (`release_questions`; kişi ve adres başına tek açık soru). Adresler listesinde `release_question` (`id`, `opened_at`), süzgeç `release_question=open`; `in_yk=false` "YK'da değil". Yanıt `POST /v1/addresses/{address}/release-question` (`skymail:manage`): `release` → `released` (12 ay, bildirim); `keep` → soru kapanır, adres etkin kalır; kişi YK'ya dönüp yeniden çıkana dek yeniden sorulmaz. Yanıtsız soru açık kalır, adres etkin kalır (süre sınırı yok). Kişi YK'ya dönerse SkyMail kapatır (`returned_to_yk`); adres başka yoldan bırakılırsa (YK, üyelikten çıkış, hesap silme) kapanır (`address_released`). Atamadan önce bilinmeyen `in_yk` (null) çıkış sayılmaz. Açılış, yanıt ve kapanış denetim kaydına. YK'nın günlük özetindeki sayı bilet 19'la.
+- **Bildirim:** adres `active` olunca (confirm-exchange ya da `released`/`available`'dan doğrudan) ve `released` olunca kişinin Primary'sine SkyNotify Bildirimi (`POST /v1/notifications`, `skymail-service` ve `skynotify:notifications:send`; tür `skymail.club-address-added` / `skymail.club-address-removed`, değişken yalnız `Address`, şablonları SkyNotify'ın Template seed'i yazar). Geçişle aynı işlemde `address_notices`'a yazılır, işçi 30 sn'de bir gönderir. `Idempotency-Key` = `skymail:<adres>:<geçiş>:<dönem>` (dönem: açılan/kapanan `address_periods` satırı): geçiş başına tek bildirim, yeniden denemede çift gönderim yok. Başarısızsa (SkyNotify ya da Keycloak düşük, tür henüz tohumlanmamış, rol yok) 1 dk'dan 1 saate büyüyen aralıkla yeniden denenir; 400 ya da başka istekle kullanılmış anahtar bırakılır; 72 saatte gitmeyen bırakılır. Bir kişinin bildirimleri sırayla gider. Bildirim ne olursa olsun adres işlemi geri alınmaz. Hesabı olmayan ya da silinen kişiye gönderilmez.
+- **Hesap silme (adres kısmı):** `addresses.Store.EraseOwner` / `EraseOwnerTx` (bilet 20'nin Erasure komutu çağırır): `active` adres `released` (bildirimsiz, açık soru kapanır), `pending` adres geri alınır (DELETE gibi), kişiyi sahip olarak anan her satır (ve bekleyen satırın `previous`'u, soruları) Silinmiş kullanıcı yer tutucusuna çevrilir: kişi karantinadaki adresi geri alamaz. Bildirim satırları silinir. Yazdığı denetim satırları kişiyi anmaz. Onay Keycloak eşitlemesini beklemez (bilet 32 gelince `want = null` aynı yerde). `address_periods.owner_sub`, erişim, taslak, imza ve öbür sütunlar bilet 20'nin.
+- **Taslaklar (karar bekliyor, varsayılan):** adres bırakılınca kişinin taslakları **silinmez**; etkin adresi yokken göremez ve gönderemez, aynı kişiye yeniden adres atanınca yeniden görünür; hesap silmede silinir (bilet 20). Karar tek yerde: `internal/addresses/transitions.go` `releaseDrafts`. "Bırakmada sil" kararı o fonksiyonun değişikliğidir (kişinin taslak satırları ve Graph kopyaları, gitmiş olabilecekler hariç).
+
+Adresi olmayan YK üyelerinin listesi (core `GET /v1/members/yk`) henüz kullanılmıyor.
 
 Hatalar `application/problem+json` (RFC 9457, ADR-0010): `type`, `title`, `status`, `detail`, `instance` ve uzantı olarak `code`, `message`, `params`.
 
@@ -229,9 +244,10 @@ SPEC §6.4, §8, bilet 18; `internal/handlers/team.go`, `internal/handlers/team_
 | `SKYMAIL_SEND_MAILBOX_RECIPIENTS_PER_DAY` | | `8000` | Kutudan herhangi 24 saatte alıcı, kulüp içi dahil (1–10 000; Exchange'in kutu başına alıcı oranı sınırı 10 000, Outlook'tan info@ gönderimi de oraya sayılır). Dış alıcı sınırı bundan büyük olamaz. |
 | `SKYMAIL_SEND_MAILBOX_EXTERNAL_RECIPIENTS_PER_DAY` | | `800` | Kutudan herhangi 24 saatte `yildizskylab.com` dışı alıcı (1–10 000). Kiracının TERRL'i 10 000 ve SkyNotify'la ortak (`SKYNOTIFY_DAILY_RECIPIENT_BUDGET` 9 000): ikisinin toplamı 10 000'in altında kalmalı. |
 | `SKYMAIL_SEND_MAILBOX_MB_PER_5_MINUTES` | | `120` | Kutudan herhangi 5 dakikada Graph'a giden gövde ve ek, MB (3 MB altı ek base64: ×4/3; 34–140; Graph kutu başına 150, sayılmayan JSON ve Outlook için 10 MB pay). |
-| `CORE_URL` | | | core'un Docker ağındaki adresi: core'un Dokploy Swarm servis adı ve `PORT`'u (varsayılan 8080), `http://<core Swarm servis adı>:8080` (production `sky-lab-production-core-8qn0in`, sandbox `sky-lab-sandbox-core-ljnbrl`). DK'nın Kişiler listesindeki adlar core'dan (`POST /v1/members/resolve`, core'un `members:read`'i; core `docs/club-members.md`): 10 dk bellekte, core yanıt vermezse ya da 429/503'te (`Retry-After` kadar core'a gidilmez) liste adsız gelir. Yoksa adlar hiç sorulmaz. |
+| `CORE_URL` | adres atamak için | | core'un Docker ağındaki adresi: core'un Dokploy Swarm servis adı ve `PORT`'u (varsayılan 8080), `http://<core Swarm servis adı>:8080` (production `sky-lab-production-core-8qn0in`, sandbox `sky-lab-sandbox-core-ljnbrl`). core'a `POST /v1/members/resolve` sorulur (core'un `members:read`'i; core `docs/club-members.md`): atamada sahip Member mı (önbelleksiz), gece üyelik denetimi ve DK'nın Kişiler listesindeki adlar (10 dk bellekte, core yanıt vermezse ya da 429/503'te `Retry-After` kadar core'a gidilmez, liste adsız gelir). Yoksa adres atanmaz (503), gece denetimi koşmaz, adlar sorulmaz. |
+| `SKYNOTIFY_URL` | | | SkyNotify arka ucunun Docker ağındaki adresi (`http://<skynotify-backend Swarm servis adı>:<port>`). Adres atama/bırakma bildirimleri buraya (`POST /v1/notifications`). Yoksa bildirimler `address_notices`'ta bekler (72 saati geçen gönderilmez). |
 | `KEYCLOAK_SERVICE_CLIENT_ID` | | `skymail-service` | SkyMail'in servis hesabı (client credentials); token'ı `KEYCLOAK_REALM_URL`'nin token ucundan, süresinden 30 sn önceye dek saklanır. |
-| `KEYCLOAK_SERVICE_CLIENT_SECRET` | `CORE_URL` varken | | Servis hesabının sırrı (Dokploy'da OpenBao referansı). Ortam değişkeni deploy'da gelir: rotator `skymail-service`'in sırrını döndürünce skymail-backend yeniden deploy edilmeli (ADR-0050). Hata iletisi değeri anmaz. |
+| `KEYCLOAK_SERVICE_CLIENT_SECRET` | `CORE_URL` ya da `SKYNOTIFY_URL` varken | | Servis hesabının sırrı (Dokploy'da OpenBao referansı). Ortam değişkeni deploy'da gelir: rotator `skymail-service`'in sırrını döndürünce skymail-backend yeniden deploy edilmeli (ADR-0050). Hata iletisi değeri anmaz. |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri ve gönderim de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 
 ## Yerelde çalıştırma

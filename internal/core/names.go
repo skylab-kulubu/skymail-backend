@@ -80,33 +80,50 @@ func FromEnv(value func(string) string, realmURL string, opts ...Option) (*Names
 	if strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_SECRET")) == "" {
 		return nil, errors.New("CORE_URL needs KEYCLOAK_SERVICE_CLIENT_SECRET (skymail-service's secret)")
 	}
-	clientID := strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_ID"))
-	if clientID == "" {
-		clientID = DefaultServiceClientID
-	}
 	n := &Names{now: time.Now, logger: zerolog.Nop(), kept: map[string]kept{}}
 	for _, opt := range opts {
 		opt(n)
 	}
-	httpClient := &http.Client{
-		Timeout: 10 * time.Second,
-		// A redirect is not followed: the secret (token form) and the
-		// token (core) go to the configured address only.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	httpClient := NoRedirects(10 * time.Second)
 	n.client = &Client{
-		base: base,
-		http: httpClient,
-		tokens: &Tokens{
-			TokenURL: strings.TrimRight(realmURL, "/") + "/protocol/openid-connect/token",
-			ClientID: clientID,
-			Secret:   func() string { return strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_SECRET")) },
-			HTTP:     httpClient,
-			Now:      n.now,
-		},
+		base:   base,
+		http:   httpClient,
+		tokens: ServiceTokens(value, realmURL, httpClient, n.now),
 	}
 	return n, nil
 }
+
+// NoRedirects is an HTTP client that answers within timeout and follows no
+// redirect: the secret (token form) and the token go to the configured
+// address only.
+func NoRedirects(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// ServiceTokens is the token source of KEYCLOAK_SERVICE_CLIENT_ID
+// (skymail-service) at the realm at realmURL; value reads a setting
+// (config.Value), the secret for every token.
+func ServiceTokens(value func(string) string, realmURL string, httpClient *http.Client, now func() time.Time) *Tokens {
+	clientID := strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_ID"))
+	if clientID == "" {
+		clientID = DefaultServiceClientID
+	}
+	return &Tokens{
+		TokenURL: strings.TrimRight(realmURL, "/") + "/protocol/openid-connect/token",
+		ClientID: clientID,
+		Secret:   func() string { return strings.TrimSpace(value("KEYCLOAK_SERVICE_CLIENT_SECRET")) },
+		HTTP:     httpClient,
+		Now:      now,
+	}
+}
+
+// Client is the client Names asks core with: whether a person is a Member
+// is asked with it too (an assignment, the nightly check), never from what
+// Names keeps.
+func (n *Names) Client() *Client { return n.client }
 
 // Of are the names of subs core gives (a Member or YK it is not erasing),
 // by subject. It never fails: when core cannot be asked, is being left

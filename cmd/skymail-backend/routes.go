@@ -93,6 +93,9 @@ func newApp(deps appDeps) *fiber.App {
 	// guard answers 404 to anything that came through the ingress.
 	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics))
 
+	// Every /v1 route needs a SkyMail token; a role or none (ticket 35:
+	// any Member may have an address). Each route below says what it needs
+	// on top: a role (RequireAnyRole), or the caller's active address (Own).
 	v1 := app.Group("/v1", deps.Auth.Authenticate)
 	v1.Get("/me", me)
 	if h := deps.Addresses; h != nil {
@@ -108,7 +111,11 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/addresses/:address/release", manage, h.Release)
 		v1.Post("/addresses/:address/request-removal", manage, h.RequestRemoval)
 		v1.Post("/addresses/:address/confirm-removed", manage, h.ConfirmRemoved)
-		v1.Get("/me/address", middlewares.RequireAnyRole(middlewares.RoleUse), h.Mine)
+		// Leaving YK does not release an address: YK answers (ticket 35).
+		v1.Post("/addresses/:address/release-question", manage, h.AnswerReleaseQuestion)
+		// The caller's own address: any SkyMail token, a role or none (any
+		// Member may have one).
+		v1.Get("/me/address", h.Mine)
 	}
 	if h := deps.Mail; h != nil {
 		// "Benim postalarım": the caller's active club address opens it
@@ -334,7 +341,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 // me godoc
 //
 //	@Summary		Who am I
-//	@Description	The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read).
+//	@Description	The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read; none for a Member outside YK and DK, whose club address alone opens "Benim postalarım").
 //	@Tags			Me
 //	@Produce		json
 //	@Security		BearerAuth
