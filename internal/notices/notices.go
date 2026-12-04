@@ -18,6 +18,7 @@ package notices
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -260,15 +262,22 @@ type Sender interface {
 
 // Worker sends the queued notices.
 type Worker struct {
-	db     *pgxpool.Pool
-	sender Sender
-	now    func() time.Time
-	logger zerolog.Logger
+	db      *pgxpool.Pool
+	sender  Sender
+	now     func() time.Time
+	logger  zerolog.Logger
+	metrics *Metrics
 }
 
 // NewWorker sends db's notices with sender; now is the clock.
 func NewWorker(db *pgxpool.Pool, sender Sender, now func() time.Time, logger zerolog.Logger) *Worker {
 	return &Worker{db: db, sender: sender, now: now, logger: logger}
+}
+
+// WithMetrics counts the notices w gives up on m (nil: none).
+func (w *Worker) WithMetrics(m *Metrics) *Worker {
+	w.metrics = m
+	return w
 }
 
 // Run sends due notices now and every interval until ctx ends.
@@ -336,6 +345,8 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 	if err != nil {
 		return result, err
 	}
+	// UPDATE … RETURNING keeps no order: the oldest queued goes first.
+	slices.SortFunc(notices, func(a, b Notice) int { return cmp.Compare(a.ID, b.ID) })
 	for _, n := range notices {
 		giveUpAfter := GiveUpAfter
 		if isMail(n.Kind) {
@@ -343,9 +354,12 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 		}
 		if now.Sub(n.CreatedAt) > giveUpAfter {
 			result.GivenUp++
-			if err := w.giveUp(ctx, n, "expired", now); err != nil {
+			if err := w.giveUp(ctx, n, ReasonExpired, now); err != nil {
 				return result, err
 			}
+			w.metrics.gaveUp(n.Kind, ReasonExpired)
+			w.logger.Error().Str("event", "address_notice_given_up").Str("kind", n.Kind).Str("reason", ReasonExpired).
+				Msg("a notice was not sent in time; it is given up")
 			continue
 		}
 		// The person's account erasure deletes their notices, and may have
@@ -379,6 +393,7 @@ func (w *Worker) Process(ctx context.Context) (Result, error) {
 			if err := w.giveUp(ctx, n, err.Error(), w.now()); err != nil {
 				return result, err
 			}
+			w.metrics.gaveUp(n.Kind, ReasonRefused)
 		default:
 			result.Failed++
 			wait := firstBackoff << min(n.Attempts-1, 6)

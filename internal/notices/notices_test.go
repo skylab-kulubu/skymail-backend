@@ -164,7 +164,14 @@ func TestWorker(t *testing.T) {
 		}
 		return ""
 	}, f.server.URL+"/realms/e-skylab", core.NoRedirects(5*time.Second), now)
-	worker := notices.NewWorker(db.Pool, notices.NewClient(f.server.URL, tokens, core.NoRedirects(5*time.Second)), now, zerolog.Nop())
+	metrics := notices.NewMetrics(db.Pool, now, true)
+	worker := notices.NewWorker(db.Pool, notices.NewClient(f.server.URL, tokens, core.NoRedirects(5*time.Second)), now, zerolog.Nop()).
+		WithMetrics(metrics)
+	scrape := func() string {
+		var b strings.Builder
+		metrics.Write(ctx, &b)
+		return b.String()
+	}
 	member := addresses.Membership{Found: true, Member: true, Enabled: true}
 	const (
 		ayse  = "22222222-2222-4222-8222-222222222222"
@@ -272,6 +279,52 @@ func TestWorker(t *testing.T) {
 		_ = db.Pool.QueryRow(ctx, `SELECT count(*) FROM address_notices WHERE given_up_at IS NOT NULL`).Scan(&givenUp)
 		if givenUp != 2 {
 			t.Fatalf("given up %d", givenUp)
+		}
+		// Each give-up is counted by kind and reason (RabbitMQ audit S8).
+		text := scrape()
+		for _, line := range []string{
+			`skymail_outbox_given_up_total{outbox="address_notices",kind="active",reason="refused"} 1`,
+			`skymail_outbox_given_up_total{outbox="address_notices",kind="active",reason="expired"} 1`,
+			`skymail_outbox_given_up_total{outbox="address_notices",kind="released",reason="expired"} 0`,
+			`skymail_outbox_given_up_total{outbox="address_notices",kind="mail_digest",reason="refused"} 0`,
+			`skymail_outbox_pending{outbox="address_notices",kind="active"} 0`,
+			`skymail_outbox_oldest_pending_seconds{outbox="address_notices",kind="active"} 0`,
+		} {
+			if !strings.Contains(text, line+"\n") {
+				t.Fatalf("no %s in\n%s", line, text)
+			}
+		}
+	})
+
+	t.Run("a notice waiting is on the metrics with its age, before it is given up", func(t *testing.T) {
+		const owner = "99999999-9999-4999-8999-999999999999"
+		activate("bekleyen.yas@yildizskylab.com", owner)
+		f.answer("503 notification.directory_unavailable")
+		process(t, notices.Result{Failed: 1})
+		clock = clock.Add(2 * time.Hour)
+		text := scrape()
+		for _, line := range []string{
+			`skymail_outbox_pending{outbox="address_notices",kind="active"} 1`,
+			`skymail_outbox_oldest_pending_seconds{outbox="address_notices",kind="active"} 7200`,
+			`skymail_outbox_pending{outbox="address_notices",kind="released"} 0`,
+		} {
+			if !strings.Contains(text, line+"\n") {
+				t.Fatalf("no %s in\n%s", line, text)
+			}
+		}
+		// Counts only: no address, no person.
+		if strings.Contains(text, "@") || strings.Contains(text, owner) {
+			t.Fatalf("a person on the metrics:\n%s", text)
+		}
+		// Without SKYNOTIFY_URL nothing sends: the age is no alarm.
+		var idle strings.Builder
+		notices.NewMetrics(db.Pool, now, false).Write(ctx, &idle)
+		if strings.Contains(idle.String(), "oldest_pending") || !strings.Contains(idle.String(), `skymail_outbox_pending{outbox="address_notices",kind="active"} 1`) {
+			t.Fatalf("not sending:\n%s", idle.String())
+		}
+		process(t, notices.Result{Sent: 1})
+		if text := scrape(); !strings.Contains(text, `skymail_outbox_pending{outbox="address_notices",kind="active"} 0`+"\n") {
+			t.Fatalf("sent, still pending:\n%s", text)
 		}
 	})
 

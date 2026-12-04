@@ -177,8 +177,10 @@ func main() {
 		go membership.NewJob(db, addressStore, members, time.Now, log.Logger, membershipConfig, membershipMetrics).Run(stop, membership.TickInterval)
 	}
 	// The person is told when their address becomes active or is released.
+	// The queue's age and every notice given up are on /v1/metrics.
+	noticeMetrics := notices.NewMetrics(db, time.Now, notifier != nil)
 	if notifier != nil {
-		go notices.NewWorker(db, notifier, time.Now, log.Logger).Run(stop, notices.Interval)
+		go notices.NewWorker(db, notifier, time.Now, log.Logger).WithMetrics(noticeMetrics).Run(stop, notices.Interval)
 	}
 	// The active address is the owner's Club e-mail on their account
 	// (ticket 32): on writes the outbox every 30 s and reconciles every
@@ -230,6 +232,7 @@ func main() {
 		SendMetrics:       sendMetrics,
 		MembershipMetrics: membershipMetrics,
 		ClubEmailMetrics:  clubEmailMetrics,
+		NoticeMetrics:     noticeMetrics,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
