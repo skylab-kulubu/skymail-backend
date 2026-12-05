@@ -655,6 +655,75 @@ func TestMailRoutes(t *testing.T) {
 		f.status("GET", person("not-a-uuid", "/threads"), subDK, "", 404, "mail.person_not_found")
 	})
 
+	t.Run("DK's reading is shown to YK and DK, nothing else of the log", func(t *testing.T) {
+		f.t = t
+		// A line that is not DK reading (an address given) is never shown.
+		const path = "/v1/audit/mail-access"
+		f.status("GET", path, "", "", 401, "")
+		f.status("GET", path, subUse, "", 403, "server.forbidden")
+		f.status("GET", path, subNoRole, "", 403, "server.forbidden")
+		f.status("GET", path+"?page_size=101", subYK, "", 400, "mail.bad_query")
+		f.status("GET", path+"?page=0", subDK, "", 400, "mail.bad_query")
+		var all mail.AccessPage
+		for _, sub := range []string{subYK, subDK} {
+			f.json(path+"?page_size=100", sub, &all)
+			if all.HasMore || len(all.Items) == 0 {
+				t.Fatalf("as %s: %+v", sub, all)
+			}
+		}
+		actions := map[string]bool{}
+		for i, a := range all.Items {
+			actions[a.Action] = true
+			if a.ActorSub != subDK || !strings.HasPrefix(a.Action, "mail.") || a.Action == mail.AuditAssigned {
+				t.Fatalf("line %d: %+v", i, a)
+			}
+			if _, ok := a.Details["view"]; ok {
+				t.Fatalf("line %d keeps the view in details: %+v", i, a)
+			}
+			if i > 0 && all.Items[i-1].At.Before(a.At) {
+				t.Fatalf("not newest first at %d", i)
+			}
+		}
+		for _, want := range []string{"mail.message_opened", "mail.thread_opened", "mail.attachment_opened", "mail.remote_image_opened", "mail.threads_listed", "mail.searched"} {
+			if !actions[want] {
+				t.Errorf("no %s line in %+v", want, actions)
+			}
+		}
+		// Who read whose, by name; what was opened, by id.
+		var opened *mail.Access
+		for i := range all.Items {
+			if a := all.Items[i]; a.Action == "mail.message_opened" && a.MessageID != nil && *a.MessageID == f.m4 {
+				opened = &all.Items[i]
+			}
+		}
+		if opened == nil || opened.Box != "person" || opened.PersonSub != subUse || opened.PersonName != "Ayşe Yılmaz" || opened.ThreadID != nil {
+			t.Fatalf("message opened: %+v", opened)
+		}
+		var searched *mail.Access
+		for i := range all.Items {
+			if a := all.Items[i]; a.Action == "mail.searched" {
+				searched = &all.Items[i]
+			}
+		}
+		if searched == nil || searched.Details["q"] != "sponsor" || searched.MessageID != nil {
+			t.Fatalf("search: %+v", searched)
+		}
+		// DK's reading of the team box is a line too; YK's is not.
+		f.json("/v1/team/threads?view=open", subYK, &json.RawMessage{})
+		f.json("/v1/team/threads?view=open", subDK, &json.RawMessage{})
+		var first mail.AccessPage
+		f.json(path+"?page_size=1", subYK, &first)
+		if len(first.Items) != 1 || !first.HasMore || first.Items[0].Box != "team" || first.Items[0].PersonSub != "" ||
+			first.Items[0].Action != "mail.threads_listed" || first.Items[0].ActorSub != subDK {
+			t.Fatalf("team line: %+v", first)
+		}
+		var second mail.AccessPage
+		f.json(path+"?page_size=1&page=2", subYK, &second)
+		if len(second.Items) != 1 || second.Items[0].ID == first.Items[0].ID {
+			t.Fatalf("second page: %+v", second)
+		}
+	})
+
 	t.Run("core not answering: DK's list of people still comes, without names", func(t *testing.T) {
 		f.t = t
 		env := map[string]string{"CORE_URL": "http://127.0.0.1:1", "KEYCLOAK_SERVICE_CLIENT_SECRET": "x"}
