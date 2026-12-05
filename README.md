@@ -175,7 +175,7 @@ flowchart LR
 |---|---|---|
 | skymail-frontend | gelen | Bütün `/v1` uçları; kişinin `skymail` istemcisine verilmiş token'ıyla |
 | Keycloak | giden | Token doğrulaması için realm anahtarları (JWKS, önbellekte; istek başına çağrı yok); `skymail-service` servis hesabının token'ı; Kulüp e-postası için e-skylab-keycloak'ın `sky-club-email` ucu (`club-email:write`) |
-| core-backend | giden | `POST /v1/members/resolve` (core'un `members:read`'i): atamada ve saatlik denetimde sahip Member mı, DK listesindeki adlar |
+| core-backend | giden | `POST /v1/members/resolve` (core'un `members:read`'i): atamada ve saatlik denetimde sahip Member mı, DK listesindeki adlar; `GET /v1/members` (Adres ver araması) ve `GET /v1/members/yk` (adresi olmayan YK) |
 | core-backend | gelen | Hesap silme komutu `PUT /v1/account-erasures/{request_id}` (`core-erasure` servis hesabı, `skymail:account:erase`) |
 | skynotify-backend | giden | `POST /v1/notifications` (`skynotify:notifications:send`): adres eklendi/kaldırıldı, yeni posta, ekip özeti, kutu boyutu |
 | Microsoft Graph | giden | `info@`'nun okunması, gövde ve ekler, taslak ve gönderim, klasör boyutları; `skylab-skymail` uygulama kaydının sertifikasıyla |
@@ -399,7 +399,7 @@ Kulüp e-postası kararı (ADR-0100'ün 2026-12-03 eki; tasarım K1, K2, K12, K1
 - **Hesap silme (adres kısmı):** `addresses.Store.EraseOwner` / `EraseOwnerTx` (bilet 20'nin Erasure komutu çağırır): `active` adres `released` (bildirimsiz, açık soru kapanır), `pending` adres geri alınır (DELETE gibi), kişiyi sahip olarak anan her satır (ve bekleyen satırın `previous`'u, soruları) Silinmiş kullanıcı yer tutucusuna çevrilir: kişi karantinadaki adresi geri alamaz. Bildirim satırları silinir. Yazdığı denetim satırları kişiyi anmaz. Kulüp e-postası eşitlemesinin isteği aynı işlemde boşalır (`want = null`) ve satır "silindi" diye işaretlenir (bilet 32); onay Keycloak eşitlemesini beklemez. Hesabın geri kalanı "Hesap silme (bilet 20)"de.
 - **Taslaklar (karar bekliyor, varsayılan):** taslak adrese değil kişiye bağlıdır (`drafts.owner_sub`). Adres bırakılınca kişinin taslakları **silinmez**; etkin adresi yokken göremez ve gönderemez, kişiye **herhangi bir** adres (aynısı ya da başkası) atanınca yeniden görünür; bırakılan adres karantinadan sonra başkasına verilirse yeni sahip o taslakları hiç görmez; hesap silmede silinir (bilet 20). Karar tek yerde: `internal/addresses/transitions.go` `releaseDrafts`. "Bırakmada sil" kararı o fonksiyonun değişikliğidir (kişinin taslak satırları ve Graph kopyaları, gitmiş olabilecekler hariç).
 
-Adresi olmayan YK üyelerinin listesi (core `GET /v1/members/yk`) henüz kullanılmıyor.
+Adresi olmayan YK üyeleri: `GET /v1/members/yk` (`skymail:manage`) core'un `GET /v1/members/yk`'sini (bütün sayfalar) okur, açık hesapları alır, `pending`/`active` adresi olanları çıkarır, kalanları core'a `POST /v1/members/resolve` ile sorar ve yalnız adres verilebilenleri (üye, açık, silinmiyor; yalnız üst `/YK`'da olan üye değildir) soyada göre Türkçe sırayla döner; biçim `GET /v1/members` ile aynı. Ön yüzde "Adres ver" penceresi arama yazılmadan bu listeyi gösterir. YK üyesinin arama sınırından (dakikada 20) düşer; core yanıt vermezse `503 members.unavailable`.
 
 ### core'un üyelik olayları (RabbitMQ)
 

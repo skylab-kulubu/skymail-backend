@@ -317,7 +317,7 @@ func main() {
 	// list comes without names and the search is 503.
 	addressHandler := handlers.NewAddresses(addressStore, time.Now).WithMembers(members)
 	if names != nil {
-		addressHandler.WithNames(names).WithSearch(names.Client())
+		addressHandler.WithNames(names).WithSearch(names.Client()).WithYK(names.Client())
 	}
 	app := newApp(appDeps{
 		Auth:               middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
