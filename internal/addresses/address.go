@@ -164,7 +164,12 @@ type Address struct {
 	// The Keycloak subject of the person it is (or last was) assigned to;
 	// ErasedOwner (Silinmiş kullanıcı) after that person's account erasure.
 	OwnerSub *string `json:"owner_sub" example:"6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e"`
-	State    string  `json:"state" enums:"pending,active,released,available,removed"`
+	// The owner's name ("Ad Soyad") as core gives it now, on GET
+	// /v1/addresses only: never stored, left out when core gives none (a
+	// person being erased, erased or no longer a Member, or core not
+	// answering).
+	OwnerName string `json:"owner_name,omitempty" example:"Kağan Kıvanç"`
+	State     string `json:"state" enums:"pending,active,released,available,removed"`
 	// The YK member who assigned it last, and when.
 	AssignedBy string    `json:"assigned_by"`
 	AssignedAt time.Time `json:"assigned_at"`
@@ -196,6 +201,11 @@ type Address struct {
 	// adres başka bir hesapta"); null for the other states, and while the
 	// sync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).
 	AccountSync *AccountSync `json:"account_sync"`
+	// The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null
+	// in manual mode, and when it has none): on its way, done, failed for
+	// good with its reason ("Exchange'e eklenemedi: …"; POST
+	// …/exchange-retry), or expired.
+	Exchange *Exchange `json:"exchange"`
 }
 
 // ReleaseQuestion is YK's open question about an active address whose

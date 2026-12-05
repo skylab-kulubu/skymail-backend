@@ -9,7 +9,6 @@ const docTemplate = `{
     "components": {
         "schemas": {
             "addresses.AccountSync": {
-                "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states, and while the\nsync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run).",
                 "properties": {
                     "error_class": {
                         "description": "failed: the class of the last failure: Keycloak's problem code\n(address_taken, address_is_primary, address_is_personal,\ninvalid_address, user_not_found, forbidden, …) or network, timeout,\nserver_error, token. Null otherwise.",
@@ -30,7 +29,8 @@ const docTemplate = `{
             "addresses.Address": {
                 "properties": {
                     "account_sync": {
-                        "$ref": "#/components/schemas/addresses.AccountSync"
+                        "$ref": "#/components/schemas/addresses.AccountSync",
+                        "description": "Active: how far it is written to the owner's account as their Club\ne-mail (the Adresler screen's \"Hesaba yazılıyor\", \"Hesaba yazılamadı:\nadres başka bir hesapta\"); null for the other states, and while the\nsync does not write (SKYMAIL_CLUB_EMAIL_SYNC off or dry-run)."
                     },
                     "address": {
                         "example": "kagan.kivanc@yildizskylab.com",
@@ -42,6 +42,10 @@ const docTemplate = `{
                     "assigned_by": {
                         "description": "The YK member who assigned it last, and when.",
                         "type": "string"
+                    },
+                    "exchange": {
+                        "$ref": "#/components/schemas/addresses.Exchange",
+                        "description": "The address's last Exchange command (EXCHANGE_ALIAS_MODE=auto; null\nin manual mode, and when it has none): on its way, done, failed for\ngood with its reason (\"Exchange'e eklenemedi: …\"; POST\n…/exchange-retry), or expired."
                     },
                     "exchange_confirmed_at": {
                         "description": "When a YK member said the alias was added in Exchange.",
@@ -59,6 +63,11 @@ const docTemplate = `{
                         "description": "Pending or active: core is erasing the owner. The address is kept\nuntil the account deletion releases it.",
                         "type": "boolean"
                     },
+                    "owner_name": {
+                        "description": "The owner's name (\"Ad Soyad\") as core gives it now, on GET\n/v1/addresses only: never stored, left out when core gives none (a\nperson being erased, erased or no longer a Member, or core not\nanswering).",
+                        "example": "Kağan Kıvanç",
+                        "type": "string"
+                    },
                     "owner_sub": {
                         "description": "The Keycloak subject of the person it is (or last was) assigned to;\nErasedOwner (Silinmiş kullanıcı) after that person's account erasure.",
                         "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
@@ -68,7 +77,8 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "release_question": {
-                        "$ref": "#/components/schemas/addresses.ReleaseQuestion"
+                        "$ref": "#/components/schemas/addresses.ReleaseQuestion",
+                        "description": "The open \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\" question; null\nwhen there is none."
                     },
                     "released_at": {
                         "description": "When it was released, and until when nobody else may be given it.",
@@ -98,6 +108,30 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "addresses.Exchange": {
+                "properties": {
+                    "reason": {
+                        "enum": [
+                            "address_in_use",
+                            "primary_address",
+                            "invalid_alias",
+                            "rejected"
+                        ],
+                        "type": "string"
+                    },
+                    "state": {
+                        "enum": [
+                            "pending",
+                            "published",
+                            "succeeded",
+                            "failed",
+                            "expired"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "addresses.ExchangePlan": {
                 "properties": {
                     "add": {
@@ -106,6 +140,15 @@ const docTemplate = `{
                         },
                         "type": "array",
                         "uniqueItems": false
+                    },
+                    "exchange_mode": {
+                        "description": "How the aliases reach Exchange now (EXCHANGE_ALIAS_MODE): manual, YK\nadds and takes them off by hand from this plan and confirms each line;\nauto, the Exchange worker does it and its result takes the step.",
+                        "enum": [
+                            "manual",
+                            "auto"
+                        ],
+                        "example": "manual",
+                        "type": "string"
                     },
                     "generated_at": {
                         "type": "string"
@@ -157,7 +200,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "addresses.ReleaseQuestion": {
-                "description": "The open \"X YK'dan çıktı, kulüp adresi bırakılsın mı?\" question; null\nwhen there is none.",
                 "properties": {
                     "id": {
                         "type": "integer"
@@ -384,6 +426,82 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "handlers.ExchangeCommandRecord": {
+                "properties": {
+                    "address": {
+                        "description": "The club address to add to info@ as an alias or to take off.",
+                        "example": "ad.soyad@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "expires_at": {
+                        "description": "After this the worker does not apply it.",
+                        "type": "string"
+                    },
+                    "id": {
+                        "description": "The command's id: its CloudEvents id on RabbitMQ.",
+                        "format": "uuid",
+                        "type": "string"
+                    },
+                    "operation": {
+                        "description": "add or remove.",
+                        "enum": [
+                            "add",
+                            "remove"
+                        ],
+                        "type": "string"
+                    },
+                    "version": {
+                        "description": "The address's command sequence; the result carries it back.",
+                        "example": 3,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "handlers.Member": {
+                "properties": {
+                    "address": {
+                        "description": "Their pending or active club address, if they have one (a second is\nrefused: 409 address.owner_has_address); null otherwise.",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "address_state": {
+                        "enum": [
+                            "pending",
+                            "active"
+                        ],
+                        "type": "string"
+                    },
+                    "family_name": {
+                        "example": "Kıvanç",
+                        "type": "string"
+                    },
+                    "given_name": {
+                        "description": "The names as core has them: POST /v1/addresses/suggestions takes them\nas they are.",
+                        "example": "Kağan",
+                        "type": "string"
+                    },
+                    "in_yk": {
+                        "description": "Whether core says they are in YK now.",
+                        "type": "boolean"
+                    },
+                    "name": {
+                        "description": "\"Ad Soyad\".",
+                        "example": "Kağan Kıvanç",
+                        "type": "string"
+                    },
+                    "school_email": {
+                        "description": "Their school e-mail masked by core (the first letter and the domain),\nto tell two people of the same name apart; null when core holds none.",
+                        "example": "k***@std.yildiz.edu.tr",
+                        "type": "string"
+                    },
+                    "sub": {
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "handlers.MessageDetail": {
                 "properties": {
                     "assigned_to": {
@@ -554,7 +672,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body is the sender's own text; the original goes below it."
                     },
                     "cc": {
                         "items": {
@@ -900,6 +1019,48 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "mail.ReassignmentRecord": {
+                "properties": {
+                    "assigned_at": {
+                        "type": "string"
+                    },
+                    "assigned_by": {
+                        "description": "The YK member who gave it, and when; null by: SkyMail itself, or\nSilinmiş kullanıcı's subject after their account erasure.",
+                        "type": "string"
+                    },
+                    "from_sub": {
+                        "description": "The leaver and the successor.",
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    },
+                    "id": {
+                        "example": 3,
+                        "type": "integer"
+                    },
+                    "messages": {
+                        "description": "How many messages it still gives the successor (0 once revoked).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "revoked_at": {
+                        "type": "string"
+                    },
+                    "revoked_by": {
+                        "description": "Who took it back, and when; null while it is open.",
+                        "type": "string"
+                    },
+                    "to_address": {
+                        "description": "The successor's active address it was given to.",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "type": "string"
+                    },
+                    "to_sub": {
+                        "example": "0b7d3c1a-2e4f-4a6b-8c9d-0e1f2a3b4c5d",
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
             "mail.State": {
                 "properties": {
                     "archived": {
@@ -1091,7 +1252,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "send.Body": {
-                "description": "Body is the sender's own text; the original goes below it.",
                 "properties": {
                     "content": {
                         "example": "\u003cp\u003eMerhaba\u003c/p\u003e",
@@ -1259,7 +1419,6 @@ const docTemplate = `{
                 "type": "object"
             },
             "send.DraftAnswers": {
-                "description": "Answers (a new draft only): the draft is a reply, a reply to all or a\nforward of a message the caller sees.",
                 "properties": {
                     "message_id": {
                         "example": 42,
@@ -1329,7 +1488,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body is the draft's body as saved (made safe when it was)."
                     },
                     "cc": {
                         "items": {
@@ -1437,7 +1597,8 @@ const docTemplate = `{
             "send.DraftRequest": {
                 "properties": {
                     "answers": {
-                        "$ref": "#/components/schemas/send.DraftAnswers"
+                        "$ref": "#/components/schemas/send.DraftAnswers",
+                        "description": "Answers (a new draft only): the draft is a reply, a reply to all or a\nforward of a message the caller sees."
                     },
                     "bcc": {
                         "items": {
@@ -1447,7 +1608,8 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body": {
-                        "$ref": "#/components/schemas/send.Body"
+                        "$ref": "#/components/schemas/send.Body",
+                        "description": "Body: HTML made safe on the server (the allow-list of a sent body)\nor text: the person's text alone. At most 1 MB when a quote goes\nbelow it as it is sent (quote reply or forward); else MaxDraftBody (a\ndraft made before ticket 24 has its quote in it). Left out, or the\nsame as the one last written, the body is not saved again."
                     },
                     "cc": {
                         "items": {
@@ -1614,11 +1776,12 @@ const docTemplate = `{
                 "type": "apiKey"
             },
             "OAuth2Application": {
-                "description": "Keycloak client credentials. The \"scopes\" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's. The token must be a service account's (client_id = azp); a person's token is refused.",
+                "description": "Keycloak client credentials. The \"scopes\" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's, skymail:exchange is skymail-exchange-worker's. The token must be a service account's (client_id = azp); a person's token is refused.",
                 "flows": {
                     "clientCredentials": {
                         "scopes": {
-                            "skymail:account:erase": ""
+                            "skymail:account:erase": "",
+                            "skymail:exchange": ""
                         },
                         "tokenUrl": "https://e.yildizskylab.com/realms/e-skylab/protocol/openid-connect/token"
                     }
@@ -1693,16 +1856,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AccountErasureCommand",
-                                        "summary": "command",
-                                        "description": "The command"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AccountErasureCommand",
+                                "summary": "command",
+                                "description": "The command"
                             }
                         }
                     },
@@ -1806,7 +1962,7 @@ const docTemplate = `{
         },
         "/v1/addresses": {
             "get": {
-                "description": "Every club address SkyMail has, by address, with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, \"Hesaba yazılıyor\"; failed with error_class, e.g. address_taken, \"Hesaba yazılamadı: adres başka bir hesapta\"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "description": "Every club address SkyMail has, by address, with its owner's name (\"Ad Soyad\", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, \"Hesaba yazılıyor\"; failed with error_class, e.g. address_taken, \"Hesaba yazılamadı: adres başka bir hesapta\"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
                 "parameters": [
                     {
                         "description": "Comma-separated states",
@@ -1898,16 +2054,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignRequest",
-                                        "summary": "body",
-                                        "description": "Address and person"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignRequest",
+                                "summary": "body",
+                                "description": "Address and person"
                             }
                         }
                     },
@@ -1999,7 +2148,7 @@ const docTemplate = `{
         },
         "/v1/addresses/exchange-plan": {
             "get": {
-                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. Needs skymail:manage or skymail:read (DK, read-only).",
+                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage or skymail:read (DK, read-only).",
                 "responses": {
                     "200": {
                         "content": {
@@ -2050,16 +2199,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SuggestRequest",
-                                        "summary": "body",
-                                        "description": "Names"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SuggestRequest",
+                                "summary": "body",
+                                "description": "Names"
                             }
                         }
                     },
@@ -2121,7 +2263,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}": {
             "delete": {
-                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. Written to the audit log. Needs skymail:manage.",
+                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2202,7 +2344,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-exchange": {
             "post": {
-                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. Written to the audit log. Needs skymail:manage.",
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2310,7 +2452,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-removed": {
             "post": {
-                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. Written to the audit log. Needs skymail:manage.",
+                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2391,6 +2533,94 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "Say the alias is off Exchange",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/addresses/{address}/exchange-retry": {
+            "post": {
+                "description": "EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "The club address",
+                        "example": "kagan.kivanc@yildizskylab.com",
+                        "in": "path",
+                        "name": "address",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/addresses.Address"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.invalid"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.not_found"
+                    },
+                    "409": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "address.exchange_manual, address.exchange_in_progress, address.no_exchange_work"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Send the address's Exchange command again",
                 "tags": [
                     "Addresses"
                 ]
@@ -2503,16 +2733,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AnswerRequest",
-                                        "summary": "body",
-                                        "description": "The answer"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AnswerRequest",
+                                "summary": "body",
+                                "description": "The answer"
                             }
                         }
                     },
@@ -2594,7 +2817,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/request-removal": {
             "post": {
-                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
+                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2677,6 +2900,105 @@ const docTemplate = `{
                 "summary": "Ask for the alias to be taken off Exchange",
                 "tags": [
                     "Addresses"
+                ]
+            }
+        },
+        "/v1/exchange-commands/{id}": {
+            "get": {
+                "description": "Application permission (ADR 0101, e-skylab ADR 0104): only skymail-exchange-worker's service account token (client credentials; client_id = azp = skymail-exchange-worker) issued for skymail with SkyMail's role skymail:exchange may call it; a person's token is refused with 403 whatever roles it holds. The claim check: an Exchange command on RabbitMQ carries its id, version and expiry alone, and the worker reads here the address it is about. Only a live command answers (pending or published, its expires_at not passed); an answered, taken back or out of date one is 410, so the worker applies nothing and sends no result. Each caller has 600 calls a minute (429). Errors are RFC 7807 problems with a fixed code; the logs carry the id and the code, never the address.",
+                "parameters": [
+                    {
+                        "description": "The command's id (UUID): its cloudEvents_id",
+                        "in": "path",
+                        "name": "id",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/handlers.ExchangeCommandRecord"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_unauthorized: no token, or one not proven"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_forbidden: not skymail-exchange-worker's service account, not for skymail, or without skymail:exchange (a person's token included)"
+                    },
+                    "404": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_not_found: no such command (or the id is no UUID)"
+                    },
+                    "410": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_gone: answered, taken back or out of date"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "exchange_command_rate_limited"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "token_keys_unavailable, exchange_command_unavailable (with Retry-After)"
+                    }
+                },
+                "security": [
+                    {
+                        "OAuth2Application": [
+                            "skymail:exchange"
+                        ]
+                    }
+                ],
+                "summary": "Read an Exchange command's record (the Exchange worker)",
+                "tags": [
+                    "Service"
                 ]
             }
         },
@@ -2920,16 +3242,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What the draft says (revision and quote are a save's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What the draft says (revision and quote are a save's)"
                             }
                         }
                     },
@@ -3258,16 +3573,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What changes (answers is a new draft's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What changes (answers is a new draft's)"
                             }
                         }
                     },
@@ -3413,14 +3721,18 @@ const docTemplate = `{
                 ],
                 "requestBody": {
                     "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": {
-                                "title": "attachments",
-                                "type": "file"
-                            }
-                        },
                         "multipart/form-data": {
                             "schema": {
+                                "properties": {
+                                    "attachments": {
+                                        "description": "The files (one part each)",
+                                        "format": "binary",
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "attachments"
+                                ],
                                 "type": "object"
                             }
                         }
@@ -3839,16 +4151,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SendRequest",
-                                        "summary": "body",
-                                        "description": "The message (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SendRequest",
+                                "summary": "body",
+                                "description": "The message (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -3990,16 +4295,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.BatchRequest",
-                                        "summary": "body",
-                                        "description": "The change and the messages"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.BatchRequest",
+                                "summary": "body",
+                                "description": "The change and the messages"
                             }
                         }
                     },
@@ -4381,16 +4679,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The forward (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -4638,16 +4929,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -4819,16 +5103,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "body",
-                                        "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "body",
+                                "description": "The reply (multipart/form-data: this JSON as the part message, the files as parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -5110,16 +5387,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.PreferenceRequest",
-                                        "summary": "body",
-                                        "description": "The choice"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.PreferenceRequest",
+                                "summary": "body",
+                                "description": "The choice"
                             }
                         }
                     },
@@ -5543,16 +5813,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SignatureRequest",
-                                        "summary": "body",
-                                        "description": "The signature"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SignatureRequest",
+                                "summary": "body",
+                                "description": "The signature"
                             }
                         }
                     },
@@ -5875,6 +6138,106 @@ const docTemplate = `{
                 "summary": "Empty my trash",
                 "tags": [
                     "Mail"
+                ]
+            }
+        },
+        "/v1/members": {
+            "get": {
+                "description": "For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters (\"kivanc\" finds \"Kıvanç\"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each YK member 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage.",
+                "parameters": [
+                    {
+                        "description": "Part of the name",
+                        "example": "Kağan",
+                        "in": "query",
+                        "name": "q",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "1 to 20",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "default": 10,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/handlers.Member"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.rate_limited"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "Search the Members by name",
+                "tags": [
+                    "Addresses"
                 ]
             }
         },
@@ -6756,16 +7119,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What the draft says (revision and quote are a save's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What the draft says (revision and quote are a save's)"
                             }
                         }
                     },
@@ -7094,16 +7450,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/send.DraftRequest",
-                                        "summary": "body",
-                                        "description": "What changes and the revision it changes (answers is a new draft's)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/send.DraftRequest",
+                                "summary": "body",
+                                "description": "What changes and the revision it changes (answers is a new draft's)"
                             }
                         }
                     },
@@ -7249,14 +7598,18 @@ const docTemplate = `{
                 ],
                 "requestBody": {
                     "content": {
-                        "application/x-www-form-urlencoded": {
-                            "schema": {
-                                "title": "attachments",
-                                "type": "file"
-                            }
-                        },
                         "multipart/form-data": {
                             "schema": {
+                                "properties": {
+                                    "attachments": {
+                                        "description": "The files (one part each)",
+                                        "format": "binary",
+                                        "type": "string"
+                                    }
+                                },
+                                "required": [
+                                    "attachments"
+                                ],
                                 "type": "object"
                             }
                         }
@@ -7676,16 +8029,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SendRequest",
-                                        "summary": "message",
-                                        "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SendRequest",
+                                "summary": "message",
+                                "description": "The message (JSON; in multipart/form-data the part message, with parts attachments)"
                             }
                         },
                         "multipart/form-data": {
@@ -7827,16 +8173,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.BatchRequest",
-                                        "summary": "body",
-                                        "description": "The change and the ids"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.BatchRequest",
+                                "summary": "body",
+                                "description": "The change and the ids"
                             }
                         }
                     },
@@ -8001,16 +8340,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
-                                        "summary": "body",
-                                        "description": "The addresses"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                "summary": "body",
+                                "description": "The addresses"
                             }
                         }
                     },
@@ -8312,16 +8644,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The forward (to is required)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The forward (to is required)"
                             }
                         },
                         "multipart/form-data": {
@@ -8509,16 +8834,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The reply (fields left out take the defaults of GET /v1/team/messages/{id}/compose)"
                             }
                         },
                         "multipart/form-data": {
@@ -8640,16 +8958,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReplyRequest",
-                                        "summary": "message",
-                                        "description": "The reply"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReplyRequest",
+                                "summary": "message",
+                                "description": "The reply"
                             }
                         },
                         "multipart/form-data": {
@@ -8752,16 +9063,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.AssignmentRequest",
-                                        "summary": "body",
-                                        "description": "The addresses"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.AssignmentRequest",
+                                "summary": "body",
+                                "description": "The addresses"
                             }
                         }
                     },
@@ -8924,16 +9228,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.ReassignRequest",
-                                        "summary": "body",
-                                        "description": "The leaver and the successor"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.ReassignRequest",
+                                "summary": "body",
+                                "description": "The leaver and the successor"
                             }
                         }
                     },
@@ -9068,6 +9365,104 @@ const docTemplate = `{
                     }
                 ],
                 "summary": "Take a leaver's mail back from the successor",
+                "tags": [
+                    "Team"
+                ]
+            }
+        },
+        "/v1/team/reassignments": {
+            "get": {
+                "description": "The leavers' mail given to successors (POST /v1/team/reassign), newest first: from_sub keeps one leaver's, to_sub one successor's, state=open the ones not taken back (revoked the others); at most limit (1–100, default 50). Each says how many messages it still gives. When a leaver takes their address back (it is theirs, pending or active, again), an open reassignment of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke): the Adresler screen asks for state=open once and matches from_sub with the owners. Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "parameters": [
+                    {
+                        "description": "The leaver",
+                        "in": "query",
+                        "name": "from_sub",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "The successor",
+                        "in": "query",
+                        "name": "to_sub",
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "open or revoked",
+                        "in": "query",
+                        "name": "state",
+                        "schema": {
+                            "enum": [
+                                "open",
+                                "revoked"
+                            ],
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "description": "1 to 100",
+                        "in": "query",
+                        "name": "limit",
+                        "schema": {
+                            "default": 50,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/mail.ReassignmentRecord"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_reassignment_filter"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "List the reassignments",
                 "tags": [
                     "Team"
                 ]
@@ -9448,16 +9843,9 @@ const docTemplate = `{
                     "content": {
                         "application/json": {
                             "schema": {
-                                "oneOf": [
-                                    {
-                                        "type": "object"
-                                    },
-                                    {
-                                        "$ref": "#/components/schemas/handlers.SignatureRequest",
-                                        "summary": "body",
-                                        "description": "The signature"
-                                    }
-                                ]
+                                "$ref": "#/components/schemas/handlers.SignatureRequest",
+                                "summary": "body",
+                                "description": "The signature"
                             }
                         }
                     },

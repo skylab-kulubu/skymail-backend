@@ -12,6 +12,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
@@ -67,6 +68,9 @@ func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, 
 		// core's Erasure command: a person's token is refused (403) like
 		// everywhere else without a role.
 		AccountErasure: handlers.NewAccountErasure(erasure.NewService(db.Pool, members, nil, now, zerolog.Nop()), erasureTokens{}),
+		// The Exchange worker's claim check: a person's token is refused
+		// (403) as well.
+		ExchangeCommands: handlers.NewExchangeCommands(exchangesync.NewClaims(db.Pool, now), workerTokens{}),
 	})
 	return client{t: t, app: app}, store, db
 }
@@ -205,6 +209,13 @@ func TestAnAddressOpensOnlyTheOwnersOwnRoutes(t *testing.T) {
 		// core's Erasure command answers in the contract's codes.
 		if strings.HasPrefix(path, "/v1/account-erasures/") {
 			if status != 403 || !strings.Contains(body, "erasure_forbidden") {
+				t.Errorf("%s with an address and no role: %d %s", key, status, body)
+			}
+			return
+		}
+		// So does the Exchange worker's claim check.
+		if strings.HasPrefix(path, "/v1/exchange-commands/") {
+			if status != 403 || !strings.Contains(body, "exchange_command_forbidden") {
 				t.Errorf("%s with an address and no role: %d %s", key, status, body)
 			}
 			return

@@ -16,13 +16,15 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/config"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasuretoken"
-	"github.com/skylab-kulubu/skymail-backend/internal/events"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
+	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph/fakegraph"
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
@@ -61,7 +63,8 @@ import (
 // @in
 // @name
 // @scope.skymail:account:erase
-// @description	Keycloak client credentials. The "scopes" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's. The token must be a service account's (client_id = azp); a person's token is refused.
+// @scope.skymail:exchange
+// @description	Keycloak client credentials. The "scopes" are client roles of skymail (resource_access.skymail.roles), not OAuth scopes: skymail:account:erase is core-erasure's, skymail:exchange is skymail-exchange-worker's. The token must be a service account's (client_id = azp); a person's token is refused.
 func main() {
 	// The container's health check instead of the server: it needs none of
 	// the server's startup.
@@ -112,11 +115,25 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid mailbox size configuration")
 	}
+	// The account access gate (README "Hesap erişim kapısı"):
+	// ACCOUNT_ACCESS_GATE_MODE enforce (the default), log or off.
+	accessGateMode, err := accessgate.ModeFromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid account access gate configuration")
+	}
 	// core's member events on skymail.core (docs/core-events.md):
 	// EVENTS_ENABLED (off by default) and the broker's RABBITMQ_*.
-	eventsConfig, err := events.ConfigFromEnv(config.Value)
+	eventsConfig, err := eventsSettingsFromEnv(config.Value)
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid events configuration")
+	}
+	// The aliases in Exchange (hub ticket 10): EXCHANGE_ALIAS_MODE manual
+	// (the default; the exchange plan and YK's confirmations) or auto (the
+	// Exchange worker, through RabbitMQ: needs EVENTS_ENABLED; the worker
+	// reads each command's address from GET /v1/exchange-commands/{id}).
+	exchangeConfig, err := exchangesync.ConfigFromEnv(config.Value, eventsConfig.Enabled)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid Exchange alias configuration")
 	}
 	// The club address on its owner's Keycloak account (ticket 32):
 	// SKYMAIL_CLUB_EMAIL_SYNC off (the default) calls nothing.
@@ -151,7 +168,8 @@ func main() {
 	}
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
 		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).
-		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).Msg("starting SkyMail")
+		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).
+		Str("account_access_gate", string(accessGateMode)).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -208,10 +226,16 @@ func main() {
 	// rule and mode (SKYMAIL_MEMBERSHIP_CHECK) and its brake. The consumer
 	// connects in the background; a broker that is down holds nothing up.
 	// The hourly cleanup of consumed_events runs whatever the switch says.
-	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics)
+	exchange := startExchange(stop, exchangeConfig, eventsConfig, db, addressStore, members)
+	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics,
+		exchange.subscriptions()...)
 	// The person is told when their address becomes active or is released.
 	// The queue's age and every notice given up are on /v1/metrics.
 	noticeMetrics := notices.NewMetrics(db, time.Now, notifier != nil)
+	if exchange != nil {
+		// The Exchange commands' backlog on the same outbox families.
+		noticeMetrics.WithOutbox(exchangesync.OutboxSource(db))
+	}
 	if notifier != nil {
 		go notices.NewWorker(db, notifier, time.Now, log.Logger).WithMetrics(noticeMetrics).Run(stop, notices.Interval)
 	}
@@ -255,10 +279,25 @@ func main() {
 	// erasing the person is asked of core (CORE_URL; without it nothing is
 	// erased: 503). The bearer is checked against the realm's keys.
 	eraser := erasure.NewService(db, members, sendService, time.Now, log.Logger)
+	if names != nil {
+		// The person's name kept for the lists goes with the erasure.
+		eraser.WithForget(names)
+	}
 	erasureTokens := erasuretoken.NewVerifier(erasuretoken.Config{
 		Issuer:         cfg.KeycloakRealmURL,
 		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",
 		ResourceClient: cfg.KeycloakClientID,
+	})
+
+	// The Exchange worker's claim check (hub ticket 10, e-skylab ADR 0104):
+	// GET /v1/exchange-commands/{id} takes skymail-exchange-worker's
+	// service account token with skymail:exchange alone.
+	exchangeTokens := erasuretoken.NewVerifier(erasuretoken.Config{
+		Issuer:         cfg.KeycloakRealmURL,
+		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",
+		ResourceClient: cfg.KeycloakClientID,
+		CallerClientID: exchangecmd.WorkerClientID,
+		Role:           exchangecmd.ClaimRole,
 	})
 
 	mailStore := mail.NewStore(db)
@@ -273,11 +312,18 @@ func main() {
 	if names != nil {
 		mailHandler.WithNames(names)
 	}
+	// The address list names the owners, and YK searches the Members to
+	// give an address to (ticket 25), both from core; without CORE_URL the
+	// list comes without names and the search is 503.
+	addressHandler := handlers.NewAddresses(addressStore, time.Now).WithMembers(members)
+	if names != nil {
+		addressHandler.WithNames(names).WithSearch(names.Client())
+	}
 	app := newApp(appDeps{
 		Auth:               middlewares.NewAuth(cfg.KeycloakClientID, cfg.KeycloakRealmURL),
 		Readiness:          readiness,
 		TrustedProxies:     trustedProxies,
-		Addresses:          handlers.NewAddresses(addressStore, time.Now).WithMembers(members),
+		Addresses:          addressHandler,
 		ReaderMetrics:      readerMetrics,
 		Mail:               mailHandler,
 		Send:               handlers.NewSend(sendService, mailStore),
@@ -289,7 +335,9 @@ func main() {
 		ClubEmailMetrics:   clubEmailMetrics,
 		NoticeMetrics:      noticeMetrics,
 		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
-		EventsMetrics:      coreEvents,
+		ExchangeCommands:   handlers.NewExchangeCommands(exchangesync.NewClaims(db, time.Now), exchangeTokens),
+		EventsMetrics:      prometheusAll{coreEvents, exchange},
+		AccessGate:         accessgate.NewGate(accessGateMode, accessgate.NewStore(db), log.Logger),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -305,6 +353,7 @@ func main() {
 			// Its handlers stop and roll back before the pool closes; their
 			// deliveries go back to the queue.
 			{name: "the events consumer", close: coreEvents.wait},
+			{name: "the Exchange relay and sweeper", close: exchange.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
 		},
