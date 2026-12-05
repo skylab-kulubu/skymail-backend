@@ -38,6 +38,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
+	"github.com/skylab-kulubu/skymail-backend/internal/pilot"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/internal/signature"
@@ -121,6 +122,12 @@ func main() {
 	if err != nil {
 		log.Fatal().Err(err).Msg("invalid account access gate configuration")
 	}
+	// The pilot (hub ticket 26): SKYMAIL_PILOT_SUBS lists the only people
+	// /v1 answers while the reader opens; unset, everyone with a token.
+	pilotGate, err := pilot.FromEnv(config.Value)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid pilot configuration")
+	}
 	// core's member events on skymail.core (docs/core-events.md):
 	// EVENTS_ENABLED (off by default) and the broker's RABBITMQ_*.
 	eventsConfig, err := eventsSettingsFromEnv(config.Value)
@@ -169,7 +176,7 @@ func main() {
 	log.Info().Str("graph", cfg.Graph).Str("reader", string(readerMode)).Str("migrations", string(migrationMode)).
 		Bool("core", names != nil).Bool("skynotify", notifier != nil).Str("membership_check", string(membershipConfig.Mode)).
 		Str("club_email_sync", string(clubEmailConfig.Mode)).Str("mail_notices", string(mailNoticesConfig.Mode)).
-		Str("account_access_gate", string(accessGateMode)).Msg("starting SkyMail")
+		Str("account_access_gate", string(accessGateMode)).Int("pilot_subjects", pilotGate.Size()).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
 	if migrationMode == migrations.ModeApply {
@@ -338,6 +345,7 @@ func main() {
 		ExchangeCommands:   handlers.NewExchangeCommands(exchangesync.NewClaims(db, time.Now), exchangeTokens),
 		EventsMetrics:      prometheusAll{coreEvents, exchange},
 		AccessGate:         accessgate.NewGate(accessGateMode, accessgate.NewStore(db), log.Logger),
+		Pilot:              pilotGate,
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
