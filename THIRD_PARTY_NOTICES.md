@@ -52,7 +52,6 @@ SOFTWARE.
 | `cmd/skymail-backend/healthcheck.go` | `healthcheck.go` | uyarlama |
 | `cmd/skymail-backend/routes.go` | `main.go` | uyarlama |
 | `.github/workflows/checks.yml` | `.github/workflows/checks.yml` | uyarlama |
-| `.github/workflows/release.yml` | `.github/workflows/release.yml` | uyarlama |
 | `Dockerfile` | `Dockerfile` | uyarlama |
 | `internal/graph/client.go` | `internal/bouncereader/graph.go` | uyarlama |
 | `internal/reader/reader.go` | `internal/bouncereader/reader.go` | uyarlama |
