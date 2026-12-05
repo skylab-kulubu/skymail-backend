@@ -568,15 +568,23 @@ type PlanRemove struct {
 // pending addresses to add to Mailbox, the ones YK asked to take off. A
 // released or available address is never taken off unless asked.
 type ExchangePlan struct {
-	Mailbox     string       `json:"mailbox" example:"info@yildizskylab.com"`
-	GeneratedAt time.Time    `json:"generated_at"`
-	Add         []PlanAdd    `json:"add"`
-	Remove      []PlanRemove `json:"remove"`
+	Mailbox string `json:"mailbox" example:"info@yildizskylab.com"`
+	// How the aliases reach Exchange now (EXCHANGE_ALIAS_MODE): manual, YK
+	// adds and takes them off by hand from this plan and confirms each line;
+	// auto, the Exchange worker does it and its result takes the step.
+	ExchangeMode string       `json:"exchange_mode" enums:"manual,auto" example:"manual"`
+	GeneratedAt  time.Time    `json:"generated_at"`
+	Add          []PlanAdd    `json:"add"`
+	Remove       []PlanRemove `json:"remove"`
 }
 
 // Plan is the exchange plan at now.
 func (s *Store) Plan(ctx context.Context, now time.Time) (ExchangePlan, error) {
-	plan := ExchangePlan{Mailbox: Mailbox, GeneratedAt: now.UTC(), Add: []PlanAdd{}, Remove: []PlanRemove{}}
+	mode := ExchangeManual
+	if ExchangeAutoOn() {
+		mode = ExchangeAuto
+	}
+	plan := ExchangePlan{Mailbox: Mailbox, ExchangeMode: mode, GeneratedAt: now.UTC(), Add: []PlanAdd{}, Remove: []PlanRemove{}}
 	rows, err := s.db.Query(ctx, `SELECT `+columns+` FROM addresses
 		WHERE state = 'pending' OR (removal_requested_at IS NOT NULL AND state <> 'removed')
 		ORDER BY address`)
