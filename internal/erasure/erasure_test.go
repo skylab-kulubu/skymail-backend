@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
@@ -133,6 +134,9 @@ func TestErase(t *testing.T) {
 		if n != 1 {
 			t.Fatal("erased without core's word")
 		}
+		if blocked, err := accessgate.NewStore(db.Pool).Blocked(ctx, person); err != nil || blocked {
+			t.Fatalf("blocked without core's word: %v %v", blocked, err)
+		}
 		if errors.Is(erasure.ErrCoreNotConfigured, erasure.ErrSubjectNotBlocked) || !errors.Is(erasure.ErrCoreNotConfigured, erasure.ErrSubjectUnverifiable) {
 			t.Fatal("ErrCoreNotConfigured")
 		}
@@ -165,6 +169,12 @@ func TestErase(t *testing.T) {
 		}
 		if len(d.addresses) != 1 || d.addresses[0] != "ad.soyad@yildizskylab.com" {
 			t.Fatalf("drafts asked for %v", d.addresses)
+		}
+		// The person was blocked on /v1 before the first draft went
+		// (accessgate), and stays blocked while the erasure goes on.
+		var source string
+		if err := db.Pool.QueryRow(ctx, `SELECT source FROM account_blocks WHERE sub_digest = $1`, accessgate.Digest(person)).Scan(&source); err != nil || source != accessgate.SourceErasureCommand {
+			t.Fatalf("block %q %v", source, err)
 		}
 		if completed, deleted := receipt(id); completed || deleted != 1 {
 			t.Fatalf("receipt %v %d", completed, deleted)

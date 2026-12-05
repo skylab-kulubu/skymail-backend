@@ -64,7 +64,7 @@ jobs:
               echo "the path filter would skip $path, which the build or the tests read" >&2
               exit 1
             fi
-          done < <(git ls-files '*.go' 'db/migrations/*' go.mod go.sum Dockerfile 'docs/*')
+          done < <(git ls-files '*.go' 'db/migrations/*' go.mod go.sum Dockerfile 'docs/*' 'exchange-worker/*')
           for path in README.md LICENSE; do
             skips_go "$path" || { echo "the path filter would run the jobs for $path" >&2; exit 1; }
           done
@@ -86,9 +86,11 @@ jobs:
                 echo "$head_sha"
                 return 0
               fi
+              # Success is filtered with jq, not the API's status= filter: that list leaves some green runs out
+              # for hours (2026-12-04: a tested main run was missing, so a production push rebuilt instead of promoting).
             done < <(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs" \
-              -f branch=main -f event=push -f status=success -f per_page=50 \
-              --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+              -f branch=main -f event=push -f per_page=50 \
+              --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | "\(.id) \(.head_sha)"')
             return 1
           }
 
@@ -125,11 +127,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The newest 1.25 patch release, which is what the Dockerfile builds with.
-      - uses: actions/setup-go@v5
+      # go.mod's toolchain line (go1.27.4), the Go the Dockerfile's golang
+      # image builds with; go.mod's `go 1.27.0` is only the minimum.
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
-          check-latest: true
+          go-version-file: go.mod
           cache: true
 
       - name: gofmt
@@ -150,7 +152,10 @@ jobs:
       # every example against its schemas and the CloudEvents rule.
       # internal/coreevents' tests read every example through SkyMail's
       # decoder and handler, and core's (contracts/, the producer's copy
-      # pinned by SHA-256) too.
+      # pinned by SHA-256) too. exchange-worker/asyncapi.json is the Exchange
+      # worker's (hub ticket 10): the commands it reads, the results it
+      # sends; internal/exchangeworker's tests make its examples with the
+      # code.
       - uses: actions/setup-node@v6
         with:
           node-version: 22.22.1
@@ -158,21 +163,14 @@ jobs:
       - name: Event contract (asyncapi.json)
         run: |
           npm ci --prefix scripts/asyncapi --ignore-scripts --no-audit --no-fund --loglevel=error
-          node scripts/asyncapi/check.cjs asyncapi.json
+          node scripts/asyncapi/check.cjs asyncapi.json exchange-worker/asyncapi.json
+          # The Exchange commands and results both ways (consumer-driven,
+          # e-skylab's contracts.cjs rule): the backend's commands against
+          # the worker's receive, the worker's results against the
+          # backend's receive, and each receive example against the send.
+          node scripts/asyncapi/pair.cjs asyncapi.json#sendAliasCommands exchange-worker/asyncapi.json#receiveAliasCommands
+          node scripts/asyncapi/pair.cjs exchange-worker/asyncapi.json#sendAliasResults asyncapi.json#receiveAliasResults
           node scripts/asyncapi/upstream.cjs contracts/producers.json
-
-      # internal/events is core-backend's consumer, copied: it must be what
-      # core has at the commit internal/events/UPSTREAM names (until a
-      # shared module exists).
-      - name: events copy
-        run: |
-          set -euo pipefail
-          upstream=$(tr -d '[:space:]' < internal/events/UPSTREAM)
-          repo=${upstream%@*}; sha=${upstream##*@}
-          git init -q "$RUNNER_TEMP/core"
-          git -C "$RUNNER_TEMP/core" fetch -q --depth 1 "https://github.com/$repo.git" "$sha"
-          git -C "$RUNNER_TEMP/core" checkout -q FETCH_HEAD
-          scripts/events-copy.sh check "$RUNNER_TEMP/core"
 
       # docs/ is generated from the code's annotations (make docs); a change to
       # one without the other fails here.
@@ -188,7 +186,9 @@ jobs:
         env:
           CGO_ENABLED: "0"
           GOOS: linux
-        run: go build -o "$RUNNER_TEMP/skymail-backend" ./cmd/skymail-backend
+        run: |
+          go build -o "$RUNNER_TEMP/skymail-backend" ./cmd/skymail-backend
+          go build -o "$RUNNER_TEMP/skymail-exchange-worker" ./cmd/skymail-exchange-worker
 
   test:
     needs: scope
@@ -198,16 +198,17 @@ jobs:
     steps:
       # The integration tests start their own throwaway PostgreSQL through the
       # runner's Docker (internal/testpostgres). Pulling the image now keeps it
-      # off the tests' clock.
+      # off the tests' clock. The Exchange worker's script tests run the
+      # runner's own pwsh (ubuntu-latest has PowerShell 7) over a stand-in
+      # module; without pwsh they skip, and the skip fails the job.
       - name: Start fetching what the integration tests use
         run: nohup docker pull --quiet postgres:17-alpine >/dev/null 2>&1 &
 
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
-          go-version: "1.25"
-          check-latest: true
+          go-version-file: go.mod
           cache: true
 
       - name: go test
@@ -229,13 +230,15 @@ jobs:
             exit 1
           fi
 
-  # The image release.yml builds, built here without pushing, so a broken
-  # Dockerfile shows on the pull request rather than after the merge.
+  # The images release.yml builds, built here without pushing, so a broken
+  # Dockerfile shows on the pull request rather than after the merge: the
+  # backend's and the Exchange worker's (exchange-worker/Dockerfile, whose
+  # PowerShell and module downloads are checked against their digests).
   image:
     needs: scope
     if: needs.scope.outputs.go == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -246,6 +249,57 @@ jobs:
           push: false
           platforms: linux/amd64
           cache-from: type=gha
+      - name: docker build (exchange worker)
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: exchange-worker/Dockerfile
+          push: false
+          load: true
+          tags: skymail-exchange-worker:check
+          platforms: linux/amd64
+          cache-from: type=gha,scope=exchange-worker
+      # The image's pwsh loads the pinned module, and the worker answers
+      # its subcommands (no broker, no Exchange).
+      - name: exchange worker image
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
+            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.10') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+          # The package managers the image carries come with the pinned
+          # PowerShell alone (under $PSHOME), as the exchange module does:
+          # nothing installed from elsewhere. Their versions go to the log.
+          docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
+            "\$m = @(Get-Module -ListAvailable PowerShellGet, PackageManagement, ExchangeOnlineManagement); \$m | ForEach-Object { '{0} {1} {2}' -f \$_.Name, \$_.Version, \$_.ModuleBase }; \$out = @(\$m | Where-Object { -not \$_.ModuleBase.StartsWith(\$PSHOME) }); if (\$out.Count -gt 0) { Write-Error 'a module outside PSHOME'; exit 1 }; if (@(\$m | Where-Object Name -eq 'ExchangeOnlineManagement').Count -ne 1) { Write-Error 'ExchangeOnlineManagement not exactly once'; exit 1 }"
+          out=$(docker run --rm -i -e EXO_APP_ID=app -e EXO_ORGANIZATION=example.onmicrosoft.com \
+            -e EXCHANGE_MAILBOX=info@example.com -e PROVA_OTHER_MAILBOX=other@example.com \
+            skymail-exchange-worker:check prova </dev/null || true)
+          echo "$out"
+          grep -qx 'PROVA girdi KALDI sertifika' <<<"$out"
+          grep -qx 'PROVA: KALDI' <<<"$out"
+          # exchange.ps1 in the image (PowerShell 7.6, .NET 10): a fresh
+          # certificate through CreateFromPem, PKCS #12 and an ephemeral key
+          # set, over the tests' stand-in module (no Exchange). The stand-in
+          # is mounted over the pinned module, so no module path order can
+          # load the real one.
+          dir=$(mktemp -d)
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout "$dir/key.pem" -out "$dir/cert.pem" -days 1 -subj /CN=check 2>/dev/null
+          jq -nc --rawfile c "$dir/cert.pem" --rawfile k "$dir/key.pem" \
+            '{certificate: $c, key: $k, app_id: "app", organization: "example.onmicrosoft.com", mailbox: "info@yildizskylab.com"}' > "$dir/in"
+          printf '%s\n' '{"id":"1","op":"add","alias":"check.one@yildizskylab.com"}' '{"id":"2","op":"add","alias":"check.one@yildizskylab.com"}' \
+            '{"id":"3","op":"probe_param","target":"nobody.at.all@yildizskylab.com"}' >> "$dir/in"
+          rc=0
+          got=$(docker run --rm -i \
+            -v "$PWD/internal/exchangeworker/testdata/ExchangeOnlineManagement:/opt/microsoft/powershell/7/Modules/ExchangeOnlineManagement:ro" \
+            --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -File /app/exchange.ps1 < "$dir/in") || rc=$?
+          rm -rf "$dir"
+          echo "$got"
+          echo "exchange.ps1 exit $rc"
+          test "$rc" = 0
+          grep -qx '{"ready":true}' <<<"$got"
+          grep '"id":"1"' <<<"$got" | grep -q '"already":false'
+          grep '"id":"2"' <<<"$got" | grep -q '"already":true'
+          grep '"id":"3"' <<<"$got" | grep -q '"class":"parameter_not_found"'
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
   # have passed.

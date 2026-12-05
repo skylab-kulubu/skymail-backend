@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 // ResolvePath is core's "who a person is" (docs/club-members.md); its
@@ -20,6 +24,13 @@ const ResolvePath = "/v1/members/resolve"
 
 // MaxResolve is the most people core takes in one question.
 const MaxResolve = 100
+
+// SearchPath is core's "which Members a name finds" (docs/club-members.md),
+// the same permission (members:read).
+const SearchPath = "/v1/members"
+
+// MaxSearch is the most Members core answers for one search.
+const MaxSearch = 20
 
 const (
 	// maxAnswer bounds what is read of an answer: a hundred people with
@@ -106,20 +117,7 @@ func (c *Client) Resolve(ctx context.Context, subs []string) ([]Member, error) {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		refused := &StatusError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
-		var problem struct {
-			Code string `json:"code"`
-		}
-		if json.NewDecoder(io.LimitReader(resp.Body, maxProblem)).Decode(&problem) == nil && codePattern.MatchString(problem.Code) {
-			refused.Code = problem.Code
-		}
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
-		if resp.StatusCode == http.StatusUnauthorized {
-			// The token expired early or the secret rotated: the next
-			// question asks for a new one.
-			c.tokens.Invalidate()
-		}
-		return nil, fmt.Errorf("members resolve: %w", refused)
+		return nil, fmt.Errorf("members resolve: %w", c.refused(resp))
 	}
 	var answer struct {
 		Results *[]Member `json:"results"`
@@ -137,6 +135,103 @@ func (c *Client) Resolve(ctx context.Context, subs []string) ([]Member, error) {
 		}
 	}
 	return results, nil
+}
+
+// refused is core's answer other than 200: its status, problem code and
+// Retry-After. A 401 drops the token: it expired early or the secret
+// rotated, and the next question asks for a new one.
+func (c *Client) refused(resp *http.Response) *StatusError {
+	refused := &StatusError{Status: resp.StatusCode, RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
+	var problem struct {
+		Code string `json:"code"`
+	}
+	if json.NewDecoder(io.LimitReader(resp.Body, maxProblem)).Decode(&problem) == nil && codePattern.MatchString(problem.Code) {
+		refused.Code = problem.Code
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAnswer))
+	if resp.StatusCode == http.StatusUnauthorized {
+		c.tokens.Invalidate()
+	}
+	return refused
+}
+
+// Found is a Member core's search answered: enabled, not being erased.
+type Found struct {
+	Sub       string `json:"sub"`
+	FirstName string `json:"firstName"`
+	LastName  string `json:"lastName"`
+	YK        bool   `json:"yk"`
+	// SchoolEmail is the school e-mail as core masks it
+	// (a***@std.yildiz.edu.tr); "" when core holds none.
+	SchoolEmail string `json:"schoolEmail"`
+}
+
+// Search asks core for the enabled Members whose names hold every word of
+// q, at most limit (1 to MaxSearch), in core's order (family name, given
+// name). Nothing is kept. Any error is no answer, and carries neither the
+// search nor a person.
+func (c *Client) Search(ctx context.Context, q string, limit int) ([]Found, error) {
+	if limit < 1 || limit > MaxSearch {
+		return nil, fmt.Errorf("members search: limit %d, want 1 to %d", limit, MaxSearch)
+	}
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	query := url.Values{"q": {q}, "limit": {strconv.Itoa(limit)}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+SearchPath+"?"+query.Encode(), nil)
+	if err != nil {
+		return nil, errors.New("members search: the request could not be built")
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("members search: core did not answer (%s)", transportKind(err))
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("members search: %w", c.refused(resp))
+	}
+	var answer struct {
+		Members *[]Found `json:"members"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&answer); err != nil || answer.Members == nil {
+		return nil, errors.New("members search: core's answer is not the contract's JSON")
+	}
+	members := *answer.Members
+	if len(members) > limit {
+		return nil, errors.New("members search: core answered more than asked")
+	}
+	for _, m := range members {
+		if !subject(m.Sub) {
+			return nil, errors.New("members search: core answered someone who is not a subject")
+		}
+		if !masked(m.SchoolEmail) {
+			// Never pass on an address in full: core masks it.
+			return nil, errors.New("members search: core answered a school e-mail that is not masked")
+		}
+	}
+	return members, nil
+}
+
+// masked reports whether a school e-mail is empty or masked as core masks
+// it: one character, "***", the domain.
+func masked(s string) bool {
+	if s == "" {
+		return true
+	}
+	at := strings.LastIndex(s, "@")
+	if at < 1 || !strings.HasSuffix(s[:at], "***") {
+		return false
+	}
+	return utf8.RuneCountInString(s[:at]) == 4
+}
+
+// subject reports whether s is a subject as Keycloak writes it.
+func subject(s string) bool {
+	id, err := uuid.Parse(s)
+	return err == nil && id.String() == s && id != uuid.Nil
 }
 
 // retryAfter is a Retry-After in seconds; 0 when there is none or it is a

@@ -154,8 +154,15 @@ func TestStore(t *testing.T) {
 			t.Fatalf("request removal again: %+v %v", again, err)
 		}
 		plan, err := store.Plan(ctx, end)
-		if err != nil || !planRemoves(plan, addr) {
+		if err != nil || !planRemoves(plan, addr) || plan.ExchangeMode != addresses.ExchangeManual {
 			t.Fatalf("plan: %+v %v", plan, err)
+		}
+		// The plan says the mode, so YK's screen need not guess it.
+		addresses.SetExchangeMode(addresses.ExchangeAuto)
+		plan, err = store.Plan(ctx, end)
+		addresses.SetExchangeMode(addresses.ExchangeManual)
+		if err != nil || plan.ExchangeMode != addresses.ExchangeAuto {
+			t.Fatalf("plan in auto mode: %+v %v", plan, err)
 		}
 		a, err = store.ConfirmRemoved(ctx, yk1, addr, end.Add(5*time.Hour))
 		if err != nil || a.State != addresses.StateRemoved || a.QuarantineUntil == nil {

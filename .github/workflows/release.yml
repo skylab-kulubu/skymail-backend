@@ -1,4 +1,4 @@
-# Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb .github/workflows/release.yml dosyasından kopyalanmıştır.
+# Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb .github/workflows/release.yml dosyasından uyarlanmıştır.
 # Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 name: Release
@@ -7,6 +7,9 @@ name: Release
 # production: when a push to main has tested this tree green (checks.yml's gate) and that commit's
 # image exists, its tags are copied to production and sha-<sha7>: no rebuild, production runs the
 # bytes main built. Otherwise (a hotfix straight on production) the image is built as before.
+# The Exchange worker (exchange-worker/Dockerfile, ghcr.io/skylab-kulubu/skymail-exchange-worker;
+# hub ticket 10) is a second image of the same tree, built, tagged, promoted and deployed the same
+# way by its own job, with its own Dokploy hooks.
 on:
   push:
     branches: [main, production]
@@ -58,9 +61,11 @@ jobs:
               echo "source=$source" >> "$GITHUB_OUTPUT"
               exit 0
             fi
+            # Success is filtered with jq, not the API's status= filter: that list leaves some green runs out
+            # for hours (2026-12-04: a tested main run was missing, so a production push rebuilt instead of promoting).
           done < <(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs" \
-            -f branch=main -f event=push -f status=success -f per_page=50 \
-            --jq '.workflow_runs[] | "\(.id) \(.head_sha)"')
+            -f branch=main -f event=push -f per_page=50 \
+            --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | "\(.id) \(.head_sha)"')
           echo "No green main run with an image tested this tree; building it."
 
       - name: Promote the tested main image to production
@@ -119,6 +124,117 @@ jobs:
           fi
           if [ -z "$HOOK" ]; then
             echo "::warning::Dokploy deploy hook secret is unset for ${REF_NAME}: the image was pushed but nothing was deployed"
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK"
+
+  build-and-push-exchange-worker:
+    name: Build and Push Exchange Worker Image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/skymail-exchange-worker
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Find the tested main image of this tree
+        id: tested
+        if: github.ref == 'refs/heads/production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse 'HEAD^{tree}')
+          while read -r run_id head_sha; do
+            [[ $run_id =~ ^[0-9]+$ && $head_sha =~ ^[0-9a-f]{40}$ ]] || continue
+            [[ $(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head_sha" --jq .tree.sha) == "$tree" ]] || continue
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=100" \
+              --jq '.jobs[] | "\(.conclusion) \(.name)"' | grep -qxF 'success gate' || continue
+            source="$IMAGE:sha-${head_sha::7}"
+            if docker buildx imagetools inspect "$source" >/dev/null 2>&1; then
+              echo "checks.yml run $run_id tested this tree on main $head_sha; promoting $source"
+              echo "source=$source" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            # Success is filtered with jq, not the API's status= filter: that list leaves some green runs out
+            # for hours (2026-12-04: a tested main run was missing, so a production push rebuilt instead of promoting).
+          done < <(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/checks.yml/runs" \
+            -f branch=main -f event=push -f per_page=50 \
+            --jq '.workflow_runs[] | select(.status == "completed" and .conclusion == "success") | "\(.id) \(.head_sha)"')
+          echo "No green main run with an image tested this tree; building it."
+
+      - name: Promote the tested main image to production
+        if: steps.tested.outputs.source != ''
+        env:
+          SOURCE: ${{ steps.tested.outputs.source }}
+        run: |
+          set -euo pipefail
+          digest() { docker buildx imagetools inspect --raw "$1" | sha256sum | cut -d' ' -f1; }
+          source_digest=$(digest "$SOURCE")
+          targets=("$IMAGE:production" "$IMAGE:sha-${GITHUB_SHA::7}")
+          docker buildx imagetools create --prefer-index=false \
+            --tag "${targets[0]}" --tag "${targets[1]}" "$SOURCE"
+          for target in "${targets[@]}"; do
+            test "$(digest "$target")" = "$source_digest"
+          done
+          echo "Promoted, not rebuilt: \`$SOURCE\` (sha256:$source_digest) → \`production\`, \`sha-${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Extract metadata (tags, labels) for Docker
+        id: meta
+        if: steps.tested.outputs.source == ''
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=sandbox,enable={{is_default_branch}}
+            type=raw,value=production,enable=${{ github.ref == 'refs/heads/production' }}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Build and push Docker image
+        if: steps.tested.outputs.source == ''
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: exchange-worker/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=exchange-worker
+          cache-to: type=gha,mode=max,scope=exchange-worker
+
+      - name: Notify Dokploy
+        if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/production'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          SANDBOX_HOOK: ${{ secrets.DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK }}
+          PRODUCTION_HOOK: ${{ secrets.DOKPLOY_EXCHANGE_WORKER_DEPLOY_HOOK }}
+        run: |
+          if [ "$REF_NAME" = main ]; then
+            HOOK="$SANDBOX_HOOK"
+          else
+            HOOK="$PRODUCTION_HOOK"
+          fi
+          if [ -z "$HOOK" ]; then
+            echo "::warning::Exchange worker's Dokploy deploy hook secret is unset for ${REF_NAME}: the image was pushed but nothing was deployed"
             exit 0
           fi
           curl -fsS -X POST "$HOOK"
