@@ -25,6 +25,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
+	"github.com/skylab-kulubu/skymail-backend/internal/pilot"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/valyala/fasthttp"
@@ -83,6 +84,9 @@ type appDeps struct {
 	// AccessGate refuses, after the token's check, a person whose account
 	// core is erasing (internal/accessgate); nil is no gate.
 	AccessGate *accessgate.Gate
+	// Pilot lets only the pilot's people into /v1 (SKYMAIL_PILOT_SUBS;
+	// internal/pilot); nil is no gate.
+	Pilot *pilot.Gate
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -123,7 +127,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics, deps.AccessGate))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics, deps.AccessGate, deps.Pilot))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -145,8 +149,10 @@ func newApp(deps appDeps) *fiber.App {
 	// any Member may have an address). Each route below says what it needs
 	// on top: a role (RequireAnyRole), or the caller's active address (Own).
 	// The account access gate comes right after the token: a person core is
-	// erasing gets no further, whatever token they hold (accessgate).
-	v1 := app.Group("/v1", deps.Auth.Authenticate, deps.AccessGate.Check)
+	// erasing gets no further, whatever token they hold (accessgate). While
+	// the reader opens for a pilot (hub ticket 26), only its people get in
+	// (pilot; no list, no gate).
+	v1 := app.Group("/v1", deps.Auth.Authenticate, deps.AccessGate.Check, deps.Pilot.Check)
 	v1.Get("/me", me)
 	if h := deps.Addresses; h != nil {
 		manage := middlewares.RequireAnyRole(middlewares.RoleManage)
