@@ -1,0 +1,85 @@
+name: Sürüm
+
+# A published GitHub Release vX.Y.Z tags the images this commit already has (sha-<7>; the backend
+# and the Exchange worker carry the same version): vX.Y.Z, and
+# for the newest stable release of its line vX.Y, vX and latest (ADR 0103). Never builds; fails if
+# the image is missing. The release wizard opens the Release with the person's own token, and its
+# release event runs this workflow.
+# A commit made before this workflow existed still carries the old release.yml, which rebuilt the
+# image on a v*.*.* tag or a published Release (and GitHub cannot disable a workflow that is gone
+# from main). For such a commit the wizard dispatches this workflow with hedef: the release job opens
+# the Release with GITHUB_TOKEN, whose tag push and release event start no workflow, then the image
+# is tagged.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      etiket:
+        description: vX.Y.Z
+        type: string
+        required: true
+      hedef:
+        description: Open the Release here first, on this full commit SHA (empty = it already exists)
+        type: string
+        default: ""
+      en_son:
+        description: Mark the new Release as the latest
+        type: boolean
+        default: true
+      notlar:
+        description: Release notes (Markdown)
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: surum
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.hedef != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Open the Release with GITHUB_TOKEN (no workflow is triggered)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ETIKET: ${{ inputs.etiket }}
+          HEDEF: ${{ inputs.hedef }}
+          EN_SON: ${{ inputs.en_son }}
+          NOTLAR: ${{ inputs.notlar }}
+        run: |
+          set -euo pipefail
+          [[ $ETIKET =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "etiket vX.Y.Z değil: $ETIKET" >&2; exit 1; }
+          [[ $HEDEF =~ ^[0-9a-f]{40}$ ]] || { echo "hedef 40 haneli SHA değil" >&2; exit 1; }
+          [[ -n $NOTLAR ]] || { echo "notlar boş" >&2; exit 1; }
+          gh api "repos/$GITHUB_REPOSITORY/commits/$HEDEF" --jq .sha >/dev/null
+          if rel=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$ETIKET" 2>/dev/null); then
+            c=$(gh api "repos/$GITHUB_REPOSITORY/commits/$ETIKET" --jq .sha)
+            [[ $c == "$HEDEF" ]] || { echo "$ETIKET zaten var ve $c'yi gösteriyor (beklenen $HEDEF)" >&2; exit 1; }
+            [[ $(jq -r .draft <<<"$rel") == false ]] || { echo "$ETIKET Release'i taslak" >&2; exit 1; }
+            echo "$ETIKET Release'i zaten var ($HEDEF); açılmadı." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$ETIKET" >/dev/null 2>&1; then
+            echo "$ETIKET git etiketi Release'siz var; yeniden kullanılmaz" >&2; exit 1
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f "tag_name=$ETIKET" -f "target_commitish=$HEDEF" \
+            -f "name=$ETIKET" -f "body=$NOTLAR" -f "make_latest=$EN_SON" -F draft=false -F prerelease=false >/dev/null
+          echo "Release $ETIKET açıldı: $HEDEF" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  etiket:
+    needs: release
+    if: ${{ always() && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+    permissions:
+      contents: read
+      packages: write
+    uses: skylab-kulubu/e-skylab/.github/workflows/surum-etiketi.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+    with:
+      imajlar: ghcr.io/skylab-kulubu/skymail-backend ghcr.io/skylab-kulubu/skymail-exchange-worker
+      etiket: ${{ github.event.release.tag_name || inputs.etiket }}
