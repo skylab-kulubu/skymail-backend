@@ -682,8 +682,8 @@ func (h *Mail) PersonMessage(c fiber.Ctx) error { return h.message(c) }
 // Types served as themselves; anything else is application/octet-stream.
 var (
 	servedTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf"}
-	// inlineTypes are shown in the page; a PDF downloads (SPEC §6.6: its
-	// preview is ticket 23's).
+	// inlineTypes are shown in the page; a PDF only downloads, never
+	// previewed (SPEC §6.6).
 	inlineTypes  = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 	typeAliases  = map[string]string{"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg"}
 	attachmentID = regexp.MustCompile(`^[A-Za-z0-9_=+/.-]+$`)
