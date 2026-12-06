@@ -243,3 +243,82 @@ func retryAfter(raw string) time.Duration {
 	}
 	return time.Duration(n) * time.Second
 }
+
+// YKPath is core's "who is in YK" (docs/club-members.md), the same
+// permission (members:read).
+const YKPath = "/v1/members/yk"
+
+const (
+	// ykPage is how many people one page of YKPath asks for (core: 1–200).
+	ykPage = 200
+	// maxYKPages bounds the pages read: far more than YK ever is.
+	maxYKPages = 10
+)
+
+// YKMember is one person core has in YK: everyone in a YK root's tree, each
+// once, a disabled account with Enabled false; nobody core is erasing.
+type YKMember struct {
+	Sub       string `json:"sub"`
+	FirstName string `json:"firstName"`
+	LastName  string `json:"lastName"`
+	Enabled   bool   `json:"enabled"`
+}
+
+// YK asks core for everyone in YK, every page (ordered by subject). Nothing
+// is kept. Any error is no answer for anyone, and names nobody.
+func (c *Client) YK(ctx context.Context) ([]YKMember, error) {
+	token, err := c.tokens.Token(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []YKMember{}
+	after := ""
+	for range maxYKPages {
+		query := url.Values{"limit": {strconv.Itoa(ykPage)}}
+		if after != "" {
+			query.Set("after", after)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+YKPath+"?"+query.Encode(), nil)
+		if err != nil {
+			return nil, errors.New("members yk: the request could not be built")
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/json")
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("members yk: core did not answer (%s)", transportKind(err))
+		}
+		if resp.StatusCode != http.StatusOK {
+			refused := c.refused(resp)
+			resp.Body.Close()
+			return nil, fmt.Errorf("members yk: %w", refused)
+		}
+		var answer struct {
+			Members *[]YKMember `json:"members"`
+			Next    *string     `json:"next"`
+		}
+		err = json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&answer)
+		resp.Body.Close()
+		if err != nil || answer.Members == nil {
+			return nil, errors.New("members yk: core's answer is not the contract's JSON")
+		}
+		if len(*answer.Members) > ykPage {
+			return nil, errors.New("members yk: core answered more than asked")
+		}
+		for _, m := range *answer.Members {
+			if !subject(m.Sub) || m.Sub <= after {
+				return nil, errors.New("members yk: core answered someone who is not a subject, or out of order")
+			}
+			after = m.Sub
+			out = append(out, m)
+		}
+		if answer.Next == nil {
+			return out, nil
+		}
+		if !subject(*answer.Next) || *answer.Next < after {
+			return nil, errors.New("members yk: core's next page is not after its last person")
+		}
+		after = *answer.Next
+	}
+	return nil, errors.New("members yk: more pages than YK ever has")
+}

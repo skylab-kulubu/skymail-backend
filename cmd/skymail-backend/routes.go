@@ -164,6 +164,9 @@ func newApp(deps appDeps) *fiber.App {
 		// Whom an address may be given to: core's Members by name (ticket
 		// 25), YK's alone.
 		v1.Get("/members", manage, h.Members)
+		// YK without an address, for "Adres ver" before anything is typed
+		// (core GET /v1/members/yk).
+		v1.Get("/members/yk", manage, h.YKWithoutAddress)
 		v1.Post("/addresses", manage, h.Assign)
 		v1.Delete("/addresses/:address", manage, h.Cancel)
 		v1.Post("/addresses/:address/confirm-exchange", manage, h.ConfirmExchange)
@@ -284,6 +287,10 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/team/reassign", teamWrite, h.Reassign)
 		v1.Post("/team/reassign/:id/revoke", teamWrite, h.Revoke)
 		v1.Get("/team/reassignments", teamRead, h.Reassignments)
+
+		// DK's reading of others' mail, from the audit log (SPEC §4: shown
+		// to YK and DK).
+		v1.Get("/audit/mail-access", teamRead, h.MailAccess)
 	}
 	return app
 }

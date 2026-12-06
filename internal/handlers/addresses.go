@@ -40,6 +40,7 @@ type Addresses struct {
 	now     func() time.Time
 	members membership.Resolver
 	search  MemberSearcher
+	yk      YKLister
 	names   NameSource
 	// searches is each YK member's search budget (GET /v1/members).
 	searches searchBudget
