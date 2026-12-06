@@ -287,6 +287,10 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/team/reassign", teamWrite, h.Reassign)
 		v1.Post("/team/reassign/:id/revoke", teamWrite, h.Revoke)
 		v1.Get("/team/reassignments", teamRead, h.Reassignments)
+
+		// DK's reading of others' mail, from the audit log (SPEC §4: shown
+		// to YK and DK).
+		v1.Get("/audit/mail-access", teamRead, h.MailAccess)
 	}
 	return app
 }

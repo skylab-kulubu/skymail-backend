@@ -832,6 +832,91 @@ const docTemplate = `{
                 },
                 "type": "object"
             },
+            "mail.Access": {
+                "properties": {
+                    "action": {
+                        "description": "Action: mail.thread_opened, mail.message_opened,\nmail.attachment_opened, mail.remote_image_opened, mail.threads_listed,\nmail.searched, mail.drafts_listed or mail.draft_opened.",
+                        "example": "mail.message_opened",
+                        "type": "string"
+                    },
+                    "actor_name": {
+                        "example": "Deniz Kaya",
+                        "type": "string"
+                    },
+                    "actor_sub": {
+                        "description": "ActorSub is who read it (DK); ActorName their \"Ad Soyad\" from core,\nleft out when core gives none.",
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    },
+                    "at": {
+                        "description": "At: when it was read.",
+                        "type": "string"
+                    },
+                    "box": {
+                        "description": "Box: person (an address holder's \"Benim postalarım\") or team\n(\"info@ / Sahipsiz\").",
+                        "enum": [
+                            "person",
+                            "team"
+                        ],
+                        "example": "person",
+                        "type": "string"
+                    },
+                    "details": {
+                        "additionalProperties": {},
+                        "description": "Details: the rest of the line, as written (for a list or a search the\nfolder, the page, the filters and the text searched for; for an image\nits number). Never the mail's content.",
+                        "type": "object"
+                    },
+                    "draft_id": {
+                        "type": "integer"
+                    },
+                    "id": {
+                        "example": 812,
+                        "type": "integer"
+                    },
+                    "message_id": {
+                        "description": "MessageID, ThreadID, DraftID: what was opened (one of them, or none\nfor a list or a search).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "person_name": {
+                        "example": "Ayşe Yılmaz",
+                        "type": "string"
+                    },
+                    "person_sub": {
+                        "description": "PersonSub is whose \"Benim postalarım\" it was (box person);\nPersonName their \"Ad Soyad\" from core, left out when core gives none.",
+                        "example": "0b7d1c4e-2f3a-4b5c-8d9e-0f1a2b3c4d5e",
+                        "type": "string"
+                    },
+                    "thread_id": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.AccessPage": {
+                "properties": {
+                    "has_more": {
+                        "description": "HasMore: a next page follows.",
+                        "type": "boolean"
+                    },
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Access"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "page": {
+                        "example": 1,
+                        "type": "integer"
+                    },
+                    "page_size": {
+                        "example": 50,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "mail.Address": {
                 "properties": {
                     "address": {
@@ -2900,6 +2985,83 @@ const docTemplate = `{
                 "summary": "Ask for the alias to be taken off Exchange",
                 "tags": [
                     "Addresses"
+                ]
+            }
+        },
+        "/v1/audit/mail-access": {
+            "get": {
+                "description": "The audit log's lines of DK reading someone else's mail (SPEC §4: who, when, which message), newest first: an address holder's \"Benim postalarım\" (box person, whose in person_sub) or \"info@ / Sahipsiz\" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names (\"Ad Soyad\") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).",
+                "parameters": [
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Lines per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.AccessPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "DK's reading of others' mail",
+                "tags": [
+                    "Audit"
                 ]
             }
         },
