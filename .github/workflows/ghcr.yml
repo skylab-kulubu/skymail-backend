@@ -1,0 +1,59 @@
+name: GHCR
+
+# The images are built once, by e-skylab's shared workflow (ADR 0103), pinned to a full commit SHA
+# and its release (# vX.Y.Z; Dependabot moves both).
+# main: built on their own runners and pushed as one OCI index with an SBOM and provenance:
+#   sandbox, sha-<7>; then the sandbox is deployed. main no longer pushes latest: latest moves only
+#   with a release (surum.yml).
+# production: when a push to main has tested this tree green (checks.yml's gate job) and that
+#   commit's sha-<7> image exists, it is promoted as is (same digest) to production and sha-<7>: no
+#   rebuild. Otherwise (a hotfix straight on production) the tree is built. The production Dokploy
+#   application pins the image by digest; the release wizard writes the digest and deploys, so no
+#   production hook is called here.
+# The Exchange worker (exchange-worker/Dockerfile, ghcr.io/skylab-kulubu/skymail-exchange-worker)
+# is a second image of the same tree, built, promoted and released the same way. It is linux/amd64
+# only for now: its Dockerfile downloads PowerShell's linux-x64 release, checked against one
+# SHA-256 (ADR 0103, deviation in the appendix).
+on:
+  push:
+    branches: [main, production]
+
+permissions: {}
+
+# production's pushes one after the other; main's never cancel each other.
+concurrency:
+  group: ghcr-${{ github.ref == 'refs/heads/production' && 'production' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  imaj:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      security-events: write
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+    with:
+      imaj: ghcr.io/skylab-kulubu/skymail-backend
+      kaynak_bulma: gate-kosusu
+      gate_is_akisi: checks.yml
+      gate_isi: gate
+    secrets:
+      sandbox_kancasi: ${{ secrets.DOKPLOY_SANDBOX_DEPLOY_HOOK }}
+
+  exchange-worker:
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      security-events: write
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+    with:
+      imaj: ghcr.io/skylab-kulubu/skymail-exchange-worker
+      dockerfile: exchange-worker/Dockerfile
+      platformlar: linux/amd64
+      kaynak_bulma: gate-kosusu
+      gate_is_akisi: checks.yml
+      gate_isi: gate
+    secrets:
+      sandbox_kancasi: ${{ secrets.DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK }}

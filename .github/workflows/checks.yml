@@ -10,7 +10,7 @@ name: Checks
 # - fast: pull requests into main. The jobs run unless only Markdown (or LICENSE) changed.
 # - tested: the push to production and pull requests into production whose tree a push to main has
 #   already tested green (production is a squash of main, so the tree is compared, not the commit).
-#   Nothing runs again; release.yml promotes that tree's main image instead of rebuilding it.
+#   Nothing runs again; ghcr.yml promotes that tree's main image instead of rebuilding it.
 # One required check: gate.
 on:
   pull_request:
@@ -230,7 +230,7 @@ jobs:
             exit 1
           fi
 
-  # The images release.yml builds, built here without pushing, so a broken
+  # The images ghcr.yml builds, built here without pushing, so a broken
   # Dockerfile shows on the pull request rather than after the merge: the
   # backend's and the Exchange worker's (exchange-worker/Dockerfile, whose
   # PowerShell and module downloads are checked against their digests).
