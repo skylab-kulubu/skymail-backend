@@ -310,3 +310,124 @@ func TestMemberSearchBudget(t *testing.T) {
 		t.Fatalf("the next minute: %d %s", status, body)
 	}
 }
+
+// fakeYK is core's GET /v1/members/yk: list answers, err refuses.
+type fakeYK struct {
+	list  []core.YKMember
+	err   error
+	asked int
+}
+
+func (f *fakeYK) YK(context.Context) ([]core.YKMember, error) {
+	f.asked++
+	return f.list, f.err
+}
+
+// "Adres ver" before anything is typed: YK who may be given an address and
+// hold none, by family name in Turkish order. Not the ones with an address,
+// a disabled account, YK at the top alone (not a Member) or anyone core is
+// erasing. Only YK; core not answering is 503 with Retry-After.
+func TestYKWithoutAddress(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	store := addresses.NewStore(db.Pool)
+	const (
+		subTop     = "77777777-7777-4777-8777-777777777777" // YK at the top alone: not a Member
+		subErasing = "88888888-8888-4888-8888-888888888888"
+	)
+	members := &fakeMembers{said: map[string]core.Member{
+		subYK:      coreYK,
+		subUse:     {Found: true, Member: true, YK: true, Enabled: true, FirstName: "Çağla", LastName: "Işık"},
+		subMember:  {Found: true, Member: true, YK: true, Enabled: true, FirstName: "Ali", LastName: "İnce"},
+		subNoRole:  {Found: true, Member: true, YK: true, Enabled: true, FirstName: "Can", LastName: "Işık"},
+		subTop:     {Found: true, YK: true, Enabled: true, FirstName: "Ü", LastName: "Üst"},
+		subErasing: {Found: true, Erasing: true},
+	}}
+	yk := &fakeYK{list: []core.YKMember{
+		{Sub: subYK, FirstName: "Kağan", LastName: "Kıvanç", Enabled: true},
+		{Sub: subUse, FirstName: "Çağla", LastName: "Işık", Enabled: true},
+		{Sub: subDK, FirstName: "Kapalı", LastName: "Hesap", Enabled: false},
+		{Sub: subNoRole, FirstName: "Can", LastName: "Işık", Enabled: true},
+		{Sub: subMember, FirstName: "Ali", LastName: "İnce", Enabled: true},
+		{Sub: subTop, FirstName: "Ü", LastName: "Üst", Enabled: true},
+		{Sub: subErasing, FirstName: "S", LastName: "S", Enabled: true},
+	}}
+	h := handlers.NewAddresses(store, func() time.Time { return now }).WithMembers(members).WithYK(yk)
+	c := client{t: t, app: newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		Addresses:      h,
+	})}
+	if _, err := store.AssignMember(context.Background(), subYK, "kagan.kivanc@yildizskylab.com", subYK, ykMember, now); err != nil {
+		t.Fatal(err)
+	}
+	for sub, want := range map[string]int{subUse: 403, subDK: 403, subNoRole: 403, "": 401} {
+		if status, _ := c.do("GET", "/v1/members/yk", sub, ""); status != want {
+			t.Errorf("as %q: %d, want %d", sub, status, want)
+		}
+	}
+	if yk.asked != 0 {
+		t.Fatalf("core asked for a refused caller: %d", yk.asked)
+	}
+	status, body := c.do("GET", "/v1/members/yk", subMember, "")
+	if status != 200 {
+		t.Fatalf("%d %s", status, body)
+	}
+	var got []handlers.Member
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatal(err)
+	}
+	// Family name first, in Turkish order (Işık before İnce: ı before i),
+	// given name next (Can before Çağla: c before ç).
+	want := []string{subNoRole, subUse, subMember}
+	if len(got) != len(want) {
+		t.Fatalf("%s", body)
+	}
+	for i, m := range got {
+		if m.Sub != want[i] || !m.InYK || m.Address != nil || m.SchoolEmail != nil {
+			t.Fatalf("%d: %+v in %s", i, m, body)
+		}
+	}
+	if got[1].Name != "Çağla Işık" || got[1].GivenName != "Çağla" || got[1].FamilyName != "Işık" {
+		t.Fatalf("names: %+v", got[1])
+	}
+	if !strings.Contains(body, `"school_email":null`) || !strings.Contains(body, `"address":null`) {
+		t.Fatalf("shape: %s", body)
+	}
+
+	// core not answering: 503 with its Retry-After; nothing about anyone.
+	yk.err = &core.StatusError{Status: 503, Code: "members_directory_unavailable", RetryAfter: 40 * time.Second}
+	if status, retry, body := withRetryAfter(c, "/v1/members/yk", subMember); status != 503 || retry != "40" || !strings.Contains(body, "members.unavailable") {
+		t.Fatalf("core down: %d %q %s", status, retry, body)
+	}
+	yk.err = nil
+	members.down = true
+	if status, _, body := withRetryAfter(c, "/v1/members/yk", subMember); status != 503 || !strings.Contains(body, "members.unavailable") {
+		t.Fatalf("resolve down: %d %s", status, body)
+	}
+	members.down = false
+
+	// It is one of the YK member's searches.
+	var last int
+	for range handlers.SearchesPerMinute {
+		last, _ = c.do("GET", "/v1/members/yk", subYK, "")
+	}
+	if status, retry, _ := withRetryAfter(c, "/v1/members/yk", subYK); last != 200 || status != 429 || retry == "" {
+		t.Fatalf("budget: last %d, then %d %q", last, status, retry)
+	}
+
+	// Without core (no CORE_URL): 503.
+	none := client{t: t, app: newApp(appDeps{
+		Auth:           middlewares.NewAuth("skymail", fakeKeycloak(t)),
+		Readiness:      health.NewReadiness(&fakeDB{}, health.Options{MaxAge: 1}),
+		TrustedProxies: []string{"127.0.0.0/8"},
+		Addresses:      handlers.NewAddresses(store, func() time.Time { return now }).WithMembers(members),
+	})}
+	if status, body := none.do("GET", "/v1/members/yk", subYK, ""); status != 503 || !strings.Contains(body, "members.unavailable") {
+		t.Fatalf("no core: %d %s", status, body)
+	}
+}
