@@ -157,6 +157,23 @@ func orNone(azp string) string {
 	return azp
 }
 
+// KeepRoles narrows the request's caller to the roles of keep they hold (the
+// pilot gate's address managers: skymail:addresses alone for the request).
+func KeepRoles(c fiber.Ctx, keep ...string) {
+	caller, ok := CallerOf(c)
+	if !ok {
+		return
+	}
+	roles := []string{}
+	for _, role := range caller.Roles {
+		if slices.Contains(keep, role) {
+			roles = append(roles, role)
+		}
+	}
+	caller.Roles = roles
+	c.Locals(callerKey, caller)
+}
+
 // RequireAnyRole lets through a caller with one of roles; 403 otherwise.
 func RequireAnyRole(roles ...string) fiber.Handler {
 	return func(c fiber.Ctx) error {
