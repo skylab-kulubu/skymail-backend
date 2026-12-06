@@ -45,14 +45,15 @@
 
 ## Hızlı başlangıç
 
-Hazır imaj GHCR'de ve herkese açık (giriş gerekmez): `ghcr.io/skylab-kulubu/skymail-backend`.
+Hazır imaj GHCR'de ve herkese açık (giriş gerekmez): `ghcr.io/skylab-kulubu/skymail-backend`, iki platformlu (linux/amd64, linux/arm64). Sürümler SemVer'dir; her yayın bir `vX.Y.Z` GitHub Release'idir ve değişiklik notu oradadır (ADR 0103).
 
 | Etiket | Ne |
 |---|---|
-| `latest`, `sandbox` | main'in son commit'i; sandbox bunu koşar |
-| `sha-<7>` | belirli bir commit'in imajı (sürümü sabitlemek için) |
-| `production` | production dalının imajı: main'de test edilmiş aynı ağacın imajı yeniden derlenmeden bu etiketi alır (ADR-0089). İlk production yayınından sonra görünür |
-| `<sürüm>`, `<büyük>.<küçük>` | `v*.*.*` etiketi ya da GitHub release'i yayınlanınca (henüz yok) |
+| `vX.Y.Z` | bir yayın; değişmez (main'de bir kez derlenen imaja eklenir, yeniden derlenmez). İlk yayından sonra görünür |
+| `vX.Y`, `vX`, `latest` | o dizideki son yayın / son kararlı yayın. İlk `vX.Y.Z` yayınından önce `latest`, main'in ADR 0103 geçişinden önceki son imajında durur ve ilerlemez; o zamana dek `sandbox` ya da `sha-<7>` kullanılır |
+| `sha-<7>` | tek bir commit'in imajı |
+| `sandbox` | main'in son hali (her main push'unda); dış kurulum için değil |
+| `production` | platformun production'ında koşan; dış kurulum için değil |
 
 **Posta sunucusu:** SkyMail SMTP ya da IMAP sunucusu kullanmaz. Posta kutusu Microsoft 365'teki tek Exchange Online kutusu `info@`'dur ve yalnız Microsoft Graph (v1.0) ile okunur ve yazılır. Denemek için `SKYMAIL_GRAPH=fake`: süreç içinde bellek içi sahte bir `info@` kutusu açılır, Graph'ın HTTP dilini konuşur, dışarıya hiçbir posta gitmez ("Sahte Graph"). Gerçek kutu yalnız production'da: `SKYMAIL_GRAPH=graph` ve `GRAPH_*` sertifikası.
 
@@ -107,7 +108,7 @@ docker run --rm -p 127.0.0.1:3000:3000 \
   -e DATABASE_MIGRATIONS_MODE=apply \
   -e KEYCLOAK_REALM_URL=https://keycloak.example.com/realms/ornek \
   -e SKYMAIL_GRAPH=fake \
-  ghcr.io/skylab-kulubu/skymail-backend:latest
+  ghcr.io/skylab-kulubu/skymail-backend:latest   # son yayın; belirli sürüm için :vX.Y.Z (ilk yayına dek: :sandbox)
 ```
 
 **Zorunlu ortam değişkenleri** (gerisi isteğe bağlı; tam liste "Ortam değişkenleri"nde):
@@ -696,10 +697,11 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## Dağıtım
 
-- `release.yml`: main'e push → `ghcr.io/skylab-kulubu/skymail-backend:latest`, `:sandbox`, `:sha-<7>` ve sandbox Dokploy kancası. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de test edilmiş aynı ağacın imajı yeniden derlenmeden `:production` ve `:sha-<7>` olur; öyle bir imaj yoksa (production'a doğrudan düzeltme) yeniden derlenir. `v*.*.*` etiketi semver etiketleri de basar. Exchange işçisinin imajı (`ghcr.io/skylab-kulubu/skymail-exchange-worker`) aynı ağaçtan ayrı işle aynı kalıpla derlenir, etiketlenir ve terfi eder; kancaları `DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_EXCHANGE_WORKER_DEPLOY_HOOK`.
+- İmaj: [`ghcr.yml`](.github/workflows/ghcr.yml) e-skylab'ın ortak iş akışını (ADR 0103) çağırır: main push'unda imajı iki platform için bir kez derler (`sandbox`, `sha-<7>`; SBOM ve provenance, Trivy taraması) ve sandbox Dokploy kancasını çağırır. `production`'a push (main'in tek squash commit'i, ADR-0089) → main'de aynı ağacı yeşil test etmiş imaj yeniden derlenmeden `:production` ve `:sha-<7>` olur; ağaç main'de var ama test edilmiş imaj yoksa iş durur, derlemez; yalnız main'in hiç görmediği ağaç (production'a doğrudan düzeltme) derlenir. production'ın Dokploy imaj alanı özete sabittir; dağıtımı yayın sihirbazı yapar. Exchange işçisinin imajı (`ghcr.io/skylab-kulubu/skymail-exchange-worker`) aynı ağaçtan aynı kalıpla derlenir, terfi eder ve aynı sürümü alır; şimdilik yalnız linux/amd64 (Dockerfile PowerShell'in linux-x64 paketini tek SHA-256 ile indirir); sandbox kancası `DOKPLOY_EXCHANGE_WORKER_SANDBOX_DEPLOY_HOOK`.
+- Sürüm: yayın sihirbazı production'da koşan özeti doğruladıktan sonra `vX.Y.Z` Release'ini açar; [`surum.yml`](.github/workflows/surum.yml) iki imaja da `vX.Y.Z` (ve `vX.Y`, `vX`, `latest`) ekler, derlemez. PR başlıkları Conventional Commits biçimindedir ([`pr.yml`](.github/workflows/pr.yml)); not ve sürüm bunlardan hesaplanır. [`tarama.yml`](.github/workflows/tarama.yml) `production` ve `latest`'i haftada bir Trivy ile tarar (yalnız rapor).
 - Dal modeli: iş main'e PR'la girer, main sandbox'a gider; production'a geçiş main'in ağacının tek squash commit'idir (ADR-0089).
 - Paket görünürlüğü **public**: Dokploy GHCR'dan anonim çeker.
-- Kanca sırları (`DOKPLOY_SANDBOX_DEPLOY_HOOK`, `DOKPLOY_DEPLOY_HOOK`) yokken release imajı iter, dağıtmaz ve uyarı basar.
+- Sandbox kanca sırrı (`DOKPLOY_SANDBOX_DEPLOY_HOOK`) yokken iş akışı imajı iter, dağıtmaz.
 - Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır. Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
 - Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı (ADR-0049). Sırlar ortamda OpenBao referansıdır; döndürülen sır yeniden deploy'la gelir (ADR-0050).
 - Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir. Açılış sırası (bilet 26): `dry-run` bir gün → `on` + `SKYMAIL_PILOT_SUBS` (Yusuf ve bir YK üyesi) → `SKYMAIL_PILOT_SUBS` kaldırılır (bütün YK). Geri dönüş `SKYMAIL_READER=off`.
