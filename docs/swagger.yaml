@@ -1664,7 +1664,8 @@ paths:
         hesapta"; tried again by itself). state keeps the ones in the listed states;
         in_yk=false the pending and active ones whose owner is not in YK ("YK''da
         değil"); release_question=open the ones with an open question ("Karar bekleyen").
-        Needs skymail:manage (YK) or skymail:read (DK, read-only).'
+        Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read (DK,
+        read-only).'
       parameters:
       - description: Comma-separated states
         example: pending,active
@@ -1728,7 +1729,7 @@ paths:
         A released address is kept 12 months for the person who had it: anyone else
         gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk
         …) are 400 address.reserved. When the address becomes active the person is
-        told by SkyNotify. Written to the audit log. Needs skymail:manage.'
+        told by SkyNotify. Written to the audit log. Needs skymail:manage or skymail:addresses.'
       requestBody:
         content:
           application/json:
@@ -1795,7 +1796,8 @@ paths:
         again. An address given again from released, available or removed goes back
         to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto
         an add command never sent is superseded; one that may have reached Exchange
-        is followed by a remove. Written to the audit log. Needs skymail:manage.
+        is followed by a remove. Written to the audit log. Needs skymail:manage or
+        skymail:addresses.
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1851,7 +1853,8 @@ paths:
         with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable
         with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange
         worker''s result takes this same step by itself; confirming by hand supersedes
-        the command still on its way. Written to the audit log. Needs skymail:manage.'
+        the command still on its way. Written to the audit log. Needs skymail:manage
+        or skymail:addresses.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1920,7 +1923,7 @@ paths:
         to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto
         the Exchange worker''s result takes this same step by itself; confirming by
         hand supersedes the command still on its way. Written to the audit log. Needs
-        skymail:manage.'
+        skymail:manage or skymail:addresses.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -1980,7 +1983,7 @@ paths:
         address.exchange_manual in manual mode (use the exchange plan and confirm-exchange
         or confirm-removed), address.exchange_in_progress while a command is on its
         way, address.no_exchange_work when the address needs nothing in Exchange.
-        Written to the audit log. Needs skymail:manage.'
+        Written to the audit log. Needs skymail:manage or skymail:addresses.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -2039,7 +2042,7 @@ paths:
         (quarantine_until); the same person may take it back. The person''s "Benim
         postalarım" closes at once and they are told by SkyNotify; an open release
         question closes. A pending address is cancelled with DELETE instead. Written
-        to the audit log. Needs skymail:manage.'
+        to the audit log. Needs skymail:manage or skymail:addresses.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -2098,8 +2101,8 @@ paths:
         keep: the question closes and the address stays; it is not asked again until
         the person is in YK again and leaves again. Unanswered, the question stays
         open and the address active. Both are written to the audit log. 409 address.no_release_question
-        when none is open. Needs skymail:manage (DK sees the question, does not answer
-        it).'
+        when none is open. Needs skymail:manage or skymail:addresses (DK sees the
+        question, does not answer it).'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -2165,7 +2168,7 @@ paths:
         plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto
         the Exchange worker takes the alias off and its result makes the address removed.
         Asking again changes nothing. Release an active address first. Written to
-        the audit log. Needs skymail:manage.'
+        the audit log. Needs skymail:manage or skymail:addresses.'
       parameters:
       - description: The club address
         example: kagan.kivanc@yildizskylab.com
@@ -2225,8 +2228,8 @@ paths:
         the plan: the wizard should not apply a plan older than the latest change.
         exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and
         confirms each line; auto, the Exchange worker takes the aliases on and off
-        by itself (the plan still lists what is on its way). Needs skymail:manage
-        or skymail:read (DK, read-only).'
+        by itself (the plan still lists what is on its way). Needs skymail:manage,
+        skymail:addresses or skymail:read (DK, read-only).'
       responses:
         "200":
           content:
@@ -2258,7 +2261,7 @@ paths:
         by dots; then the first given name with the last family name, and the names
         run together. Reserved addresses are left out; each says whether it may be
         given now. When none is free YK chooses another form. The names travel in
-        the body, not the URL. Needs skymail:manage.'
+        the body, not the URL. Needs skymail:manage or skymail:addresses.'
       requestBody:
         content:
           application/json:
@@ -2429,8 +2432,8 @@ paths:
   /v1/me:
     get:
       description: 'The caller as SkyMail sees them: Keycloak subject, name and SkyMail
-        roles (skymail:use, skymail:manage, skymail:read; none for a Member outside
-        YK and DK, whose club address alone opens "Benim postalarım").'
+        roles (skymail:use, skymail:manage, skymail:read, skymail:addresses; none
+        for a Member outside YK and DK, whose club address alone opens "Benim postalarım").'
       responses:
         "200":
           content:
@@ -4615,10 +4618,10 @@ paths:
         their pending or active club address, if any. q: at most 64 characters with
         a word of at least 2 letters or digits (400 members.bad_query). core not answering:
         503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited
-        with Retry-After (each YK member 20 a minute, so core''s budget stays for
-        the assignments; core''s own 429 too). Wait at least 300 ms after the last
-        key and 2 characters before searching. The search is not logged, only how
-        many were found. Needs skymail:manage.'
+        with Retry-After (each caller, YK or ADMIN, 20 a minute, so core''s budget
+        stays for the assignments; core''s own 429 too). Wait at least 300 ms after
+        the last key and 2 characters before searching. The search is not logged,
+        only how many were found. Needs skymail:manage or skymail:addresses.'
       parameters:
       - description: Part of the name
         example: Kağan
@@ -4686,7 +4689,7 @@ paths:
         or active one. By family name, then given name (Turkish order); the same shape
         as GET /v1/members, in_yk true, school_email and address null. core not answering:
         503 members.unavailable with Retry-After; it counts as one of the YK member''s
-        searches (429 members.rate_limited). Needs skymail:manage.'
+        searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.'
       responses:
         "200":
           content:
@@ -6693,7 +6696,9 @@ paths:
         The leaver''s view stays (DK still reads it). Answers the reassignment''s
         id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages
         it gave. Written to the audit log, one line (mail.reassigned, target reassignment:<id>:
-        the leaver, the successor, the messages). Needs skymail:manage.'
+        the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses;
+        with skymail:addresses alone (ADMIN, who reads no mail) the successor is never
+        the caller (403 mail.reassign_to_self).'
       requestBody:
         content:
           application/json:
@@ -6727,7 +6732,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/apperrors.Problem'
-          description: Forbidden
+          description: mail.reassign_to_self
         "404":
           content:
             application/json:
@@ -6751,7 +6756,8 @@ paths:
         the successor no longer sees those messages, unless they see them for another
         reason (a recipient, another assignment). 404 mail.reassignment_not_found
         when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked,
-        with the messages). Needs skymail:manage.'
+        with the messages). Needs skymail:manage or skymail:addresses (ADMIN: gives
+        the mail, reads none of it).'
       parameters:
       - description: Reassignment id
         in: path
@@ -6794,7 +6800,8 @@ paths:
         address back (it is theirs, pending or active, again), an open reassignment
         of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke):
         the Adresler screen asks for state=open once and matches from_sub with the
-        owners. Needs skymail:manage (YK) or skymail:read (DK, read-only).'
+        owners. Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read
+        (DK, read-only).'
       parameters:
       - description: The leaver
         in: query

@@ -150,6 +150,23 @@ func TestAuthenticateKeepsTheCaller(t *testing.T) {
 	}
 }
 
+// ADMIN's token carries skymail:addresses alone (the club addresses, no
+// mail): the caller keeps it, after SkyMail's other roles.
+func TestAuthenticateKeepsTheAddressRole(t *testing.T) {
+	realm := oidctest.NewRealm(t, "e-skylab")
+	status, body := call(t, app(realm.URL), "/v1/me", realm.Token(t, claimsFor(subAyse, "skymail", RoleAddresses, RoleRead)))
+	if status != 200 {
+		t.Fatalf("status %d: %s", status, body)
+	}
+	var caller Caller
+	if err := json.Unmarshal([]byte(body), &caller); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(caller.Roles, ",") != "skymail:read,skymail:addresses" {
+		t.Fatalf("caller %+v", caller)
+	}
+}
+
 // The name is the token's: its name claim, else given_name and family_name;
 // Name alone falls back to the username, FullName (a message's From) never.
 func TestAuthenticateNames(t *testing.T) {
