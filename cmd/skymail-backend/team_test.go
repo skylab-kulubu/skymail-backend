@@ -412,6 +412,9 @@ func TestTeamMailbox(t *testing.T) {
 		if err := store.Cancel(context.Background(), subYK, "yeni.adres@yildizskylab.com"); err != nil {
 			t.Fatal(err)
 		}
+		// ADMIN reads no mail: never to themselves (YK keeps it as before).
+		f.want(f.postJSON(teamPath("/reassign"), subAdmin, `{"from_sub": "`+subMember+`", "to_sub": "`+subAdmin+`"}`), 403, "mail.reassign_to_self")
+		f.want(f.postJSON(teamPath("/reassign"), subYK, `{"from_sub": "`+subNoRole+`", "to_sub": "`+subYK+`"}`), 404, "mail.person_not_found")
 		// ADMIN (skymail:addresses) gives it, as YK does: the audit log
 		// names ADMIN.
 		a := f.postJSON(teamPath("/reassign"), subAdmin, body)
