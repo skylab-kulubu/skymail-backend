@@ -10,8 +10,8 @@ COPY . .
 # The migrations and the API document are embedded in the binary.
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o skymail-backend ./cmd/skymail-backend
 
-# Final stage
-FROM alpine:latest
+# Final stage: pinned by tag and digest (Dependabot's docker updates move both).
+FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
 RUN apk add --no-cache ca-certificates tzdata && adduser -S -D -H skymail
 WORKDIR /app
 COPY --from=builder /app/skymail-backend .
