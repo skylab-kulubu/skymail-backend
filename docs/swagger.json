@@ -825,6 +825,91 @@
                 },
                 "type": "object"
             },
+            "mail.Access": {
+                "properties": {
+                    "action": {
+                        "description": "Action: mail.thread_opened, mail.message_opened,\nmail.attachment_opened, mail.remote_image_opened, mail.threads_listed,\nmail.searched, mail.drafts_listed or mail.draft_opened.",
+                        "example": "mail.message_opened",
+                        "type": "string"
+                    },
+                    "actor_name": {
+                        "example": "Deniz Kaya",
+                        "type": "string"
+                    },
+                    "actor_sub": {
+                        "description": "ActorSub is who read it (DK); ActorName their \"Ad Soyad\" from core,\nleft out when core gives none.",
+                        "example": "6f1c2b0e-8a52-4a3e-9d0e-1f2a3b4c5d6e",
+                        "type": "string"
+                    },
+                    "at": {
+                        "description": "At: when it was read.",
+                        "type": "string"
+                    },
+                    "box": {
+                        "description": "Box: person (an address holder's \"Benim postalarım\") or team\n(\"info@ / Sahipsiz\").",
+                        "enum": [
+                            "person",
+                            "team"
+                        ],
+                        "example": "person",
+                        "type": "string"
+                    },
+                    "details": {
+                        "additionalProperties": {},
+                        "description": "Details: the rest of the line, as written (for a list or a search the\nfolder, the page, the filters and the text searched for; for an image\nits number). Never the mail's content.",
+                        "type": "object"
+                    },
+                    "draft_id": {
+                        "type": "integer"
+                    },
+                    "id": {
+                        "example": 812,
+                        "type": "integer"
+                    },
+                    "message_id": {
+                        "description": "MessageID, ThreadID, DraftID: what was opened (one of them, or none\nfor a list or a search).",
+                        "example": 42,
+                        "type": "integer"
+                    },
+                    "person_name": {
+                        "example": "Ayşe Yılmaz",
+                        "type": "string"
+                    },
+                    "person_sub": {
+                        "description": "PersonSub is whose \"Benim postalarım\" it was (box person);\nPersonName their \"Ad Soyad\" from core, left out when core gives none.",
+                        "example": "0b7d1c4e-2f3a-4b5c-8d9e-0f1a2b3c4d5e",
+                        "type": "string"
+                    },
+                    "thread_id": {
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
+            "mail.AccessPage": {
+                "properties": {
+                    "has_more": {
+                        "description": "HasMore: a next page follows.",
+                        "type": "boolean"
+                    },
+                    "items": {
+                        "items": {
+                            "$ref": "#/components/schemas/mail.Access"
+                        },
+                        "type": "array",
+                        "uniqueItems": false
+                    },
+                    "page": {
+                        "example": 1,
+                        "type": "integer"
+                    },
+                    "page_size": {
+                        "example": 50,
+                        "type": "integer"
+                    }
+                },
+                "type": "object"
+            },
             "mail.Address": {
                 "properties": {
                     "address": {
@@ -2896,6 +2981,83 @@
                 ]
             }
         },
+        "/v1/audit/mail-access": {
+            "get": {
+                "description": "The audit log's lines of DK reading someone else's mail (SPEC §4: who, when, which message), newest first: an address holder's \"Benim postalarım\" (box person, whose in person_sub) or \"info@ / Sahipsiz\" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names (\"Ad Soyad\") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).",
+                "parameters": [
+                    {
+                        "description": "Page, from 1",
+                        "in": "query",
+                        "name": "page",
+                        "schema": {
+                            "default": 1,
+                            "type": "integer"
+                        }
+                    },
+                    {
+                        "description": "Lines per page",
+                        "in": "query",
+                        "name": "page_size",
+                        "schema": {
+                            "default": 50,
+                            "maximum": 100,
+                            "type": "integer"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/mail.AccessPage"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "mail.bad_query"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "DK's reading of others' mail",
+                "tags": [
+                    "Audit"
+                ]
+            }
+        },
         "/v1/exchange-commands/{id}": {
             "get": {
                 "description": "Application permission (ADR 0101, e-skylab ADR 0104): only skymail-exchange-worker's service account token (client credentials; client_id = azp = skymail-exchange-worker) issued for skymail with SkyMail's role skymail:exchange may call it; a person's token is refused with 403 whatever roles it holds. The claim check: an Exchange command on RabbitMQ carries its id, version and expiry alone, and the worker reads here the address it is about. Only a live command answers (pending or published, its expires_at not passed); an answered, taken back or out of date one is 410, so the worker applies nothing and sends no result. Each caller has 600 calls a minute (429). Errors are RFC 7807 problems with a fixed code; the logs carry the id and the code, never the address.",
@@ -4439,7 +4601,7 @@
         },
         "/v1/me/messages/{id}/attachments/{aid}": {
             "get": {
-                "description": "The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF preview is ticket 23's). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.",
+                "description": "The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF is never previewed). Every answer carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -6229,6 +6391,75 @@
                     }
                 ],
                 "summary": "Search the Members by name",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
+        "/v1/members/yk": {
+            "get": {
+                "description": "For \"Adres ver\" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/handlers.Member"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.rate_limited"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "YK members without an address",
                 "tags": [
                     "Addresses"
                 ]
