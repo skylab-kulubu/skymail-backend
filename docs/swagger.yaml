@@ -3327,9 +3327,9 @@ paths:
         WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff.
         inline=1 shows an image in the page (cid: images, preview); a PDF and anything
         else, and without inline=1, downloads (Content-Disposition: attachment; a
-        PDF preview is ticket 23''s). Every answer but a PDF carries Content-Security-Policy:
-        sandbox. The file name loses its bidirectional control characters. Needs an
-        active club address.'
+        PDF is never previewed). Every answer carries Content-Security-Policy: sandbox.
+        The file name loses its bidirectional control characters. Needs an active
+        club address.'
       parameters:
       - description: Message id
         in: path

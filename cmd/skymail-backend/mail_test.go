@@ -485,9 +485,9 @@ func TestMailRoutes(t *testing.T) {
 		}
 		check(logo.URL+"?inline=1", "image/png", "inline", true, pngBytes)
 		check(logo.URL, "image/png", "attachment", true, pngBytes)
-		// A PDF downloads, inline=1 or not (SPEC §6.6; its preview is ticket 23's).
-		check(pdf.URL+"?inline=1", "application/pdf", "attachment", false, []byte("%PDF-1.7 rapor"))
-		check(pdf.URL, "application/pdf", "attachment", false, []byte("%PDF-1.7 rapor"))
+		// A PDF downloads, inline=1 or not, and is sandboxed like the rest (SPEC §6.6: never previewed).
+		check(pdf.URL+"?inline=1", "application/pdf", "attachment", true, []byte("%PDF-1.7 rapor"))
+		check(pdf.URL, "application/pdf", "attachment", true, []byte("%PDF-1.7 rapor"))
 		check(svg.URL+"?inline=1", "application/octet-stream", "attachment", true, []byte(`<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>`))
 		check(exe.URL, "application/octet-stream", "attachment", true, []byte("MZ"))
 		resp, _ := f.fetch("GET", exe.URL, subUse, "")

@@ -780,17 +780,16 @@ func (h *Mail) attachment(c fiber.Ctx) error {
 	c.Set(fiber.HeaderContentType, served)
 	c.Set(fiber.HeaderXContentTypeOptions, "nosniff")
 	c.Set(fiber.HeaderCacheControl, "no-store")
-	if served != "application/pdf" {
-		// Opened alone, it runs nothing and reaches nothing of the site.
-		c.Set(fiber.HeaderContentSecurityPolicy, "sandbox")
-	}
+	// Opened alone, it runs nothing and reaches nothing of the site. A PDF too: it is only
+	// downloaded, never previewed (SPEC §6.6), so a browser that opens it anyway runs no script in it.
+	c.Set(fiber.HeaderContentSecurityPolicy, "sandbox")
 	return c.SendStream(body)
 }
 
 // Attachment godoc
 //
 //	@Summary		An attachment of my message
-//	@Description	The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF preview is ticket 23's). Every answer but a PDF carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.
+//	@Description	The file, streamed from info@ through Graph and kept nowhere (Cache-Control: no-store). Its type is Graph's only when on the allow-list (PNG, JPEG, GIF, WebP, PDF), application/octet-stream otherwise; X-Content-Type-Options: nosniff. inline=1 shows an image in the page (cid: images, preview); a PDF and anything else, and without inline=1, downloads (Content-Disposition: attachment; a PDF is never previewed). Every answer carries Content-Security-Policy: sandbox. The file name loses its bidirectional control characters. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		application/octet-stream
 //	@Security		BearerAuth
