@@ -27,10 +27,16 @@ const (
 	RoleManage = "skymail:manage"
 	// RoleRead is DK: reads everything, writes nothing.
 	RoleRead = "skymail:read"
+	// RoleAddresses is the club addresses alone (YK and ADMIN): give, take
+	// back, release, the release question, the Exchange steps, the leavers'
+	// mail to a successor. It reads no mail: no "info@ / Sahipsiz", nobody's
+	// "Benim postalarım" (as Exchange's recipient administration and mailbox
+	// access are separate roles).
+	RoleAddresses = "skymail:addresses"
 )
 
 // Roles are SkyMail's roles, in the order /v1/me lists them.
-var Roles = []string{RoleUse, RoleManage, RoleRead}
+var Roles = []string{RoleUse, RoleManage, RoleRead, RoleAddresses}
 
 // AudienceMissingEvent is the event of the line Authenticate writes for a
 // token whose aud does not name SkyMail's client: the caller's client (azp)

@@ -150,8 +150,10 @@ func TestTeamMailbox(t *testing.T) {
 		for _, path := range reads {
 			f.want(f.request("GET", path, "", nil, nil), 401, "")
 			f.want(f.request("GET", path, subNoRole, nil, nil), 403, "server.forbidden")
-			// skymail:use without skymail:manage: no team mailbox.
+			// skymail:use without skymail:manage: no team mailbox; nor for
+			// ADMIN, whose skymail:addresses reads no mail.
 			f.want(f.request("GET", path, subUse, nil, nil), 403, "server.forbidden")
+			f.want(f.request("GET", path, subAdmin, nil, nil), 403, "server.forbidden")
 			// skymail:manage without skymail:use (and no address), YK, DK.
 			for _, sub := range []string{subTeamOnly, subYK, subDK} {
 				f.get(path, sub, nil)
@@ -173,7 +175,18 @@ func TestTeamMailbox(t *testing.T) {
 			for _, sub := range []string{subDK, subUse} {
 				f.want(f.postJSON(w.path, sub, w.body), 403, "server.forbidden")
 			}
+			// ADMIN gives a leaver's mail to a successor (the Adresler
+			// screen's), nothing else of the team's.
+			if w.path != teamPath("/reassign") {
+				f.want(f.postJSON(w.path, subAdmin, w.body), 403, "server.forbidden")
+			}
 		}
+		// Nor anyone's mail, the team's signature or DK's reading log.
+		for _, path := range []string{"/v1/people", fmt.Sprintf("/v1/people/%s/threads", subMember), "/v1/team/signature", "/v1/audit/mail-access",
+			teamPath("/drafts"), teamPath("/sends")} {
+			f.want(f.request("GET", path, subAdmin, nil, nil), 403, "server.forbidden")
+		}
+		f.get(teamPath("/reassignments?state=open"), subAdmin, nil)
 		f.want(f.request("GET", teamPath("/messages/%d/compose?mode=reply", f.mInfo), subDK, nil, nil), 403, "server.forbidden")
 		// A person's message is not the team's.
 		f.want(f.request("GET", teamPath("/messages/%d", f.mAyse), subYK, nil, nil), 404, "mail.not_found")
@@ -399,7 +412,9 @@ func TestTeamMailbox(t *testing.T) {
 		if err := store.Cancel(context.Background(), subYK, "yeni.adres@yildizskylab.com"); err != nil {
 			t.Fatal(err)
 		}
-		a := f.postJSON(teamPath("/reassign"), subYK, body)
+		// ADMIN (skymail:addresses) gives it, as YK does: the audit log
+		// names ADMIN.
+		a := f.postJSON(teamPath("/reassign"), subAdmin, body)
 		f.want(a, 200, "")
 		var got mail.Reassignment
 		_ = json.Unmarshal([]byte(a.body), &got)
@@ -413,7 +428,7 @@ func TestTeamMailbox(t *testing.T) {
 		}
 		// The leaver's view stays for DK.
 		f.get(fmt.Sprintf("/v1/people/%s/messages/%d", subMember, f.mYeni), subDK, nil)
-		if lines := f.audits(mail.AuditReassigned); len(lines) != 1 || !strings.Contains(lines[0], subUse) ||
+		if lines := f.audits(mail.AuditReassigned); len(lines) != 1 || !strings.HasPrefix(lines[0], subAdmin+" ") || !strings.Contains(lines[0], subUse) ||
 			!strings.Contains(lines[0], fmt.Sprintf(`"messages": [%d, %d]`, f.mYeni, mBoth)) || !strings.Contains(lines[0], fmt.Sprintf("reassignment:%d", got.ID)) {
 			t.Fatalf("reassign audit %v", lines)
 		}
@@ -453,7 +468,7 @@ func TestTeamMailbox(t *testing.T) {
 		f.want(f.postJSON(teamPath("/messages/%d/unassign", f.mYeni), subYK, `{"addresses": ["`+ayse+`"]}`), 404, "mail.not_found")
 		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID), subDK, nil, nil), 403, "server.forbidden")
 		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID+100), subYK, nil, nil), 404, "mail.reassignment_not_found")
-		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID), subYK, nil, nil), 204, "")
+		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID), subAdmin, nil, nil), 204, "")
 		f.want(f.request("GET", fmt.Sprintf("/v1/me/messages/%d", f.mYeni), subUse, nil, nil), 404, "mail.not_found")
 		if f.sees(subUse, r1) {
 			t.Fatal("the revoke left the inherited reply")
@@ -462,7 +477,7 @@ func TestTeamMailbox(t *testing.T) {
 			t.Fatal("the revoke took the team's own assignment")
 		}
 		f.want(f.request("POST", teamPath("/reassign/%d/revoke", got.ID), subYK, nil, nil), 404, "mail.reassignment_not_found")
-		if lines := f.audits(mail.AuditReassignmentRevoked); len(lines) != 1 || !strings.Contains(lines[0], fmt.Sprintf(`"messages": [%d, %d]`, f.mYeni, r1)) {
+		if lines := f.audits(mail.AuditReassignmentRevoked); len(lines) != 1 || !strings.HasPrefix(lines[0], subAdmin+" ") || !strings.Contains(lines[0], fmt.Sprintf(`"messages": [%d, %d]`, f.mYeni, r1)) {
 			t.Fatalf("revoke audit %v", lines)
 		}
 		// A later reply no longer reaches her.

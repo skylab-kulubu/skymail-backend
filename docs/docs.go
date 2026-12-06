@@ -2047,7 +2047,7 @@ const docTemplate = `{
         },
         "/v1/addresses": {
             "get": {
-                "description": "Every club address SkyMail has, by address, with its owner's name (\"Ad Soyad\", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, \"Hesaba yazılıyor\"; failed with error_class, e.g. address_taken, \"Hesaba yazılamadı: adres başka bir hesapta\"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "description": "Every club address SkyMail has, by address, with its owner's name (\"Ad Soyad\", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, \"Hesaba yazılıyor\"; failed with error_class, e.g. address_taken, \"Hesaba yazılamadı: adres başka bir hesapta\"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK (\"YK'da değil\"); release_question=open the ones with an open question (\"Karar bekleyen\"). Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read (DK, read-only).",
                 "parameters": [
                     {
                         "description": "Comma-separated states",
@@ -2134,7 +2134,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage.",
+                "description": "Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -2233,7 +2233,7 @@ const docTemplate = `{
         },
         "/v1/addresses/exchange-plan": {
             "get": {
-                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage or skymail:read (DK, read-only).",
+                "description": "What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage, skymail:addresses or skymail:read (DK, read-only).",
                 "responses": {
                     "200": {
                         "content": {
@@ -2279,7 +2279,7 @@ const docTemplate = `{
         },
         "/v1/addresses/suggestions": {
             "post": {
-                "description": "ad.soyad@yildizskylab.com from the person's given and family names (from core): Turkish letters folded to ASCII, lower-case, parts joined by dots; then the first given name with the last family name, and the names run together. Reserved addresses are left out; each says whether it may be given now. When none is free YK chooses another form. The names travel in the body, not the URL. Needs skymail:manage.",
+                "description": "ad.soyad@yildizskylab.com from the person's given and family names (from core): Turkish letters folded to ASCII, lower-case, parts joined by dots; then the first given name with the last family name, and the names run together. Reserved addresses are left out; each says whether it may be given now. When none is free YK chooses another form. The names travel in the body, not the URL. Needs skymail:manage or skymail:addresses.",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -2348,7 +2348,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}": {
             "delete": {
-                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage.",
+                "description": "A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2429,7 +2429,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-exchange": {
             "post": {
-                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
+                "description": "pending → active, after the alias wizard added it to info@ (exchange plan): the person's \"Benim postalarım\" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2537,7 +2537,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/confirm-removed": {
             "post": {
-                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.",
+                "description": "released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2625,7 +2625,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/exchange-retry": {
             "post": {
-                "description": "EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage.",
+                "description": "EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2713,7 +2713,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/release": {
             "post": {
-                "description": "active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned (\"bırakılmış adres\") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's \"Benim postalarım\" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.",
+                "description": "active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned (\"bırakılmış adres\") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's \"Benim postalarım\" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2801,7 +2801,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/release-question": {
             "post": {
-                "description": "Leaving YK does not release an address: the hourly membership check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).",
+                "description": "Leaving YK does not release an address: the hourly membership check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage or skymail:addresses (DK sees the question, does not answer it).",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2902,7 +2902,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/request-removal": {
             "post": {
-                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.",
+                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -3166,7 +3166,7 @@ const docTemplate = `{
         },
         "/v1/me": {
             "get": {
-                "description": "The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read; none for a Member outside YK and DK, whose club address alone opens \"Benim postalarım\").",
+                "description": "The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read, skymail:addresses; none for a Member outside YK and DK, whose club address alone opens \"Benim postalarım\").",
                 "responses": {
                     "200": {
                         "content": {
@@ -6305,7 +6305,7 @@ const docTemplate = `{
         },
         "/v1/members": {
             "get": {
-                "description": "For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters (\"kivanc\" finds \"Kıvanç\"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each YK member 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage.",
+                "description": "For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters (\"kivanc\" finds \"Kıvanç\"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each YK member 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "Part of the name",
@@ -6405,7 +6405,7 @@ const docTemplate = `{
         },
         "/v1/members/yk": {
             "get": {
-                "description": "For \"Adres ver\" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage.",
+                "description": "For \"Adres ver\" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.",
                 "responses": {
                     "200": {
                         "content": {
@@ -9454,7 +9454,7 @@ const docTemplate = `{
         },
         "/v1/team/reassign": {
             "post": {
-                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage.",
+                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses (ADMIN: gives the mail, reads none of it).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -9543,7 +9543,7 @@ const docTemplate = `{
         },
         "/v1/team/reassign/{id}/revoke": {
             "post": {
-                "description": "Takes back exactly the assignments of the reassignment (POST /v1/team/reassign): the successor no longer sees those messages, unless they see them for another reason (a recipient, another assignment). 404 mail.reassignment_not_found when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked, with the messages). Needs skymail:manage.",
+                "description": "Takes back exactly the assignments of the reassignment (POST /v1/team/reassign): the successor no longer sees those messages, unless they see them for another reason (a recipient, another assignment). 404 mail.reassignment_not_found when it does not exist or was revoked already. Written to the audit log (mail.reassignment_revoked, with the messages). Needs skymail:manage or skymail:addresses (ADMIN: gives the mail, reads none of it).",
                 "parameters": [
                     {
                         "description": "Reassignment id",
@@ -9603,7 +9603,7 @@ const docTemplate = `{
         },
         "/v1/team/reassignments": {
             "get": {
-                "description": "The leavers' mail given to successors (POST /v1/team/reassign), newest first: from_sub keeps one leaver's, to_sub one successor's, state=open the ones not taken back (revoked the others); at most limit (1–100, default 50). Each says how many messages it still gives. When a leaver takes their address back (it is theirs, pending or active, again), an open reassignment of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke): the Adresler screen asks for state=open once and matches from_sub with the owners. Needs skymail:manage (YK) or skymail:read (DK, read-only).",
+                "description": "The leavers' mail given to successors (POST /v1/team/reassign), newest first: from_sub keeps one leaver's, to_sub one successor's, state=open the ones not taken back (revoked the others); at most limit (1–100, default 50). Each says how many messages it still gives. When a leaver takes their address back (it is theirs, pending or active, again), an open reassignment of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke): the Adresler screen asks for state=open once and matches from_sub with the owners. Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read (DK, read-only).",
                 "parameters": [
                     {
                         "description": "The leaver",
