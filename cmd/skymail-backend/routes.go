@@ -164,6 +164,9 @@ func newApp(deps appDeps) *fiber.App {
 		// Whom an address may be given to: core's Members by name (ticket
 		// 25), YK's alone.
 		v1.Get("/members", manage, h.Members)
+		// YK without an address, for "Adres ver" before anything is typed
+		// (core GET /v1/members/yk).
+		v1.Get("/members/yk", manage, h.YKWithoutAddress)
 		v1.Post("/addresses", manage, h.Assign)
 		v1.Delete("/addresses/:address", manage, h.Cancel)
 		v1.Post("/addresses/:address/confirm-exchange", manage, h.ConfirmExchange)

@@ -6403,6 +6403,75 @@ const docTemplate = `{
                 ]
             }
         },
+        "/v1/members/yk": {
+            "get": {
+                "description": "For \"Adres ver\" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage.",
+                "responses": {
+                    "200": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "items": {
+                                        "$ref": "#/components/schemas/handlers.Member"
+                                    },
+                                    "type": "array"
+                                }
+                            }
+                        },
+                        "description": "OK"
+                    },
+                    "401": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Forbidden"
+                    },
+                    "429": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.rate_limited"
+                    },
+                    "503": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "members.unavailable"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "summary": "YK members without an address",
+                "tags": [
+                    "Addresses"
+                ]
+            }
+        },
         "/v1/people": {
             "get": {
                 "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name (\"Ad Soyad\") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.",
