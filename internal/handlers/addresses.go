@@ -40,6 +40,7 @@ type Addresses struct {
 	now     func() time.Time
 	members membership.Resolver
 	search  MemberSearcher
+	yk      YKLister
 	names   NameSource
 	// searches is each YK member's search budget (GET /v1/members).
 	searches searchBudget
@@ -87,7 +88,7 @@ func noStore(c fiber.Ctx) {
 // List godoc
 //
 //	@Summary		List the club addresses
-//	@Description	Every club address SkyMail has, by address, with its owner's name ("Ad Soyad", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	Every club address SkyMail has, by address, with its owner's name ("Ad Soyad", owner_name) as core gives it now (asked with SkyMail's service account, kept 10 minutes in memory, never stored: left out for an owner core gives none, being erased, erased or no longer a Member, and for everyone while core does not answer; the list itself always comes), with what core last said of the owner of a pending or active one (in_yk, owner_erasing, owner_checked_at: at the assignment and every hour), its open release question and, when it is active, how far it is written to the owner's Keycloak account as their Club e-mail (account_sync: synced; pending, "Hesaba yazılıyor"; failed with error_class, e.g. address_taken, "Hesaba yazılamadı: adres başka bir hesapta"; tried again by itself). state keeps the ones in the listed states; in_yk=false the pending and active ones whose owner is not in YK ("YK'da değil"); release_question=open the ones with an open question ("Karar bekleyen"). Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -147,7 +148,7 @@ type AssignRequest struct {
 // Assign godoc
 //
 //	@Summary		Assign a club address
-//	@Description	Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage.
+//	@Description	Gives the address to a Member (the club e-mail decision: anyone in UYELER whose account is open, in YK or not), as core says now (POST /v1/members/resolve): anyone else is 422 address.not_a_member (params.reason: account_gone, erasing, not_a_member, disabled); when core cannot be asked nothing is assigned: 503 address.membership_unavailable with Retry-After. A new or removed address is pending until a YK member confirms the alias in Exchange; a released or available one is active at once (its alias is still in Exchange), pending if its removal was asked for. A person has at most one pending or active address. A released address is kept 12 months for the person who had it: anyone else gets 409 address.quarantined. Function addresses (info, postmaster, yk, dk …) are 400 address.reserved. When the address becomes active the person is told by SkyNotify. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Accept			json
 //	@Produce		json
@@ -245,7 +246,7 @@ type AnswerRequest struct {
 // AnswerReleaseQuestion godoc
 //
 //	@Summary		Answer "X YK'dan çıktı, kulüp adresi bırakılsın mı?"
-//	@Description	Leaving YK does not release an address: the hourly membership check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage (DK sees the question, does not answer it).
+//	@Description	Leaving YK does not release an address: the hourly membership check asks YK instead (release_question on the address). release: active → released, as POST …/release (12 months' quarantine; the person is told). keep: the question closes and the address stays; it is not asked again until the person is in YK again and leaves again. Unanswered, the question stays open and the address active. Both are written to the audit log. 409 address.no_release_question when none is open. Needs skymail:manage or skymail:addresses (DK sees the question, does not answer it).
 //	@Tags			Addresses
 //	@Accept			json
 //	@Produce		json
@@ -297,7 +298,7 @@ type SuggestResponse struct {
 // Suggest godoc
 //
 //	@Summary		Suggest club addresses for a name
-//	@Description	ad.soyad@yildizskylab.com from the person's given and family names (from core): Turkish letters folded to ASCII, lower-case, parts joined by dots; then the first given name with the last family name, and the names run together. Reserved addresses are left out; each says whether it may be given now. When none is free YK chooses another form. The names travel in the body, not the URL. Needs skymail:manage.
+//	@Description	ad.soyad@yildizskylab.com from the person's given and family names (from core): Turkish letters folded to ASCII, lower-case, parts joined by dots; then the first given name with the last family name, and the names run together. Reserved addresses are left out; each says whether it may be given now. When none is free YK chooses another form. The names travel in the body, not the URL. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Accept			json
 //	@Produce		json
@@ -353,7 +354,7 @@ func (h *Addresses) Suggest(c fiber.Ctx) error {
 // ConfirmExchange godoc
 //
 //	@Summary		Say the alias is in Exchange
-//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.
+//	@Description	pending → active, after the alias wizard added it to info@ (exchange plan): the person's "Benim postalarım" opens and they are told by SkyNotify. The owner is asked of core again: no longer a Member (or erased, being erased, sign-in off) is 422 address.not_a_member (params.reason; cancel the assignment with DELETE); when core cannot be asked the confirmation waits: 503 address.membership_unavailable with Retry-After, nothing changed. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -391,7 +392,7 @@ func (h *Addresses) ConfirmExchange(c fiber.Ctx) error {
 // RetryExchange godoc
 //
 //	@Summary		Send the address's Exchange command again
-//	@Description	EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage.
+//	@Description	EXCHANGE_ALIAS_MODE=auto: a new command for an address whose last one failed for good (exchange.state failed, e.g. address_in_use once the other recipient was put right) or expired: added to info@ for a pending address, taken off for a released or available one whose removal was asked for. 409 address.exchange_manual in manual mode (use the exchange plan and confirm-exchange or confirm-removed), address.exchange_in_progress while a command is on its way, address.no_exchange_work when the address needs nothing in Exchange. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -412,7 +413,7 @@ func (h *Addresses) RetryExchange(c fiber.Ctx) error {
 // Release godoc
 //
 //	@Summary		Release an address
-//	@Description	active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned ("bırakılmış adres") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's "Benim postalarım" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage.
+//	@Description	active → released: YK lets the address go (leaving YK alone does not: YK answers the release question). The alias stays in Exchange; mail to it is unowned ("bırakılmış adres") and nobody else is given it for 12 months (quarantine_until); the same person may take it back. The person's "Benim postalarım" closes at once and they are told by SkyNotify; an open release question closes. A pending address is cancelled with DELETE instead. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -433,7 +434,7 @@ func (h *Addresses) Release(c fiber.Ctx) error {
 // RequestRemoval godoc
 //
 //	@Summary		Ask for the alias to be taken off Exchange
-//	@Description	For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage.
+//	@Description	For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -454,7 +455,7 @@ func (h *Addresses) RequestRemoval(c fiber.Ctx) error {
 // ConfirmRemoved godoc
 //
 //	@Summary		Say the alias is off Exchange
-//	@Description	released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage.
+//	@Description	released or available, with removal asked for → removed: mail to it bounces. A quarantine still running is kept. With EXCHANGE_ALIAS_MODE=auto the Exchange worker's result takes this same step by itself; confirming by hand supersedes the command still on its way. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth
@@ -475,7 +476,7 @@ func (h *Addresses) ConfirmRemoved(c fiber.Ctx) error {
 // Cancel godoc
 //
 //	@Summary		Cancel a pending assignment
-//	@Description	A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage.
+//	@Description	A pending address only. A new address goes and is free at once (its alias was never confirmed in Exchange; a typo is not quarantined); if the wizard did add the alias, mail to it is unowned until the address is given again. An address given again from released, available or removed goes back to that state as it was, quarantine and removal request included. With EXCHANGE_ALIAS_MODE=auto an add command never sent is superseded; one that may have reached Exchange is followed by a remove. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Security		BearerAuth
 //	@Param			address	path	string	true	"The club address"	example(kagan.kivanc@yildizskylab.com)
@@ -504,7 +505,7 @@ func (h *Addresses) Cancel(c fiber.Ctx) error {
 // ExchangePlan godoc
 //
 //	@Summary		The Exchange plan
-//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage or skymail:read (DK, read-only).
+//	@Description	What the alias wizard (hub ops) does on info@: add every pending address, take off the ones whose removal was asked for. Released and available addresses are never taken off unless asked. Not a secret; YK downloads it and gives it to the wizard, then confirms each line here. generated_at dates the plan: the wizard should not apply a plan older than the latest change. exchange_mode is EXCHANGE_ALIAS_MODE: manual, YK works from this plan and confirms each line; auto, the Exchange worker takes the aliases on and off by itself (the plan still lists what is on its way). Needs skymail:manage, skymail:addresses or skymail:read (DK, read-only).
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

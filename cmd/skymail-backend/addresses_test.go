@@ -26,6 +26,7 @@ const (
 	subDK     = "33333333-3333-4333-8333-333333333333" // skymail:read
 	subNoRole = "44444444-4444-4444-8444-444444444444" // a live token, no SkyMail role
 	subMember = "55555555-5555-4555-8555-555555555555" // a YK member being given an address
+	subAdmin  = "88888888-8888-4888-8888-888888888888" // skymail:addresses alone: ADMIN, the addresses and no mail
 )
 
 var rolesOf = map[string][]string{
@@ -34,6 +35,7 @@ var rolesOf = map[string][]string{
 	subDK:     {middlewares.RoleRead},
 	subNoRole: {},
 	subMember: {middlewares.RoleUse, middlewares.RoleManage},
+	subAdmin:  {middlewares.RoleAddresses},
 }
 
 // fakeMembers is core's POST /v1/members/resolve: what it says of each
@@ -162,10 +164,10 @@ func TestAddressRoutes(t *testing.T) {
 				t.Errorf("%s %s without a token: %d", r.method, r.path, status)
 			}
 		}
-		// The list and the plan: YK and DK (read-only); not use alone, not
-		// without a role.
+		// The list and the plan: YK, ADMIN (skymail:addresses) and DK
+		// (read-only); not use alone, not without a role.
 		for _, path := range []string{"/v1/addresses", "/v1/addresses/exchange-plan"} {
-			for sub, want := range map[string]int{subYK: 200, subDK: 200, subUse: 403, subNoRole: 403} {
+			for sub, want := range map[string]int{subYK: 200, subAdmin: 200, subDK: 200, subUse: 403, subNoRole: 403} {
 				if status, _ := c.do("GET", path, sub, ""); status != want {
 					t.Errorf("GET %s as %s: %d, want %d", path, sub, status, want)
 				}
@@ -256,12 +258,21 @@ func TestAddressRoutes(t *testing.T) {
 	})
 
 	t.Run("cancel", func(t *testing.T) {
+		// ADMIN (skymail:addresses alone) gives and cancels as YK does, each
+		// written to the audit log under ADMIN's name.
 		body := `{"address": "yazim.hatasi@yildizskylab.com", "owner_sub": "` + subUse + `"}`
-		if status, resp := c.do("POST", "/v1/addresses", subYK, body); status != 201 {
+		if status, resp := c.do("POST", "/v1/addresses", subAdmin, body); status != 201 || !strings.Contains(resp, `"assigned_by":"`+subAdmin+`"`) {
 			t.Fatalf("assign: %d %s", status, resp)
 		}
-		if status, resp := c.do("DELETE", "/v1/addresses/yazim.hatasi@yildizskylab.com", subYK, ""); status != 204 {
+		if status, resp := c.do("DELETE", "/v1/addresses/yazim.hatasi@yildizskylab.com", subAdmin, ""); status != 204 {
 			t.Fatalf("cancel: %d %s", status, resp)
+		}
+		for _, action := range []string{addresses.ActionAssigned, addresses.ActionCancelled} {
+			var n int
+			if err := db.Pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_log WHERE action = $1 AND actor_sub = $2 AND target = $3`,
+				action, subAdmin, "yazim.hatasi@yildizskylab.com").Scan(&n); err != nil || n != 1 {
+				t.Fatalf("%s by ADMIN in the audit log: %d %v", action, n, err)
+			}
 		}
 		if status, resp := c.do("DELETE", "/v1/addresses/yazim.hatasi@yildizskylab.com", subYK, ""); status != 404 || !strings.Contains(resp, "address.not_found") {
 			t.Fatalf("cancel twice: %d %s", status, resp)

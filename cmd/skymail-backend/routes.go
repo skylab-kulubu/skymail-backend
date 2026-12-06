@@ -155,15 +155,21 @@ func newApp(deps appDeps) *fiber.App {
 	v1 := app.Group("/v1", deps.Auth.Authenticate, deps.AccessGate.Check, deps.Pilot.Check)
 	v1.Get("/me", me)
 	if h := deps.Addresses; h != nil {
-		manage := middlewares.RequireAnyRole(middlewares.RoleManage)
-		// DK reads the list and the plan (ADR-0077); every change is YK's.
-		read := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead)
+		// The club addresses are YK's (skymail:manage) and the address
+		// administrators' (skymail:addresses: YK and ADMIN, no mail).
+		manage := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleAddresses)
+		// DK reads the list and the plan (ADR-0077); every change is the
+		// above's.
+		read := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead, middlewares.RoleAddresses)
 		v1.Get("/addresses", read, h.List)
 		v1.Get("/addresses/exchange-plan", read, h.ExchangePlan)
 		v1.Post("/addresses/suggestions", manage, h.Suggest)
 		// Whom an address may be given to: core's Members by name (ticket
-		// 25), YK's alone.
+		// 25), the address managers' alone.
 		v1.Get("/members", manage, h.Members)
+		// YK without an address, for "Adres ver" before anything is typed
+		// (core GET /v1/members/yk).
+		v1.Get("/members/yk", manage, h.YKWithoutAddress)
 		v1.Post("/addresses", manage, h.Assign)
 		v1.Delete("/addresses/:address", manage, h.Cancel)
 		v1.Post("/addresses/:address/confirm-exchange", manage, h.ConfirmExchange)
@@ -281,9 +287,18 @@ func newApp(deps appDeps) *fiber.App {
 		v1.Post("/team/messages/:id/unassign", teamWrite, h.Team, h.Unassign)
 		v1.Post("/team/messages/:id/:action", teamWrite, h.Team, h.TeamSetState)
 		v1.Post("/team/trash/empty", teamWrite, h.Team, h.TeamEmptyTrash)
-		v1.Post("/team/reassign", teamWrite, h.Reassign)
-		v1.Post("/team/reassign/:id/revoke", teamWrite, h.Revoke)
-		v1.Get("/team/reassignments", teamRead, h.Reassignments)
+		// A leaver's mail to a successor is the Adresler screen's (ticket
+		// 25): the address managers' too (skymail:addresses), who read no
+		// mail themselves; DK reads the list.
+		addressWrite := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleAddresses)
+		addressRead := middlewares.RequireAnyRole(middlewares.RoleManage, middlewares.RoleRead, middlewares.RoleAddresses)
+		v1.Post("/team/reassign", addressWrite, h.Reassign)
+		v1.Post("/team/reassign/:id/revoke", addressWrite, h.Revoke)
+		v1.Get("/team/reassignments", addressRead, h.Reassignments)
+
+		// DK's reading of others' mail, from the audit log (SPEC §4: shown
+		// to YK and DK).
+		v1.Get("/audit/mail-access", teamRead, h.MailAccess)
 	}
 	return app
 }
@@ -420,7 +435,7 @@ func metrics(readiness *health.Readiness, readerMetrics *reader.Metrics, sendMet
 // me godoc
 //
 //	@Summary		Who am I
-//	@Description	The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read; none for a Member outside YK and DK, whose club address alone opens "Benim postalarım").
+//	@Description	The caller as SkyMail sees them: Keycloak subject, name and SkyMail roles (skymail:use, skymail:manage, skymail:read, skymail:addresses; none for a Member outside YK and DK, whose club address alone opens "Benim postalarım").
 //	@Tags			Me
 //	@Produce		json
 //	@Security		BearerAuth

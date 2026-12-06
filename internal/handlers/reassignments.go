@@ -19,7 +19,7 @@ const defaultReassignments = 50
 // Reassignments godoc
 //
 //	@Summary		List the reassignments
-//	@Description	The leavers' mail given to successors (POST /v1/team/reassign), newest first: from_sub keeps one leaver's, to_sub one successor's, state=open the ones not taken back (revoked the others); at most limit (1–100, default 50). Each says how many messages it still gives. When a leaver takes their address back (it is theirs, pending or active, again), an open reassignment of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke): the Adresler screen asks for state=open once and matches from_sub with the owners. Needs skymail:manage (YK) or skymail:read (DK, read-only).
+//	@Description	The leavers' mail given to successors (POST /v1/team/reassign), newest first: from_sub keeps one leaver's, to_sub one successor's, state=open the ones not taken back (revoked the others); at most limit (1–100, default 50). Each says how many messages it still gives. When a leaver takes their address back (it is theirs, pending or active, again), an open reassignment of theirs is the one to offer taking back (POST /v1/team/reassign/{id}/revoke): the Adresler screen asks for state=open once and matches from_sub with the owners. Needs skymail:manage (YK), skymail:addresses (YK, ADMIN) or skymail:read (DK, read-only).
 //	@Tags			Team
 //	@Produce		json
 //	@Security		BearerAuth

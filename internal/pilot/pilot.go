@@ -7,16 +7,24 @@
 //
 // The service accounts' routes (core's Erasure command, the Exchange
 // worker's claim check) are outside /v1's people group and never pass it.
+// The club addresses' management is not the mailbox's use: an address
+// manager off the list (skymail:addresses: ADMIN, YK) keeps Adresler and
+// nothing else during the pilot. Their /v1/me says skymail:addresses alone,
+// /v1/me/address says none (their own mail stays closed), and only the
+// address routes (managed) answer them; every other route is pilot.closed.
 // Nothing it logs or counts names a person.
 package pilot
 
 import (
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
+	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
 )
@@ -85,12 +93,61 @@ func (g *Gate) Check(c fiber.Ctx) error {
 	if _, in := g.subjects[strings.ToLower(caller.Subject)]; in {
 		return c.Next()
 	}
+	if slices.Contains(caller.Roles, middlewares.RoleAddresses) {
+		switch managed(c.Method(), c.Path()) {
+		case routeMe:
+			middlewares.KeepRoles(c, middlewares.RoleAddresses)
+			return c.Next()
+		case routeMyAddress:
+			c.Set(fiber.HeaderCacheControl, "no-store")
+			return addresses.ErrNotAssigned
+		case routeAddresses:
+			middlewares.KeepRoles(c, middlewares.RoleAddresses)
+			return c.Next()
+		}
+	}
 	g.mu.Lock()
 	g.refused++
 	g.mu.Unlock()
 	c.Set(fiber.HeaderCacheControl, "no-store")
 	return ErrClosed
 }
+
+// What managed makes of a request off the list.
+const (
+	routeOther = iota
+	routeMe
+	routeMyAddress
+	routeAddresses
+)
+
+// managed sorts an address manager's request off the list: /v1/me,
+// /v1/me/address, or a route of the club addresses' management (the
+// skymail:addresses routes of cmd/skymail-backend/routes.go: the list and
+// its changes, the Members to give one to, a leaver's mail to a successor).
+// Anything else, or written otherwise (a path the routes would not take
+// the same), is routeOther: refused.
+func managed(method, path string) int {
+	if method == fiber.MethodHead {
+		method = fiber.MethodGet
+	}
+	path = strings.ToLower(strings.TrimSuffix(path, "/"))
+	switch {
+	case method == fiber.MethodGet && path == "/v1/me":
+		return routeMe
+	case method == fiber.MethodGet && path == "/v1/me/address":
+		return routeMyAddress
+	case path == "/v1/addresses" || strings.HasPrefix(path, "/v1/addresses/"):
+		return routeAddresses
+	case method == fiber.MethodGet && (path == "/v1/members" || path == "/v1/members/yk" || path == "/v1/team/reassignments"):
+		return routeAddresses
+	case method == fiber.MethodPost && (path == "/v1/team/reassign" || reassignRevoke.MatchString(path)):
+		return routeAddresses
+	}
+	return routeOther
+}
+
+var reassignRevoke = regexp.MustCompile(`^/v1/team/reassign/[0-9]+/revoke$`)
 
 // Prometheus is the gate on /v1/metrics: how many people it lets in (0: no
 // gate, everyone) and how many requests it refused. Written with no gate
