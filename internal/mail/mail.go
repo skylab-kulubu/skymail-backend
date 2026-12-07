@@ -315,6 +315,10 @@ type Person struct {
 	// being erased or erased, or core not answering).
 	Name        string     `json:"name,omitempty" example:"Kağan Kıvanç"`
 	ActiveSince *time.Time `json:"active_since,omitempty"`
+	// Former: the person has no active club address now; Address is the
+	// last one they had, until ActiveUntil (GET /v1/people?include=former).
+	Former      bool       `json:"former,omitempty"`
+	ActiveUntil *time.Time `json:"active_until,omitempty"`
 }
 
 // Filter narrows a list or a search to the conversations with at least one
