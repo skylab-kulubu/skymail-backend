@@ -76,6 +76,39 @@ func (s *Store) People(ctx context.Context) ([]Person, error) {
 	return out, rows.Err()
 }
 
+// FormerPeople are the people who had a club address and have no active one
+// now (released, given back, removed; leaving YK or the club), each with the
+// last address they had and when it stopped being theirs, by address: DK
+// still reads the mail of the time they had it (SPEC §4). Erased people are
+// not among them: their stretches name nobody.
+func (s *Store) FormerPeople(ctx context.Context) ([]Person, error) {
+	rows, err := s.db.Query(ctx, `
+		SELECT owner_sub, address, active_until FROM (
+			SELECT DISTINCT ON (p.owner_sub) p.owner_sub, p.address, p.active_until
+			FROM address_periods p
+			WHERE p.owner_sub IS NOT NULL AND p.owner_sub <> $1 AND p.active_until IS NOT NULL
+				AND NOT EXISTS (SELECT 1 FROM addresses a WHERE a.owner_sub = p.owner_sub AND a.state = 'active')
+			ORDER BY p.owner_sub, p.active_until DESC, p.id DESC
+		) last
+		ORDER BY address, owner_sub`, addresses.ErasedOwner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Person{}
+	for rows.Next() {
+		var p Person
+		var until time.Time
+		if err := rows.Scan(&p.Sub, &p.Address, &until); err != nil {
+			return nil, err
+		}
+		until = until.UTC()
+		p.Former, p.ActiveUntil = true, &until
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 // KnownPerson says whether sub has, or ever had, a club address: whose mail
 // DK may open (their view keeps the mail of the time they had one).
 func (s *Store) KnownPerson(ctx context.Context, sub string) (bool, error) {
