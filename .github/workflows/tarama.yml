@@ -15,7 +15,7 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: skylab-kulubu/e-skylab/.github/workflows/imaj-tarama.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/imaj-tarama.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-backend
 
@@ -24,6 +24,6 @@ jobs:
       contents: read
       security-events: write
       actions: read
-    uses: skylab-kulubu/e-skylab/.github/workflows/imaj-tarama.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/imaj-tarama.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-exchange-worker
