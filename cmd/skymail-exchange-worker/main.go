@@ -12,7 +12,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,11 +24,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
+	"github.com/skylab-kulubu/skymail-backend/internal/logging"
 )
 
 func main() {
@@ -47,14 +47,29 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	zerolog.TimeFieldFormat = time.RFC3339Nano
-	log.Logger = zerolog.New(os.Stdout).With().Timestamp().Str("service", "skymail-exchange-worker").Logger()
+	// JSON lines on stdout (the platform's observability contract, §2.1).
+	slogger := logging.Init(serviceName)
+	// Traces from the OTEL_* environment; without an endpoint none leaves
+	// the process (the ids still reach the lines and the results).
+	shutdownTracing, err := obs.Setup(context.Background(), obs.Config{ServiceName: serviceName, Logger: slogger})
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid OpenTelemetry configuration")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Getenv); err != nil {
+	err = run(ctx, os.Getenv)
+	flush, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = shutdownTracing(flush)
+	cancel()
+	if err != nil {
 		log.Fatal().Err(err).Msg("skymail-exchange-worker")
 	}
 }
+
+// serviceName is the logs' service and the traces' service.name when
+// OTEL_SERVICE_NAME does not say: a process of its own, apart from the
+// backend's skymail-backend.
+const serviceName = "skymail-exchange-worker"
 
 // run starts the worker and its HTTP, and stops them when ctx ends.
 func run(ctx context.Context, getenv func(string) string) error {
@@ -72,7 +87,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 	default:
 		bridge = exchangeworker.NewPwsh(exchangeworker.PwshOptions{
 			Path: cfg.EXO.Pwsh, Script: cfg.EXO.Script, Credentials: cfg.EXO.Credentials,
-			AppID: cfg.EXO.AppID, Organization: cfg.EXO.Organization, Mailbox: cfg.Mailbox, Logf: logf,
+			AppID: cfg.EXO.AppID, Organization: cfg.EXO.Organization, Mailbox: cfg.Mailbox, Logf: logging.Logf,
 		})
 		go bridge.Start(ctx)
 		exchange = bridge
@@ -87,7 +102,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 	claims := exchangeworker.NewAPIClaims(cfg.API, time.Now)
 	worker := exchangeworker.NewWorker(cfg.Broker, claims, cfg.Domain, exchange, results, retries, metrics,
-		exchangeworker.Options{Logf: logf})
+		exchangeworker.Options{Logf: logging.Logf})
 
 	server := exchangeworker.NewServer(metrics)
 	listener, err := net.Listen("tcp", ":"+strconv.Itoa(cfg.Port))
@@ -123,25 +138,6 @@ func run(ctx context.Context, getenv func(string) string) error {
 	_ = httpServer.Shutdown(shutdown)
 	log.Info().Msg("shutdown: done")
 	return nil
-}
-
-// logf writes a line of the worker (a JSON object) at its own level: one
-// that says "level":"warn" is a warning, "level":"error" an error, the rest
-// info.
-func logf(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	var level struct {
-		Level string `json:"level"`
-	}
-	_ = json.Unmarshal([]byte(line), &level)
-	switch level.Level {
-	case "error":
-		log.Error().Msg(line)
-	case "warn":
-		log.Warn().Msg(line)
-	default:
-		log.Info().Msg(line)
-	}
 }
 
 // healthcheck exits 0 when the worker on EXCHANGE_WORKER_PORT (3001 unset)

@@ -231,7 +231,7 @@ func (h *Addresses) askCore(c fiber.Ctx, owner string) (addresses.Membership, er
 	m, err := membership.Check(c.Context(), h.members, owner)
 	if err != nil {
 		// The line names nobody: core's errors carry a status and a code.
-		log.Warn().Str("event", "address_membership_unavailable").Str("route", c.Route().Path).Str("error", err.Error()).
+		log.Warn().Ctx(c.Context()).Str("event", "address_membership_unavailable").Str("route", c.Route().Path).Str("error", err.Error()).
 			Msg("core could not say whether the person is a Member; nothing was changed")
 		return m, membership.Unavailable(err)
 	}

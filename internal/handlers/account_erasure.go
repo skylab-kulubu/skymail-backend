@@ -167,7 +167,7 @@ func (h *AccountErasure) Erase(c fiber.Ctx) error {
 	receipt, err := h.eraser.Erase(c.Context(), command)
 	switch {
 	case errors.Is(err, erasure.ErrInProgress):
-		log.Info().Str("request_id", logID).Msg("account erasure goes on: drafts left in info@")
+		log.Info().Ctx(c.Context()).Str("erasure_request_id", logID).Msg("account erasure goes on: drafts left in info@")
 		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(erasureRetryAfter))
 		return erasureJSON(c, fiber.StatusAccepted, struct {
 			RequestID string `json:"request_id"`
@@ -186,7 +186,7 @@ func (h *AccountErasure) Erase(c fiber.Ctx) error {
 	case err != nil:
 		return erasureStoreFailed(c, logID, err)
 	}
-	log.Info().Str("request_id", logID).Interface("counts", receipt.Counts).Msg("account erasure completed")
+	log.Info().Ctx(c.Context()).Str("erasure_request_id", logID).Interface("counts", receipt.Counts).Msg("account erasure completed")
 	return erasureJSON(c, fiber.StatusOK, AccountErasureReceipt{receipt.RequestID.String(), "completed", receipt.CompletedAt.UTC(), receipt.Counts})
 }
 
@@ -316,7 +316,7 @@ func erasureJSON(c fiber.Ctx, status int, body any) error {
 // erasureProblem answers a problem (RFC 7807) with code and message, as
 // SkyMail's other problems look: nothing from the request in it.
 func erasureProblem(c fiber.Ctx, requestID string, status int, code, message string) error {
-	log.Warn().Str("request_id", requestID).Str("code", code).Msg("account erasure not done")
+	log.Warn().Ctx(c.Context()).Str("erasure_request_id", requestID).Str("code", code).Msg("account erasure not done")
 	raw, err := json.Marshal(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
@@ -345,7 +345,7 @@ func erasureStoreFailed(c fiber.Ctx, requestID string, err error) error {
 	if errors.As(err, &pgErr) {
 		state = pgErr.Code
 	}
-	log.Error().Str("request_id", requestID).Str("sqlstate", state).Msg("account erasure store failed")
+	log.Error().Ctx(c.Context()).Str("erasure_request_id", requestID).Str("sqlstate", state).Msg("account erasure store failed")
 	return erasureUnavailable(c, requestID, erasureStoreUnavailable, erasureRetryAfter)
 }
 

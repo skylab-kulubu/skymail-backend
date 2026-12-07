@@ -9,6 +9,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
@@ -186,11 +187,23 @@ func (w *Worker) consume(ctx context.Context, conn *amqp.Connection) (started bo
 // Nothing is acked before the broker confirms the result (or the copy).
 // When ctx ends first the delivery is left unsettled: the closing channel
 // returns it to the queue.
+//
+// The handling is a consumer span ("process skymail.exchange"), a child of
+// the command's traceparent (the request that wrote it, carried by the
+// backend's relay): the claim check's request and the result continue that
+// trace (the observability contract, §2.3).
 func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 	event, err := events.DecodeCloudEvent(events.Message{
 		Body: d.Body, ContentType: d.ContentType, MessageID: d.MessageId, Type: d.Type,
 		AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKeyOf(d, w.opts.RetryExchange),
 	})
+	traced := event
+	if err != nil {
+		traced = events.Event{ID: d.MessageId, TraceParent: events.TraceParentFromHeaders(d.Headers)}
+	}
+	traced.Queue, traced.Redelivered = w.opts.Queue, d.Redelivered
+	ctx, span := events.StartProcess(ctx, traced, d.RoutingKey)
+	defer span.End()
 	if err != nil {
 		w.deadLetter(d, "", "", DLQInvalidEnvelope)
 		return
@@ -283,6 +296,11 @@ func (w *Worker) stale(d amqp.Delivery, cmd exchangecmd.Command, why string) {
 // broker does not take is a transient failure of the command: its copy goes
 // to a wait queue (the change is idempotent; the result comes later).
 func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Result, started time.Time) {
+	// The result is a child of this handling's span, not a sibling of it
+	// under the backend's request.
+	if traceparent := obs.TraceParent(ctx); traceparent != "" {
+		r.TraceParent = traceparent
+	}
 	key, msg, err := exchangecmd.EncodeResult(r)
 	if err != nil {
 		// A result this code cannot write is a bug; the DLQ keeps the

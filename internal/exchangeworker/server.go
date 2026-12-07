@@ -2,6 +2,7 @@ package exchangeworker
 
 import (
 	"encoding/json"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"net/http"
 	"sync/atomic"
 )
@@ -45,7 +46,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 		w.Header().Set("Cache-Control", "no-store")
-		_, _ = w.Write([]byte(s.metrics.Prometheus()))
+		// The worker's families, then the Go runtime's and the process's
+		// (go_*, process_*).
+		_, _ = w.Write([]byte(s.metrics.Prometheus() + obs.RuntimePrometheus()))
 	})
 	return mux
 }

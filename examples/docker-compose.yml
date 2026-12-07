@@ -38,6 +38,11 @@ services:
       KEYCLOAK_REALM_URL: ${KEYCLOAK_REALM_URL:-https://keycloak.example/realms/<realm>}
       SKYMAIL_GRAPH: fake
       SKYMAIL_READER: "on"
+      # Günlük satırlarının service'i ve izlerin service.name'i (varsayılanı da bu).
+      OTEL_SERVICE_NAME: skymail-backend
+      # İzleri bir OpenTelemetry Collector'a göndermek için (OTLP/HTTP); yokken
+      # hiçbir span süreçten çıkmaz.
+      # OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
     ports:
       - "127.0.0.1:3000:3000"
     # Kapanış 25 sn'de biter.

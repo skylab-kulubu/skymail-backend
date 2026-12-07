@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 	"io"
 	"net/http"
 	"strings"
@@ -50,7 +51,7 @@ func NewIssuerCheck(config Config) *IssuerCheck {
 	issuer := strings.TrimRight(strings.TrimSpace(config.Issuer), "/")
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: keysFetchTimeout}
+		client = &http.Client{Timeout: keysFetchTimeout, Transport: outbound.Ours(nil)}
 	}
 	return &IssuerCheck{
 		issuer: issuer,
