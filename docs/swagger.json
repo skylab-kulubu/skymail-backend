@@ -1067,9 +1067,16 @@
                     "active_since": {
                         "type": "string"
                     },
+                    "active_until": {
+                        "type": "string"
+                    },
                     "address": {
                         "example": "kagan.kivanc@yildizskylab.com",
                         "type": "string"
+                    },
+                    "former": {
+                        "description": "Former: the person has no active club address now; Address is the\nlast one they had, until ActiveUntil (GET /v1/people?include=former).",
+                        "type": "boolean"
                     },
                     "name": {
                         "description": "Name is \"Ad Soyad\" from core; left out when core gives none (a person\nbeing erased or erased, or core not answering).",
@@ -6467,7 +6474,20 @@
         },
         "/v1/people": {
             "get": {
-                "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name (\"Ad Soyad\") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.",
+                "description": "Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name (\"Ad Soyad\") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their \"Benim postalarım\" through /v1/people/{sub}/…; a person whose address was released stays readable there. include=former adds, after them, everyone who had a club address and has no active one now (former: true; address is the last one they had, active_until when it stopped being theirs, by address); erased people are never listed. Needs skymail:read.",
+                "parameters": [
+                    {
+                        "description": "former: the people who had a club address too",
+                        "in": "query",
+                        "name": "include",
+                        "schema": {
+                            "enum": [
+                                "former"
+                            ],
+                            "type": "string"
+                        }
+                    }
+                ],
                 "responses": {
                     "200": {
                         "content": {
@@ -6481,6 +6501,16 @@
                             }
                         },
                         "description": "OK"
+                    },
+                    "400": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/apperrors.Problem"
+                                }
+                            }
+                        },
+                        "description": "Bad Request"
                     },
                     "401": {
                         "content": {
