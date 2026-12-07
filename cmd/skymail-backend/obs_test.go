@@ -140,3 +140,30 @@ func TestMetricsCarryTheRequests(t *testing.T) {
 		t.Fatalf("a health check or the metrics measured:\n%s", body)
 	}
 }
+
+// A panic is recovered after the middleware: the caller's 500 is logged at
+// error and measured as a 500.
+func TestPanicIsAServerError(t *testing.T) {
+	app, lines := obsApp(t)
+	app.Get("/boom/:id", func(fiber.Ctx) error { panic("boom") })
+	req := httptest.NewRequest(fiber.MethodGet, "/boom/42", nil)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	if resp.StatusCode != fiber.StatusInternalServerError {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(lines.Bytes()), &line); err != nil {
+		t.Fatalf("%v: %s", err, lines.String())
+	}
+	if line["level"] != "error" || line["status"] != float64(500) || line["route"] != "/boom/:id" {
+		t.Fatalf("line: %s", lines.String())
+	}
+	if _, body := get(t, app, "/v1/metrics"); !strings.Contains(body,
+		`http_server_request_duration_seconds_count{method="GET",route="/boom/:id",status_code="500"} 1`) {
+		t.Fatalf("no 500 in:\n%s", body)
+	}
+}

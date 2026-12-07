@@ -15,9 +15,13 @@ import (
 // lockTimeoutSince is the newest migration that was merged before this check:
 // every later .up.sql and .down.sql sets lock_timeout (SET lock_timeout =
 // '5s'; … RESET lock_timeout;) before it takes a lock, so an ALTER TABLE
-// queued behind a long transaction fails fast and the task starts again,
-// instead of holding every read and write of the table behind it while it
-// waits. The files up to this version were applied as they are and stay so.
+// queued behind a long transaction fails fast instead of holding every read
+// and write of the table behind it while it waits. Failing fast is not a
+// retry: golang-migrate leaves the schema version dirty, the task does not
+// start, and a person runs `migrate force <the previous version>` before
+// the next deploy applies it again (a file sent as one multi-statement
+// query runs in one implicit transaction: the failed one changed nothing). The files up to this version were applied as
+// they are and stay so.
 const lockTimeoutSince = 20261205110000
 
 var setsLockTimeout = regexp.MustCompile(`(?i)\bSET\s+(LOCAL\s+)?lock_timeout\b`)

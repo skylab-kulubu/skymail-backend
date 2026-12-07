@@ -10,6 +10,7 @@ package logging
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -46,7 +47,14 @@ func Init(service string) *slog.Logger {
 // other members the line's. Without it the object would be text inside
 // msg. A line that is no JSON object is the msg as it is.
 func Logf(format string, args ...any) {
-	write(log.Logger, fmt.Sprintf(format, args...))
+	write(context.Background(), log.Logger, fmt.Sprintf(format, args...))
+}
+
+// LogfContext is Logf with the line's context: a line written while an
+// event or a command is handled carries that work's request_id, trace_id
+// and span_id (zerologobs' hook reads them from ctx).
+func LogfContext(ctx context.Context, format string, args ...any) {
+	write(ctx, log.Logger, fmt.Sprintf(format, args...))
 }
 
 // reserved are the members a line of the contract has of its own; one of
@@ -56,12 +64,12 @@ var reserved = map[string]bool{
 	obs.ServiceKey: true, obs.RequestIDKey: true, obs.TraceIDKey: true, obs.SpanIDKey: true,
 }
 
-func write(logger zerolog.Logger, line string) {
+func write(ctx context.Context, logger zerolog.Logger, line string) {
 	members := map[string]any{}
 	decoder := json.NewDecoder(bytes.NewReader([]byte(line)))
 	decoder.UseNumber()
 	if err := decoder.Decode(&members); err != nil || decoder.More() {
-		logger.Info().Msg(line)
+		logger.Info().Ctx(ctx).Msg(line)
 		return
 	}
 	name, _ := members["event"].(string)
@@ -83,5 +91,5 @@ func write(logger zerolog.Logger, line string) {
 	default:
 		event = logger.Info()
 	}
-	event.Fields(members).Msg(name)
+	event.Ctx(ctx).Fields(members).Msg(name)
 }

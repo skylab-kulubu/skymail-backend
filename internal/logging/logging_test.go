@@ -32,12 +32,12 @@ func lines(t *testing.T, raw string) []map[string]any {
 func TestWriteLine(t *testing.T) {
 	var buf bytes.Buffer
 	logger := zerologobs.New(&buf, "skymail-backend")
-	write(logger, `{"event":"exchange_command_publish_failed","level":"warn","id":"0193","attempts":2,"retry_in":"2s"}`)
-	write(logger, `{"event":"exchange_command_published","id":"0194","type":"add","version":3}`)
-	write(logger, `{"event":"exchange_result_invalid","level":"error","id":"0195"}`)
-	write(logger, `not json at all`)
-	write(logger, `{"level":"warn","no":"event"}`)
-	write(logger, `{"event":"x","msg":"clash","time":"then","service":"other"}`)
+	write(context.Background(), logger, `{"event":"exchange_command_publish_failed","level":"warn","id":"0193","attempts":2,"retry_in":"2s"}`)
+	write(context.Background(), logger, `{"event":"exchange_command_published","id":"0194","type":"add","version":3}`)
+	write(context.Background(), logger, `{"event":"exchange_result_invalid","level":"error","id":"0195"}`)
+	write(context.Background(), logger, `not json at all`)
+	write(context.Background(), logger, `{"level":"warn","no":"event"}`)
+	write(context.Background(), logger, `{"event":"x","msg":"clash","time":"then","service":"other"}`)
 
 	got := lines(t, buf.String())
 	if len(got) != 6 {
@@ -93,4 +93,19 @@ func TestNew(t *testing.T) {
 		}
 	}
 	_ = zerolog.Nop()
+}
+
+// A line written while work is handled carries the work's ids.
+func TestWriteLineWithContext(t *testing.T) {
+	var buf bytes.Buffer
+	logger := zerologobs.New(&buf, "skymail-backend")
+	parent := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+	ctx := obs.ContextWithTraceParent(context.Background(), parent)
+	write(ctx, logger, `{"event":"exchange_command_done","id":"0194"}`)
+	write(ctx, logger, `not json`)
+	for _, m := range lines(t, buf.String()) {
+		if m["trace_id"] != parent[3:35] || m["span_id"] != parent[36:52] {
+			t.Fatalf("line without the work's ids: %v", m)
+		}
+	}
 }

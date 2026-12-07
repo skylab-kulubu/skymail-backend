@@ -46,7 +46,7 @@ func startExchange(ctx context.Context, config exchangesync.Config, eventsConfig
 	run.relay = exchangesync.NewRelay(db, run.publisher, exchangesync.RelayOptions{Logf: logging.Logf})
 	run.handler = exchangesync.NewHandler(func(ctx context.Context, owner string) (addresses.Membership, error) {
 		return membership.Check(ctx, members, owner)
-	}, time.Now, logging.Logf)
+	}, time.Now, logging.Logf).WithLogContext(logging.LogfContext)
 	run.sweeper = exchangesync.NewSweeper(db, store, run.relay, time.Now, logging.Logf)
 	run.stopped = append(run.stopped, run.relay.Run(ctx), run.sweeper.Run(ctx, exchangesync.SweepInterval))
 	log.Info().Str("exchange_alias_mode", config.String()).Str("queue", exchangecmd.ResultQueue).

@@ -2,9 +2,10 @@ package exchangeworker
 
 import (
 	"encoding/json"
-	"github.com/skylab-kulubu/skykit-go/obs"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/skylab-kulubu/skykit-go/obs"
 )
 
 // Server is the worker's internal HTTP: GET /healthz and GET /metrics, on the

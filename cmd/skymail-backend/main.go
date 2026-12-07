@@ -379,7 +379,8 @@ func main() {
 			{name: "the Exchange relay and sweeper", close: exchange.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
-			// The spans not yet exported (none without an endpoint).
+			// The spans not yet exported (none without an endpoint); last,
+			// and like the rest cut off at the shutdown's deadline (Total).
 			{name: "the trace exporter", close: func() {
 				ctx, cancel := context.WithTimeout(context.Background(), traceFlushTimeout)
 				defer cancel()

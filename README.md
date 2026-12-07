@@ -688,6 +688,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 | `OTEL_SERVICE_NAME` | | `skymail-backend` | Günlük satırlarının `service`'i ve izlerin `service.name`'i. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | | | İzlerin gittiği OpenTelemetry Collector (OTLP/HTTP, ör. `http://otel-collector:4318`). Yoksa hiçbir span süreçten çıkmaz, hiçbir yere bağlanılmaz; günlükteki `trace_id` ve giden `traceparent` yine çalışır. `OTEL_TRACES_EXPORTER=none` uç olsa da kapatır. Öbür `OTEL_EXPORTER_OTLP_*` değişkenleri (başlık, zaman aşımı, TLS) dışa aktarıcınındır. |
 | `OTEL_RESOURCE_ATTRIBUTES` | | | Ör. `deployment.environment.name=production`. Okunamayan değer başlatmayı durdurur. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_EXPORTER_OTLP_PROTOCOL` | | `otlp`, `http/protobuf` | Dışa aktarıcı yalnız `otlp` ya da `none`, protokol yalnız `http/protobuf` olabilir; başka değer (ör. `grpc`, `console`) başlatmayı durdurur. |
 | `OTEL_TRACES_SAMPLER` | | `parentbased_always_on` | OpenTelemetry'nin örnekleyicisi. |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_KEY`, `GRAPH_CLIENT_CERT` | `SKYMAIL_GRAPH=graph` ve okuyucu açıkken (okuma uçlarının gövde ve ekleri ve gönderim de ister) | | `skylab-skymail` uygulama kaydının sertifikası (SPEC §11): kiracı, uygulama kimliği, özel anahtar (Dokploy'da OpenBao referansı) ve açık sertifika. `internal/msauth` okur; hata iletisi hiçbir değeri anmaz. |
 

@@ -273,8 +273,8 @@ func filterDetails(f mail.Filter, page, size int) map[string]any {
 
 // graphUnavailable is a Graph failure as the caller sees it: 503, try again
 // shortly. The log line names its class, never an address.
-func graphUnavailable(err error) error {
-	log.Warn().Str("event", "mail_graph_failed").Str("class", reader.FailureClass(err)).Msg("reading info@ through Graph failed")
+func graphUnavailable(ctx context.Context, err error) error {
+	log.Warn().Ctx(ctx).Str("event", "mail_graph_failed").Str("class", reader.FailureClass(err)).Msg("reading info@ through Graph failed")
 	return apperrors.ErrServiceUnavailable.WithRetryAfter(5)
 }
 
@@ -574,14 +574,14 @@ func (h *Mail) render(ctx context.Context, scope mail.Scope, m mail.Message) (Me
 		return d, nil
 	}
 	if h.graph == nil {
-		return d, graphUnavailable(errors.New("graph: not configured"))
+		return d, graphUnavailable(ctx, errors.New("graph: not configured"))
 	}
 	body, err := h.graph.MessageBody(ctx, h.mailbox, m.GraphID())
 	switch {
 	case errors.Is(err, graph.ErrGone), errors.Is(err, graph.ErrTooLarge):
 		return fallback()
 	case err != nil:
-		return d, graphUnavailable(err)
+		return d, graphUnavailable(ctx, err)
 	}
 	base := scope.Base + "/messages/" + strconv.FormatInt(m.ID, 10)
 	isHTML := strings.EqualFold(body.ContentType, "html")
@@ -593,7 +593,7 @@ func (h *Mail) render(ctx context.Context, scope mail.Scope, m mail.Message) (Me
 		case errors.Is(err, graph.ErrGone):
 			atts = nil
 		case err != nil:
-			return d, graphUnavailable(err)
+			return d, graphUnavailable(ctx, err)
 		}
 	}
 	paths := map[string]string{}
@@ -745,14 +745,14 @@ func (h *Mail) attachment(c fiber.Ctx) error {
 		return err
 	}
 	if h.graph == nil {
-		return graphUnavailable(errors.New("graph: not configured"))
+		return graphUnavailable(c.Context(), errors.New("graph: not configured"))
 	}
 	atts, err := h.graph.Attachments(c.Context(), h.mailbox, m.GraphID())
 	switch {
 	case errors.Is(err, graph.ErrGone):
 		return errAttachmentNotFound
 	case err != nil:
-		return graphUnavailable(err)
+		return graphUnavailable(c.Context(), err)
 	}
 	i := slices.IndexFunc(atts, func(a graph.Attachment) bool { return a.ID == aid })
 	if i < 0 {
@@ -767,7 +767,7 @@ func (h *Mail) attachment(c fiber.Ctx) error {
 	case errors.Is(err, graph.ErrGone):
 		return errAttachmentNotFound
 	case err != nil:
-		return graphUnavailable(err)
+		return graphUnavailable(c.Context(), err)
 	}
 	served := ServedType(a.ContentType)
 	disposition := "attachment"
@@ -852,7 +852,7 @@ func (h *Mail) remoteImage(c fiber.Ctx) error {
 		case errors.Is(err, graph.ErrGone), errors.Is(err, graph.ErrTooLarge):
 			return errImageUnavailable
 		case err != nil:
-			return graphUnavailable(err)
+			return graphUnavailable(c.Context(), err)
 		}
 		if strings.EqualFold(body.ContentType, "html") {
 			urls = mailhtml.RemoteImages(body.Content)

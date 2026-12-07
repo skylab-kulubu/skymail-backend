@@ -23,6 +23,7 @@ type Handler struct {
 	ask  addresses.MembershipOf
 	now  func() time.Time
 	logf func(string, ...any)
+	logc func(context.Context, string, ...any)
 
 	mu       sync.Mutex
 	outcomes map[[2]string]int64
@@ -39,6 +40,7 @@ func NewHandler(ask addresses.MembershipOf, now func() time.Time, logf func(stri
 		logf = func(string, ...any) {}
 	}
 	h := &Handler{ask: ask, now: now, logf: logf, outcomes: map[[2]string]int64{}, failures: map[string]int64{}}
+	h.logc = func(_ context.Context, format string, args ...any) { logf(format, args...) }
 	for _, kind := range []string{exchangecmd.OutcomeAdded, exchangecmd.OutcomeRemoved, exchangecmd.OutcomeFailed} {
 		for _, outcome := range addresses.ResultOutcomes {
 			h.outcomes[[2]string{kind, outcome}] = 0
@@ -46,6 +48,16 @@ func NewHandler(ask addresses.MembershipOf, now func() time.Time, logf func(stri
 	}
 	for _, reason := range exchangecmd.Reasons {
 		h.failures[reason] = 0
+	}
+	return h
+}
+
+// WithLogContext has the lines of an event's handling written with its
+// context (the consumer span: trace_id and span_id on the line) by logc
+// rather than by the Printf-like logf.
+func (h *Handler) WithLogContext(logc func(ctx context.Context, format string, args ...any)) *Handler {
+	if logc != nil {
+		h.logc = logc
 	}
 	return h
 }
@@ -74,7 +86,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 	case err != nil:
 		return fmt.Errorf("exchange result %s of command %s: %w", e.ID, r.CommandID, err)
 	case outcome == addresses.ResultUnknownCommand:
-		h.logf(`{"event":"exchange_result","id":%q,"command":%q,"outcome":%q}`, e.ID, r.CommandID, outcome)
+		h.logc(ctx, `{"event":"exchange_result","id":%q,"command":%q,"outcome":%q}`, e.ID, r.CommandID, outcome)
 		return events.ErrUnrelated
 	}
 	events.AfterCommit(ctx, func() {
@@ -89,7 +101,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 	if outcome == addresses.ResultFailed || outcome == addresses.ResultNotConfirmed {
 		level = `"level":"warn",`
 	}
-	h.logf(`{"event":"exchange_result",%s"id":%q,"command":%q,"result":%q,"version":%d,"already":%t,"reason":%q,"outcome":%q}`,
+	h.logc(ctx, `{"event":"exchange_result",%s"id":%q,"command":%q,"result":%q,"version":%d,"already":%t,"reason":%q,"outcome":%q}`,
 		level, e.ID, r.CommandID, r.Outcome, r.Version, r.Already, r.Reason, outcome)
 	return nil
 }

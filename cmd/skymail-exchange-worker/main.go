@@ -58,7 +58,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	err = run(ctx, os.Getenv)
-	flush, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	// Within the 25 s the worker's shutdown has (20 s for the consumer, 3 s
+	// for its HTTP): the spans not yet exported, none without an endpoint.
+	flush, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	_ = shutdownTracing(flush)
 	cancel()
 	if err != nil {
@@ -102,7 +104,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 	claims := exchangeworker.NewAPIClaims(cfg.API, time.Now)
 	worker := exchangeworker.NewWorker(cfg.Broker, claims, cfg.Domain, exchange, results, retries, metrics,
-		exchangeworker.Options{Logf: logging.Logf})
+		exchangeworker.Options{Logf: logging.Logf, LogContext: logging.LogfContext})
 
 	server := exchangeworker.NewServer(metrics)
 	listener, err := net.Listen("tcp", ":"+strconv.Itoa(cfg.Port))

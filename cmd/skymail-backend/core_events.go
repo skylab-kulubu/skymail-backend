@@ -47,7 +47,7 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 		log.Fatal().Msg("EVENTS_ENABLED=true needs CORE_URL: an event's person is asked of core")
 	}
 	job := membership.NewJob(db, store, members, time.Now, log.Logger, membershipConfig, membershipMetrics)
-	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members)
+	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members).WithLogContext(logging.LogfContext)
 	consumer, err := events.NewConsumer(config.Broker, records, events.Options{RetryExchange: retryExchange, Logger: logger})
 	if err != nil {
 		log.Fatal().Err(err).Msg("core's member events")

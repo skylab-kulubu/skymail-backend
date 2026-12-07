@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 // ErrIssuerMismatch: the realm's discovery document names an issuer other
