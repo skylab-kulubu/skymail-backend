@@ -24,6 +24,6 @@ jobs:
   goc:
     permissions:
       contents: read
-    uses: skylab-kulubu/e-skylab/.github/workflows/goc-denetimi.yml@2699c61dab19c81075f22cdfdd1c9c6e8b89aa59 # deneme: e-skylab#141
+    uses: skylab-kulubu/e-skylab/.github/workflows/goc-denetimi.yml@d6b44b1d8efd0512bffdfc58e5b2891b6f470b5d # v3.1.0
     with:
       motor: golang-migrate
