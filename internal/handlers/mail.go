@@ -34,6 +34,8 @@ var (
 		"q is the text searched for: 1 to 500 bytes.", fiber.StatusBadRequest)
 	errBadBatch = apperrors.New("mail.bad_batch",
 		"The body is {\"action\": \"read|unread|star|unstar|archive|unarchive|trash|restore\", \"message_ids\": [...], \"thread_ids\": [...]}: at least one id, at most 500 in all.", fiber.StatusBadRequest)
+	errBadPeopleQuery = apperrors.New("mail.bad_query",
+		"include is former or left out.", fiber.StatusBadRequest)
 	errAttachmentNotFound = apperrors.New("mail.attachment_not_found", "The attachment was not found.", fiber.StatusNotFound)
 	errImageUnavailable   = apperrors.New("mail.image_unavailable", "The image cannot be shown.", fiber.StatusNotFound)
 )
@@ -1064,18 +1066,31 @@ func (h *Mail) Counts(c fiber.Ctx) error {
 // People godoc
 //
 //	@Summary		The people DK may read
-//	@Description	Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name ("Ad Soyad") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their "Benim postalarım" through /v1/people/{sub}/…; a person whose address was released stays readable there. Needs skymail:read.
+//	@Description	Everyone with an active club address, by address (the club e-mail decision: not only YK), with their name ("Ad Soyad") from core. A person core gives no name (being erased, erased) or every person while core does not answer comes without name: the list itself always comes. Choosing one opens their "Benim postalarım" through /v1/people/{sub}/…; a person whose address was released stays readable there. include=former adds, after them, everyone who had a club address and has no active one now (former: true; address is the last one they had, active_until when it stopped being theirs, by address); erased people are never listed. Needs skymail:read.
 //	@Tags			People
 //	@Produce		json
 //	@Security		BearerAuth
-//	@Success		200	{array}		mail.Person
-//	@Failure		401	{object}	apperrors.Problem
-//	@Failure		403	{object}	apperrors.Problem
+//	@Param			include	query		string	false	"former: the people who had a club address too"	Enums(former)
+//	@Success		200		{array}		mail.Person
+//	@Failure		400		{object}	apperrors.Problem
+//	@Failure		401		{object}	apperrors.Problem
+//	@Failure		403		{object}	apperrors.Problem
 //	@Router			/v1/people [get]
 func (h *Mail) People(c fiber.Ctx) error {
+	include := c.Query("include")
+	if include != "" && include != "former" {
+		return errBadPeopleQuery
+	}
 	people, err := h.store.People(c.Context())
 	if err != nil {
 		return err
+	}
+	if include == "former" {
+		former, err := h.store.FormerPeople(c.Context())
+		if err != nil {
+			return err
+		}
+		people = append(people, former...)
 	}
 	if h.names != nil && len(people) > 0 {
 		subs := make([]string, len(people))
