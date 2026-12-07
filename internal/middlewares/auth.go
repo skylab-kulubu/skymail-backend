@@ -88,7 +88,7 @@ type Auth struct {
 // at realmURL/protocol/openid-connect/certs) and reads the roles on
 // clientID.
 func NewAuth(clientID, realmURL string) *Auth {
-	logger := log.Logger.With().Str("service", "auth").Logger()
+	logger := log.Logger.With().Str("component", "auth").Logger()
 	return &Auth{
 		clientID: clientID,
 		tokens: oidc.NewVerifier(oidc.Config{
@@ -127,12 +127,12 @@ func (a *Auth) Authenticate(c fiber.Ctx) error {
 		return apperrors.ErrUnauthorized
 	}
 	if !claims.HasAudience(a.clientID) {
-		a.logger.Warn().Str("event", AudienceMissingEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token aud does not name SkyMail")
+		a.logger.Warn().Ctx(c.Context()).Str("event", AudienceMissingEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token aud does not name SkyMail")
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}
 	if claims.AuthorizedParty != a.clientID {
-		a.logger.Warn().Str("event", ForeignClientEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token was not issued to SkyMail's client")
+		a.logger.Warn().Ctx(c.Context()).Str("event", ForeignClientEvent).Str("azp", orNone(claims.AuthorizedParty)).Msg("v1 token was not issued to SkyMail's client")
 		c.Set(fiber.HeaderWWWAuthenticate, `Bearer error="invalid_token"`)
 		return apperrors.ErrUnauthorized
 	}
@@ -218,7 +218,7 @@ const IssuerUncheckedEvent = "v1_token_issuer_unchecked"
 // start blocks nothing.
 func StartIssuerCheck(ctx context.Context, realmURL string) func() error {
 	check := oidc.NewIssuerCheck(oidc.Config{Issuer: strings.TrimRight(realmURL, "/")})
-	logger := log.Logger.With().Str("service", "auth").Logger()
+	logger := log.Logger.With().Str("component", "auth").Logger()
 	go check.Run(ctx, func(err error) {
 		if errors.Is(err, oidc.ErrIssuerMismatch) {
 			logger.Error().Err(err).Str("event", IssuerMismatchEvent).

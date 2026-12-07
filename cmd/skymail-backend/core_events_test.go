@@ -7,11 +7,12 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skymail-backend/internal/logging"
 )
 
 // The events packages' lines keep their level: a warning stays a warning,
 // an error an error, the rest is info.
-func TestEventsLogfKeepsTheLevel(t *testing.T) {
+func TestLogfKeepsTheLevel(t *testing.T) {
 	var out bytes.Buffer
 	previous := log.Logger
 	log.Logger = zerolog.New(&out)
@@ -23,7 +24,7 @@ func TestEventsLogfKeepsTheLevel(t *testing.T) {
 		`not json %s`:                                        "info",
 	} {
 		out.Reset()
-		eventsLogf(line, "skymail.core")
+		logging.Logf(line, "skymail.core")
 		var got struct {
 			Level   string `json:"level"`
 			Message string `json:"message"`

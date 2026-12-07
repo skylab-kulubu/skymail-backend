@@ -10,6 +10,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
@@ -91,7 +92,9 @@ var (
 )
 
 // enqueueCommand writes a command of op for address (its row locked by the
-// caller) at now, as the address's next version; nothing in manual mode.
+// caller) at now, as the address's next version, with the traceparent of
+// ctx's span (the request that caused it; the relay carries it); nothing in
+// manual mode.
 func enqueueCommand(ctx context.Context, tx pgx.Tx, address string, op exchangecmd.Operation, now time.Time) error {
 	if !ExchangeAutoOn() {
 		return nil
@@ -101,10 +104,10 @@ func enqueueCommand(ctx context.Context, tx pgx.Tx, address string, op exchangec
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO exchange_commands (id, address, operation, version, state, created_at, expires_at, next_attempt_at)
-		SELECT $1, $2, $3, coalesce(max(version), 0) + 1, 'pending', $4, $5, $4
+		INSERT INTO exchange_commands (id, address, operation, version, state, created_at, expires_at, next_attempt_at, traceparent)
+		SELECT $1, $2, $3, coalesce(max(version), 0) + 1, 'pending', $4, $5, $4, NULLIF($6, '')
 		FROM exchange_commands WHERE address = $2`,
-		id, address, string(op), now, now.Add(exchangecmd.CommandLifetime))
+		id, address, string(op), now, now.Add(exchangecmd.CommandLifetime), obs.TraceParent(ctx))
 	return err
 }
 

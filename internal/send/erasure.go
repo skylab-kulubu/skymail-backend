@@ -146,22 +146,22 @@ func (s *Service) eraseDraft(ctx context.Context, owner string, id int64) (draft
 	case errors.Is(err, graph.ErrGone):
 		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
 	case err != nil:
-		return draftSkipped, s.graphFailed(err, "Graph did not answer for a draft of an erased account")
+		return draftSkipped, s.graphFailed(ctx, err, "Graph did not answer for a draft of an erased account")
 	case m.IsDraft == nil || !*m.IsDraft:
 		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
 	}
 	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
-		return draftSkipped, s.graphFailed(err, "Graph did not delete a draft of an erased account")
+		return draftSkipped, s.graphFailed(ctx, err, "Graph did not delete a draft of an erased account")
 	}
 	return draftDeleted, s.store.deleteDraft(ctx, d, audit.System)
 }
 
 // graphFailed is Graph's failure on a draft of an erased account: the
 // deadline's (ErrDraftsLeft, through outOfTime), or ErrDraftGraph.
-func (s *Service) graphFailed(err error, message string) error {
+func (s *Service) graphFailed(ctx context.Context, err error, message string) error {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
-	s.logger.Warn().Str("event", "erasure_draft_failed").Str("error", reader.FailureClass(err)).Msg(message)
+	s.logger.Warn().Ctx(ctx).Str("event", "erasure_draft_failed").Str("error", reader.FailureClass(err)).Msg(message)
 	return fmt.Errorf("%w: %w", ErrDraftGraph, err)
 }

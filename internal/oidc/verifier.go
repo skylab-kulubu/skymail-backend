@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 var (
@@ -76,7 +77,7 @@ func NewVerifier(config Config) *Verifier {
 	}
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: keysFetchTimeout}
+		client = &http.Client{Timeout: keysFetchTimeout, Transport: outbound.Ours(nil)}
 	}
 	now := config.Now
 	if now == nil {

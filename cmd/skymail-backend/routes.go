@@ -13,8 +13,8 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/recover"
-	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/docs"
 	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
@@ -87,6 +87,10 @@ type appDeps struct {
 	// Pilot lets only the pilot's people into /v1 (SKYMAIL_PILOT_SUBS;
 	// internal/pilot); nil is no gate.
 	Pilot *pilot.Gate
+	// HTTP is the requests' observability (skykit-go/obs: X-Request-Id,
+	// traceparent, the access line, the RED histogram on /v1/metrics); nil
+	// is one of newApp's own, its access lines to slog's default.
+	HTTP *obs.HTTP
 }
 
 func newApp(deps appDeps) *fiber.App {
@@ -109,7 +113,17 @@ func newApp(deps appDeps) *fiber.App {
 		EnableIPValidation: true,
 	})
 	app.Server().HeaderReceived = bodyLimits(largeBodies)
-	app.Use(serverRequestID())
+	// First, before recover, so a recovered panic's 500 is logged and
+	// measured: the caller's X-Request-Id when it is valid
+	// (^[A-Za-z0-9._-]{1,128}$, else a new one), the caller's traceparent,
+	// the request's span, one access line and the duration histogram. The
+	// health checks and /v1/metrics are neither logged nor measured
+	// (obs.DefaultSkip).
+	httpObs := deps.HTTP
+	if httpObs == nil {
+		httpObs = obs.NewHTTP(obs.HTTPOptions{})
+	}
+	app.Use(httpObs.Middleware())
 	app.Use(recover.New())
 
 	document := swaggerDocument()
@@ -127,7 +141,7 @@ func newApp(deps appDeps) *fiber.App {
 
 	// Metrics are for the Docker network only (as core's /v1/metrics): the
 	// guard answers 404 to anything that came through the ingress.
-	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics, deps.AccessGate, deps.Pilot))
+	app.Get("/v1/metrics", middlewares.InternalRouteGuard(), metrics(deps.Readiness, deps.ReaderMetrics, deps.SendMetrics, deps.MembershipMetrics, deps.ClubEmailMetrics, deps.MailboxSizeMetrics, deps.NoticeMetrics, deps.EventsMetrics, deps.AccessGate, deps.Pilot, httpObs, runtimeMetrics{}))
 
 	// core's Erasure command (ticket 20; ADR-0051): an application
 	// permission (ADR 0101), core-erasure's service account token with
@@ -471,7 +485,7 @@ func errorHandler(c fiber.Ctx, err error) error {
 		// An IP address is personal data: the line names the kind of client.
 		// The path names people, messages and attachments: the line names
 		// the route.
-		log.Error().Str("method", c.Method()).Str("route", routePattern(c)).Str("client", clientClass(c.IP())).
+		log.Error().Ctx(c.Context()).Str("method", c.Method()).Str("route", routePattern(c)).Str("client", clientClass(c.IP())).
 			Str("type", fmt.Sprintf("%T", err)).Err(err).Send()
 	}
 	return apperrors.WriteProblem(c, appError.Status, appError)
@@ -487,14 +501,11 @@ func routePattern(c fiber.Ctx) string {
 	return "unmatched"
 }
 
-func serverRequestID() fiber.Handler {
-	assign := requestid.New()
-	return func(c fiber.Ctx) error {
-		// Generated here, so an untrusted header cannot put its own ID in the logs.
-		c.Request().Header.Del(fiber.HeaderXRequestID)
-		return assign(c)
-	}
-}
+// runtimeMetrics are the Go runtime's and the process's families (go_*,
+// process_*) on /v1/metrics.
+type runtimeMetrics struct{}
+
+func (runtimeMetrics) Prometheus() string { return obs.RuntimePrometheus() }
 
 // defaultTrustedProxyRanges covers the private and loopback space a container
 // network hands out; the proxy's own address changes when it is recreated.

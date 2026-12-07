@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rs/zerolog"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 // DefaultServiceClientID is SkyMail's service account when
@@ -99,6 +100,7 @@ func FromEnv(value func(string) string, realmURL string, opts ...Option) (*Names
 func NoRedirects(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:       timeout,
+		Transport:     outbound.Ours(nil),
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }

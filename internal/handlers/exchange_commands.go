@@ -132,11 +132,11 @@ func (h *ExchangeCommands) Get(c fiber.Ctx) error {
 		if errors.As(err, &pgErr) {
 			state = pgErr.Code
 		}
-		log.Error().Str("id", logID).Str("sqlstate", state).Msg("exchange command record unreadable")
+		log.Error().Ctx(c.Context()).Str("id", logID).Str("sqlstate", state).Msg("exchange command record unreadable")
 		c.Set(fiber.HeaderRetryAfter, strconv.Itoa(exchangeCommandRetryAfter))
 		return exchangeCommandProblem(c, logID, fiber.StatusServiceUnavailable, exchangeCommandUnavailable, "Exchange komutu şu an okunamıyor; biraz sonra yeniden dene.")
 	}
-	log.Info().Str("id", logID).Str("type", string(claim.Operation)).Int64("version", claim.Version).Msg("exchange command record read")
+	log.Info().Ctx(c.Context()).Str("id", logID).Str("type", string(claim.Operation)).Int64("version", claim.Version).Msg("exchange command record read")
 	return erasureJSON(c, fiber.StatusOK, ExchangeCommandRecord{
 		ID: claim.ID.String(), Operation: string(claim.Operation), Address: claim.Address, Version: claim.Version, ExpiresAt: expires,
 	})
@@ -145,7 +145,7 @@ func (h *ExchangeCommands) Get(c fiber.Ctx) error {
 // exchangeCommandProblem answers a problem (RFC 7807) with code and message:
 // nothing from the request in it.
 func exchangeCommandProblem(c fiber.Ctx, id string, status int, code, message string) error {
-	log.Warn().Str("id", id).Str("code", code).Msg("exchange command record not served")
+	log.Warn().Ctx(c.Context()).Str("id", id).Str("code", code).Msg("exchange command record not served")
 	raw, err := json.Marshal(struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
