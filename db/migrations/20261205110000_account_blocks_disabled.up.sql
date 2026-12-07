@@ -5,3 +5,4 @@
 -- disabled row, never the other way.
 ALTER TABLE account_blocks
     ADD COLUMN reason text NOT NULL DEFAULT 'erasure' CHECK (reason IN ('erasure', 'disabled'));
+-- deneme: birleşmiş göç değişirse göç denetimi kırmızı olmalı (kapatılacak, birleştirilmez)
