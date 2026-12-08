@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
@@ -211,6 +212,40 @@ func TestRelay(t *testing.T) {
 		pub.fail = nil
 		if _, err := relay.Pass(ctx); err != nil || len(pub.msgs) != 0 || states(t, db, addr) != "add 1 expired" {
 			t.Fatalf("%v %d %s", err, len(pub.msgs), states(t, db, addr))
+		}
+	})
+
+	t.Run("the command carries the trace of the request that wrote it", func(t *testing.T) {
+		now = base
+		const addr = "relay.trace@yildizskylab.com"
+		parent := "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+		if _, err := store.AssignMember(obs.ContextWithTraceParent(ctx, parent), yk, addr, uuid.NewString(), member, now); err != nil {
+			t.Fatal(err)
+		}
+		// Written outside a request (the sweeper's): no trace.
+		const other = "relay.notrace@yildizskylab.com"
+		if _, err := store.AssignMember(ctx, yk, other, uuid.NewString(), member, now); err != nil {
+			t.Fatal(err)
+		}
+		pub := &recorder{}
+		relay := exchangesync.NewRelay(db, pub, exchangesync.RelayOptions{Now: clock})
+		if _, err := relay.Pass(ctx); err != nil {
+			t.Fatal(err)
+		}
+		traces := map[string]string{}
+		for _, msg := range pub.msgs {
+			e, err := events.DecodeCloudEvent(events.Message{Body: msg.Body, ContentType: msg.ContentType, Headers: msg.Headers})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var address string
+			if err := db.QueryRow(ctx, `SELECT address FROM exchange_commands WHERE id = $1`, e.ID).Scan(&address); err != nil {
+				t.Fatal(err)
+			}
+			traces[address] = e.TraceParent
+		}
+		if traces[addr] != parent || traces[other] != "" {
+			t.Fatalf("traces %v", traces)
 		}
 	})
 

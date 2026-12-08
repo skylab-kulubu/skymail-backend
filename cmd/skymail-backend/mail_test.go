@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -861,6 +862,22 @@ func TestMailRoutes(t *testing.T) {
 			if p.Sub == subMember {
 				t.Fatalf("a released address is listed: %+v", people)
 			}
+		}
+		// include=former lists them after the active ones, with the address
+		// they had and when it stopped being theirs: the way to their mail.
+		var all []mail.Person
+		body := f.json("/v1/people?include=former", subDK, &all)
+		if len(all) != len(people)+1 || !reflect.DeepEqual(all[:len(people)], people) {
+			t.Fatalf("include=former: %s", body)
+		}
+		last := all[len(all)-1]
+		if last.Sub != subMember || last.Address != eskiUye || !last.Former || last.ActiveUntil == nil || !last.ActiveUntil.Equal(f.clock) ||
+			strings.Count(body, `"former":true`) != 1 {
+			t.Fatalf("the former owner: %s", body)
+		}
+		f.status("GET", "/v1/people?include=everyone", subDK, "", 400, "mail.bad_query")
+		for _, sub := range []string{subYK, subUse} {
+			f.status("GET", "/v1/people?include=former", sub, "", 403, "server.forbidden")
 		}
 	})
 

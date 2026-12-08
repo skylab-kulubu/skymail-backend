@@ -62,7 +62,7 @@ func (h *Addresses) YKWithoutAddress(c fiber.Ctx) error {
 		if errors.As(err, &refused) && refused.RetryAfter > 0 {
 			retry = int(refused.RetryAfter / time.Second)
 		}
-		log.Warn().Str("event", "members_yk_unavailable").Str("error", err.Error()).
+		log.Warn().Ctx(c.Context()).Str("event", "members_yk_unavailable").Str("error", err.Error()).
 			Msg("core could not list YK")
 		if refused != nil && refused.Status == fiber.StatusTooManyRequests {
 			return errMembersRateLimited.WithRetryAfter(retry)

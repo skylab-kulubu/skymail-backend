@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 // ErrIssuerMismatch: the realm's discovery document names an issuer other
@@ -50,7 +52,7 @@ func NewIssuerCheck(config Config) *IssuerCheck {
 	issuer := strings.TrimRight(strings.TrimSpace(config.Issuer), "/")
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: keysFetchTimeout}
+		client = &http.Client{Timeout: keysFetchTimeout, Transport: outbound.Ours(nil)}
 	}
 	return &IssuerCheck{
 		issuer: issuer,

@@ -150,7 +150,7 @@ func (s *Service) Original(ctx context.Context, id string, attachments, body boo
 	case errors.Is(err, graph.ErrGone):
 		return o, nil, nil, ErrOriginalGone
 	case err != nil:
-		s.logger.Warn().Str("event", "send_original_unread").Str("error", reader.FailureClass(err)).Msg("the message to answer was not read from Graph")
+		s.logger.Warn().Ctx(ctx).Str("event", "send_original_unread").Str("error", reader.FailureClass(err)).Msg("the message to answer was not read from Graph")
 		return o, nil, nil, apperrors.ErrServiceUnavailable.WithRetryAfter(5)
 	}
 	return o, list, text, nil
@@ -201,7 +201,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 			limit, _ := app.Params["limit"].(string)
 			s.metrics.count("mailbox_rate_limited")
 			s.metrics.mailboxLimited(limit)
-			s.logger.Warn().Str("event", "send_mailbox_limited").Str("limit", limit).Int("retry_after", app.RetryAfter).
+			s.logger.Warn().Ctx(ctx).Str("event", "send_mailbox_limited").Str("limit", limit).Int("retry_after", app.RetryAfter).
 				Msg("the mailbox's sending limit is reached; sends wait")
 		case errors.Is(err, ErrRateLimited):
 			s.metrics.count("rate_limited")
@@ -338,7 +338,7 @@ func (s *Service) send(ctx context.Context, sub, name, key string, p Prepared, r
 	}
 	// It may have gone: never sent again, never reported failed.
 	class := reader.FailureClass(err)
-	s.logger.Warn().Str("event", "send_unknown").Str("send_id", rec.ID.String()).Str("error", class).Msg("Graph gave no clear answer to a send; the reader will find it if it went")
+	s.logger.Warn().Ctx(ctx).Str("event", "send_unknown").Str("send_id", rec.ID.String()).Str("error", class).Msg("Graph gave no clear answer to a send; the reader will find it if it went")
 	s.metrics.count("unknown")
 	if err := s.finish(ctx, &rec, StateUnknown, class, false); err != nil {
 		return Send{}, false, err
@@ -392,7 +392,7 @@ func (s *Service) watchMailbox(u Usage) {
 func (s *Service) respond(ctx context.Context, rec Send, from graph.Recipient, p Prepared, r Response) (string, error) {
 	draftID, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
 	if errors.Is(err, graph.ErrDraftUnread) {
-		s.logger.Warn().Str("event", "send_draft_orphaned").Str("send_id", rec.ID.String()).Msg("Graph made the draft but its id was not read; it is left in Drafts")
+		s.logger.Warn().Ctx(ctx).Str("event", "send_draft_orphaned").Str("send_id", rec.ID.String()).Msg("Graph made the draft but its id was not read; it is left in Drafts")
 		s.metrics.draftLeft()
 	}
 	if err != nil {
@@ -436,7 +436,7 @@ func (s *Service) onlyOwn(ctx context.Context, draftID string, want int) error {
 		return err
 	}
 	if len(list) > want {
-		s.logger.Warn().Str("event", "send_extra_attachment").Int("attachments", len(list)).Int("expected", want).Msg("the draft has an attachment SkyMail did not put on it; it is not sent")
+		s.logger.Warn().Ctx(ctx).Str("event", "send_extra_attachment").Int("attachments", len(list)).Int("expected", want).Msg("the draft has an attachment SkyMail did not put on it; it is not sent")
 		return errExtraAttachment
 	}
 	return nil
@@ -446,7 +446,7 @@ func (s *Service) onlyOwn(ctx context.Context, draftID string, want int) error {
 // Only the record: the send goes on without it.
 func (s *Service) recordDraft(ctx context.Context, rec Send, draftID string) {
 	if err := s.record(ctx, func(ctx context.Context) error { return s.store.SetDraft(ctx, rec.ID, draftID, s.now()) }); err != nil {
-		s.logger.Warn().Str("event", "send_draft_unrecorded").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the draft's id was not recorded")
+		s.logger.Warn().Ctx(ctx).Str("event", "send_draft_unrecorded").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the draft's id was not recorded")
 	}
 }
 
@@ -517,11 +517,11 @@ func (s *Service) fail(ctx context.Context, rec Send, draftID string, cause erro
 		errors.Is(cause, errDraftMoved):
 		class = cause.Error()
 	}
-	s.logger.Warn().Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
+	s.logger.Warn().Ctx(ctx).Str("event", event).Str("send_id", rec.ID.String()).Str("error", class).Msg("a send failed; nothing went out")
 	s.metrics.count(result)
 	if draftID != "" {
 		if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteDraft(ctx, s.mailbox, draftID) }); err != nil {
-			s.logger.Warn().Str("event", "send_draft_left").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the failed send's draft was not deleted")
+			s.logger.Warn().Ctx(ctx).Str("event", "send_draft_left").Str("send_id", rec.ID.String()).Str("error", reader.FailureClass(err)).Msg("the failed send's draft was not deleted")
 			s.metrics.draftLeft()
 		}
 	}

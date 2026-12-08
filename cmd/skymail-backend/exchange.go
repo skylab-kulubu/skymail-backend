@@ -12,6 +12,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
+	"github.com/skylab-kulubu/skymail-backend/internal/logging"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 )
 
@@ -42,11 +43,11 @@ func startExchange(ctx context.Context, config exchangesync.Config, eventsConfig
 	// consumer's is (over TLS with RABBITMQ_TLS=true).
 	run := &exchangeRun{publishing: events.NewNamedPublishConnection(eventsConfig.Broker, "skymail-backend-exchange-relay")}
 	run.publisher = events.NewMessagePublisher(run.publishing, exchangecmd.CommandExchange)
-	run.relay = exchangesync.NewRelay(db, run.publisher, exchangesync.RelayOptions{Logf: eventsLogf})
+	run.relay = exchangesync.NewRelay(db, run.publisher, exchangesync.RelayOptions{Logf: logging.Logf})
 	run.handler = exchangesync.NewHandler(func(ctx context.Context, owner string) (addresses.Membership, error) {
 		return membership.Check(ctx, members, owner)
-	}, time.Now, eventsLogf)
-	run.sweeper = exchangesync.NewSweeper(db, store, run.relay, time.Now, eventsLogf)
+	}, time.Now, logging.Logf).WithLogContext(logging.LogfContext)
+	run.sweeper = exchangesync.NewSweeper(db, store, run.relay, time.Now, logging.Logf)
 	run.stopped = append(run.stopped, run.relay.Run(ctx), run.sweeper.Run(ctx, exchangesync.SweepInterval))
 	log.Info().Str("exchange_alias_mode", config.String()).Str("queue", exchangecmd.ResultQueue).
 		Msg("Exchange aliases by the Exchange worker (commands on skymail.commands, results on skymail.alias)")

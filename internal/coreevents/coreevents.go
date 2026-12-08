@@ -138,6 +138,7 @@ type Handler struct {
 	access   Access
 	now      func() time.Time
 	logf     func(string, ...any)
+	logc     func(context.Context, string, ...any)
 
 	mu       sync.Mutex
 	events   map[string]int64
@@ -153,6 +154,7 @@ func NewHandler(person Person, now func() time.Time, logf func(string, ...any)) 
 		logf = func(string, ...any) {}
 	}
 	h := &Handler{person: person, block: blockInTx, access: txAccess{}, now: now, logf: logf, events: map[string]int64{}, outcomes: map[string]int64{}}
+	h.logc = func(_ context.Context, format string, args ...any) { logf(format, args...) }
 	// Every series of a known type and outcome is there from the start, at
 	// 0: a rate over it has a first sample, and an alert on it is not
 	// silent until the first event.
@@ -184,6 +186,16 @@ func (h *Handler) WithAccess(access Access) *Handler {
 // WithBlocker records blocks with block instead (tests).
 func (h *Handler) WithBlocker(block Blocker) *Handler {
 	h.block = block
+	return h
+}
+
+// WithLogContext has the lines of an event's handling written with its
+// context (the consumer span: trace_id and span_id on the line) by logc
+// rather than by the Printf-like logf.
+func (h *Handler) WithLogContext(logc func(ctx context.Context, format string, args ...any)) *Handler {
+	if logc != nil {
+		h.logc = logc
+	}
 	return h
 }
 
@@ -271,7 +283,7 @@ func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
 		}
 		h.mu.Unlock()
 		outcomes, _ := json.Marshal(report.Outcomes)
-		h.logf(`{"event":"core_member_event","type":%q,"id":%q,"mode":%q,"outcomes":%s}`, e.Type, e.ID, string(report.Mode), outcomes)
+		h.logc(ctx, `{"event":"core_member_event","type":%q,"id":%q,"mode":%q,"outcomes":%s}`, e.Type, e.ID, string(report.Mode), outcomes)
 	})
 	return nil
 }
