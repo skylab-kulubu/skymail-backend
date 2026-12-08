@@ -75,7 +75,11 @@ pg_restore -U postgres --exit-on-error --no-owner -d restored /tmp/skymail.dump`
 		t.Fatalf("dump and restore: %v\n%s", err, out)
 	}
 
-	restored, err := pgxpool.New(ctx, strings.Replace(db.URL, "/skymailtest?", "/restored?", 1))
+	restoredURL := strings.Replace(db.URL, "/skymailtest?", "/restored?", 1)
+	if restoredURL == db.URL {
+		t.Fatalf("no database name to replace in %s", db.URL)
+	}
+	restored, err := pgxpool.New(ctx, restoredURL)
 	if err != nil {
 		t.Fatal(err)
 	}
