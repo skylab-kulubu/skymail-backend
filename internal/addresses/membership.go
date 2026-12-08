@@ -47,7 +47,7 @@ const (
 	OutcomeNotAMember = "released_not_a_member"
 	// Marked: core is erasing the owner; the account deletion releases it.
 	OutcomeErasing = "marked_erasing"
-	// Not touched: the owner's sign-in is off (Yusuf, 2026-12-03).
+	// Not touched: the owner's sign-in is off.
 	OutcomeDisabled = "disabled"
 	// The owner left YK: YK is asked whether to release it.
 	OutcomeQuestionOpened = "question_opened"
