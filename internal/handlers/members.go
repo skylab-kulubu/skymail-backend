@@ -186,7 +186,7 @@ func (h *Addresses) Members(c fiber.Ctx) error {
 		}
 		// The line names nobody and not the search: core's errors carry
 		// a status and a code.
-		log.Warn().Str("event", "members_search_unavailable").Str("error", err.Error()).
+		log.Warn().Ctx(c.Context()).Str("event", "members_search_unavailable").Str("error", err.Error()).
 			Msg("core could not search the Members")
 		switch {
 		case refused != nil && refused.Status == fiber.StatusTooManyRequests:

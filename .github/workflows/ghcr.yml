@@ -32,7 +32,11 @@ jobs:
       packages: write
       actions: read
       security-events: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+      # The shared workflow attests the pushed image (GitHub artifact attestation) and production's
+      # promote verifies it before moving the tag (ADR 0105 G24; e-skylab v3.0.0).
+      id-token: write
+      attestations: write
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-backend
       kaynak_bulma: gate-kosusu
@@ -47,7 +51,11 @@ jobs:
       packages: write
       actions: read
       security-events: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@8ba111c0fdb88ea1248419a498514563b2e305af # v2.0.0
+      # The shared workflow attests the pushed image (GitHub artifact attestation) and production's
+      # promote verifies it before moving the tag (ADR 0105 G24; e-skylab v3.0.0).
+      id-token: write
+      attestations: write
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-exchange-worker
       dockerfile: exchange-worker/Dockerfile

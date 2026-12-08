@@ -9,6 +9,7 @@ import (
 
 	amqp "github.com/rabbitmq/amqp091-go"
 	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
@@ -34,6 +35,9 @@ type Options struct {
 	MinBackoff, MaxBackoff time.Duration
 	Now                    func() time.Time
 	Logf                   func(format string, args ...any)
+	// LogContext writes the lines of a command's handling with its context
+	// (the consumer span: trace_id and span_id on the line); nil is Logf.
+	LogContext func(ctx context.Context, format string, args ...any)
 	// Dial opens the consumer's connection; tests point it elsewhere.
 	Dial func(events.Broker) (*amqp.Connection, error)
 }
@@ -78,6 +82,10 @@ func NewWorker(broker events.Broker, claims Claims, domain string, exchange Exch
 	}
 	if opts.Logf == nil {
 		opts.Logf = func(string, ...any) {}
+	}
+	if opts.LogContext == nil {
+		logf := opts.Logf
+		opts.LogContext = func(_ context.Context, format string, args ...any) { logf(format, args...) }
 	}
 	if opts.Dial == nil {
 		opts.Dial = func(c events.Broker) (*amqp.Connection, error) { return events.Dial(c, "skymail-exchange-worker") }
@@ -186,13 +194,25 @@ func (w *Worker) consume(ctx context.Context, conn *amqp.Connection) (started bo
 // Nothing is acked before the broker confirms the result (or the copy).
 // When ctx ends first the delivery is left unsettled: the closing channel
 // returns it to the queue.
+//
+// The handling is a consumer span ("process skymail.exchange"), a child of
+// the command's traceparent (the request that wrote it, carried by the
+// backend's relay): the claim check's request and the result continue that
+// trace (the observability contract, §2.3).
 func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 	event, err := events.DecodeCloudEvent(events.Message{
 		Body: d.Body, ContentType: d.ContentType, MessageID: d.MessageId, Type: d.Type,
 		AppID: d.AppId, Headers: d.Headers, RoutingKey: routingKeyOf(d, w.opts.RetryExchange),
 	})
+	traced := event
 	if err != nil {
-		w.deadLetter(d, "", "", DLQInvalidEnvelope)
+		traced = events.Event{ID: d.MessageId, TraceParent: events.TraceParentFromHeaders(d.Headers)}
+	}
+	traced.Queue, traced.Redelivered = w.opts.Queue, d.Redelivered
+	ctx, span := events.StartProcess(ctx, traced, d.RoutingKey)
+	defer span.End()
+	if err != nil {
+		w.deadLetter(ctx, d, "", "", DLQInvalidEnvelope)
 		return
 	}
 	cmd, err := exchangecmd.DecodeCommand(event)
@@ -202,7 +222,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 		w.finish(ctx, d, exchangecmd.Failed(refused.Command, refused.Reason, w.opts.Now()), time.Time{})
 		return
 	case err != nil:
-		w.deadLetter(d, event.ID, event.Type, DLQNotACommand)
+		w.deadLetter(ctx, d, event.ID, event.Type, DLQNotACommand)
 		return
 	}
 	started := w.opts.Now()
@@ -210,7 +230,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 	for attempt := 0; ; attempt++ {
 		now := w.opts.Now()
 		if cmd.Expired(now) {
-			w.stale(d, cmd, "expired")
+			w.stale(ctx, d, cmd, "expired")
 			return
 		}
 		var err error
@@ -219,10 +239,10 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 			c, err = w.claims.Claim(ctx, cmd.ID)
 			switch {
 			case errors.Is(err, ErrClaimGone):
-				w.stale(d, cmd, "gone")
+				w.stale(ctx, d, cmd, "gone")
 				return
 			case errors.Is(err, ErrClaimUnknown):
-				w.deadLetter(d, cmd.ID.String(), cmd.Type(), DLQUnknownCommand)
+				w.deadLetter(ctx, d, cmd.ID.String(), cmd.Type(), DLQUnknownCommand)
 				return
 			case err == nil:
 				if err := c.Check(cmd, w.domain); err != nil {
@@ -259,7 +279,7 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 			return
 		}
 		w.metrics.retried()
-		w.opts.Logf(`{"event":"exchange_command_retry","level":"warn","id":%q,"type":%q,"version":%d,"attempt":%d,"class":%q}`,
+		w.opts.LogContext(ctx, `{"event":"exchange_command_retry","level":"warn","id":%q,"type":%q,"version":%d,"attempt":%d,"class":%q}`,
 			cmd.ID, cmd.Operation, cmd.Version, attempt+1, class)
 		if !sleep(ctx, w.opts.RetryDelays[attempt]) {
 			return
@@ -270,25 +290,30 @@ func (w *Worker) Handle(ctx context.Context, d amqp.Delivery) {
 // stale acks d whose command is no longer live: its expiry passed (why
 // "expired"), or SkyMail took it back, let it expire or had it answered
 // ("gone", 410). Nothing was applied, no result goes: SkyMail has moved on.
-func (w *Worker) stale(d amqp.Delivery, cmd exchangecmd.Command, why string) {
+func (w *Worker) stale(ctx context.Context, d amqp.Delivery, cmd exchangecmd.Command, why string) {
 	if err := d.Ack(false); err != nil {
-		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
+		w.opts.LogContext(ctx, `{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
 		return
 	}
 	w.metrics.command(cmd.Operation, OutcomeStale)
-	w.opts.Logf(`{"event":"exchange_command_stale","id":%q,"type":%q,"version":%d,"why":%q}`, cmd.ID, cmd.Operation, cmd.Version, why)
+	w.opts.LogContext(ctx, `{"event":"exchange_command_stale","id":%q,"type":%q,"version":%d,"why":%q}`, cmd.ID, cmd.Operation, cmd.Version, why)
 }
 
 // finish publishes r and acks d once the broker confirmed it. A result the
 // broker does not take is a transient failure of the command: its copy goes
 // to a wait queue (the change is idempotent; the result comes later).
 func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Result, started time.Time) {
+	// The result is a child of this handling's span, not a sibling of it
+	// under the backend's request.
+	if traceparent := obs.TraceParent(ctx); traceparent != "" {
+		r.TraceParent = traceparent
+	}
 	key, msg, err := exchangecmd.EncodeResult(r)
 	if err != nil {
 		// A result this code cannot write is a bug; the DLQ keeps the
 		// command for ops.
-		w.opts.Logf(`{"event":"exchange_result_invalid","level":"error","id":%q,"outcome":%q}`, r.CommandID, r.Outcome)
-		w.deadLetter(d, r.CommandID.String(), "", DLQNotACommand)
+		w.opts.LogContext(ctx, `{"event":"exchange_result_invalid","level":"error","id":%q,"outcome":%q}`, r.CommandID, r.Outcome)
+		w.deadLetter(ctx, d, r.CommandID.String(), "", DLQNotACommand)
 		return
 	}
 	if err := w.results.Publish(ctx, key, msg); err != nil {
@@ -296,14 +321,14 @@ func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Resu
 			return
 		}
 		w.metrics.publishFailed("result", err)
-		w.opts.Logf(`{"event":"exchange_result_unpublished","level":"warn","id":%q,"reason":%q}`, r.CommandID, events.PublishFailure(err))
+		w.opts.LogContext(ctx, `{"event":"exchange_result_unpublished","level":"warn","id":%q,"reason":%q}`, r.CommandID, events.PublishFailure(err))
 		w.retryLater(ctx, d, exchangecmd.Command{ID: r.CommandID, Operation: operationOfResult(r), Version: r.Version}, "result_unpublished")
 		return
 	}
 	if err := d.Ack(false); err != nil {
 		// The result went; the broker delivers the command again and the
 		// backend drops the repeat result by its id.
-		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, r.CommandID)
+		w.opts.LogContext(ctx, `{"event":"exchange_settle_failed","level":"warn","id":%q}`, r.CommandID)
 		return
 	}
 	op := operationOfResult(r)
@@ -320,11 +345,11 @@ func (w *Worker) finish(ctx context.Context, d amqp.Delivery, r exchangecmd.Resu
 		took = w.opts.Now().Sub(started).Round(time.Millisecond).String()
 	}
 	if r.Outcome == exchangecmd.OutcomeFailed {
-		w.opts.Logf(`{"event":"exchange_command_failed","level":"warn","id":%q,"type":%q,"version":%d,"reason":%q,"took":%q}`,
+		w.opts.LogContext(ctx, `{"event":"exchange_command_failed","level":"warn","id":%q,"type":%q,"version":%d,"reason":%q,"took":%q}`,
 			r.CommandID, op, r.Version, r.Reason, took)
 		return
 	}
-	w.opts.Logf(`{"event":"exchange_command_done","id":%q,"type":%q,"version":%d,"outcome":%q,"already":%t,"took":%q}`,
+	w.opts.LogContext(ctx, `{"event":"exchange_command_done","id":%q,"type":%q,"version":%d,"outcome":%q,"already":%t,"took":%q}`,
 		r.CommandID, op, r.Version, r.Outcome, r.Already, took)
 }
 
@@ -345,7 +370,7 @@ func operationOfResult(r exchangecmd.Result) exchangecmd.Operation {
 func (w *Worker) retryLater(ctx context.Context, d amqp.Delivery, cmd exchangecmd.Command, class string) {
 	retries := retriesOf(d, w.opts.RetryExchange)
 	if retries >= len(w.opts.RetryWaits) {
-		w.deadLetter(d, cmd.ID.String(), string(cmd.Operation), DLQRetriesExhausted)
+		w.deadLetter(ctx, d, cmd.ID.String(), string(cmd.Operation), DLQRetriesExhausted)
 		return
 	}
 	wait := w.opts.RetryWaits[retries]
@@ -355,27 +380,27 @@ func (w *Worker) retryLater(ctx context.Context, d amqp.Delivery, cmd exchangecm
 			return
 		}
 		w.metrics.publishFailed("retry", err)
-		w.deadLetter(d, cmd.ID.String(), string(cmd.Operation), DLQRetryUnavailable)
+		w.deadLetter(ctx, d, cmd.ID.String(), string(cmd.Operation), DLQRetryUnavailable)
 		return
 	}
 	if err := d.Ack(false); err != nil {
-		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
+		w.opts.LogContext(ctx, `{"event":"exchange_settle_failed","level":"warn","id":%q}`, cmd.ID)
 		return
 	}
 	w.metrics.command(cmd.Operation, OutcomeDelayed)
-	w.opts.Logf(`{"event":"exchange_command_delayed","level":"warn","id":%q,"type":%q,"version":%d,"class":%q,"delayed_retry":%d,"of":%d,"wait":%q}`,
+	w.opts.LogContext(ctx, `{"event":"exchange_command_delayed","level":"warn","id":%q,"type":%q,"version":%d,"class":%q,"delayed_retry":%d,"of":%d,"wait":%q}`,
 		cmd.ID, cmd.Operation, cmd.Version, class, retries+1, len(w.opts.RetryWaits), events.WaitName(wait))
 }
 
 // deadLetter rejects d without requeue, to the queue's DLQ.
-func (w *Worker) deadLetter(d amqp.Delivery, id, cloudType, reason string) {
+func (w *Worker) deadLetter(ctx context.Context, d amqp.Delivery, id, cloudType, reason string) {
 	op := exchangecmd.Operation(strings.TrimPrefix(cloudType, exchangecmd.TypePrefix+"skymail.alias."))
 	if err := d.Reject(false); err != nil {
-		w.opts.Logf(`{"event":"exchange_settle_failed","level":"warn","id":%q}`, id)
+		w.opts.LogContext(ctx, `{"event":"exchange_settle_failed","level":"warn","id":%q}`, id)
 		return
 	}
 	w.metrics.deadLettered(op, reason)
-	w.opts.Logf(`{"event":"exchange_dead_lettered","level":"warn","id":%q,"type":%q,"reason":%q,"delayed_retries":%d}`,
+	w.opts.LogContext(ctx, `{"event":"exchange_dead_lettered","level":"warn","id":%q,"type":%q,"reason":%q,"delayed_retries":%d}`,
 		id, typeLabel(op), reason, retriesOf(d, w.opts.RetryExchange))
 }
 

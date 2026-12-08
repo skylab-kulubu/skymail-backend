@@ -598,7 +598,7 @@ func (s *Service) Draft(ctx context.Context, owner string, id int64, sent bool) 
 
 // draftFailed is what a draft's caller is answered when Graph did not do a
 // step: busy (429) or failed.
-func (s *Service) draftFailed(err error) error {
+func (s *Service) draftFailed(ctx context.Context, err error) error {
 	var app *apperrors.AppError
 	if errors.As(err, &app) {
 		return err
@@ -609,7 +609,7 @@ func (s *Service) draftFailed(err error) error {
 	case errors.Is(err, errCarriedTooLarge):
 		return ErrTooLarge.WithParams(map[string]any{"limit_bytes": MaxMessageSize})
 	}
-	s.logger.Warn().Str("event", "draft_failed").Str("error", reader.FailureClass(err)).Msg("Graph did not save a draft")
+	s.logger.Warn().Ctx(ctx).Str("event", "draft_failed").Str("error", reader.FailureClass(err)).Msg("Graph did not save a draft")
 	var refused *graph.Error
 	if errors.As(err, &refused) && refused.Status == 429 {
 		return ErrGraphBusy.WithRetryAfter(5)
@@ -682,7 +682,7 @@ func (s *Service) NewDraft(ctx context.Context, owner, by, name string, p Prepar
 	if id != "" {
 		s.discard(ctx, id)
 	}
-	return DraftDetail{}, s.draftFailed(err)
+	return DraftDetail{}, s.draftFailed(ctx, err)
 }
 
 func attachmentsSize(list []DraftAttachment) int64 {
@@ -700,7 +700,7 @@ func attachmentsSize(list []DraftAttachment) int64 {
 func (s *Service) answerDraft(ctx context.Context, from graph.Recipient, p Prepared, r Response) (string, graph.ItemBody, int64, error) {
 	id, err := s.graph.CreateResponse(ctx, s.mailbox, r.Original, r.Kind, from)
 	if errors.Is(err, graph.ErrDraftUnread) {
-		s.logger.Warn().Str("event", "draft_orphaned").Msg("Graph made a draft but its id was not read; it is left in Drafts")
+		s.logger.Warn().Ctx(ctx).Str("event", "draft_orphaned").Msg("Graph made a draft but its id was not read; it is left in Drafts")
 		s.metrics.draftLeft()
 	}
 	if err != nil {
@@ -771,7 +771,7 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 	if body {
 		list, err := s.draftAttachments(ctx, d.graphID)
 		if err != nil {
-			return d, s.draftFailed(err)
+			return d, s.draftFailed(ctx, err)
 		}
 		size = int64(len(p.Body.Content)+len(p.Subject)) + attachmentsSize(list)
 		if size > MaxMessageSize {
@@ -784,7 +784,7 @@ func (s *Service) SaveDraft(ctx context.Context, d Draft, by string, p Prepared,
 		hash = bodyHash(p.Body.Content)
 	}
 	if err := s.graph.UpdateDraft(ctx, s.mailbox, d.graphID, change); err != nil {
-		return d, s.draftFailed(err)
+		return d, s.draftFailed(ctx, err)
 	}
 	return s.store.saveDraft(ctx, d, by, p, quote, d.AttachmentCount, size, hash, s.now())
 }
@@ -803,11 +803,11 @@ func (s *Service) DraftBody(ctx context.Context, d Draft) (DraftDetail, error) {
 	}
 	b, err := s.graph.MessageBody(ctx, s.mailbox, d.graphID)
 	if err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	list, err := s.draftAttachments(ctx, d.graphID)
 	if err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	contentType, content := ContentText, b.Content
 	if strings.EqualFold(b.ContentType, ContentHTML) {
@@ -826,10 +826,10 @@ func (s *Service) SavedMessage(ctx context.Context, d Draft) (Message, error) {
 	}
 	m, err := s.graph.DraftState(ctx, s.mailbox, d.graphID)
 	if err != nil {
-		return Message{}, s.draftFailed(err)
+		return Message{}, s.draftFailed(ctx, err)
 	}
 	if m.IsDraft == nil || !*m.IsDraft {
-		s.logger.Warn().Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a saved draft is no longer a draft in info@; not sent")
+		s.logger.Warn().Ctx(ctx).Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a saved draft is no longer a draft in info@; not sent")
 		return Message{}, ErrDraftNotFound
 	}
 	out := Message{To: recipientsFrom(m.ToRecipients), Cc: recipientsFrom(m.CcRecipients), Bcc: recipientsFrom(m.BccRecipients), Importance: m.Importance}
@@ -903,11 +903,11 @@ func (s *Service) AddDraftAttachments(ctx context.Context, d Draft, by string, f
 	defer cancel()
 	before, err := s.draftAttachments(gctx, d.graphID)
 	if err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	for _, f := range clean {
 		if err := s.attach(gctx, d.graphID, f); err != nil {
-			return DraftDetail{}, s.draftFailed(err)
+			return DraftDetail{}, s.draftFailed(ctx, err)
 		}
 	}
 	return s.attachmentsChanged(ctx, d, by, before)
@@ -921,7 +921,7 @@ func (s *Service) RemoveDraftAttachment(ctx context.Context, d Draft, by, id str
 	}
 	list, err := s.draftAttachments(ctx, d.graphID)
 	if err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	found := false
 	for _, a := range list {
@@ -931,7 +931,7 @@ func (s *Service) RemoveDraftAttachment(ctx context.Context, d Draft, by, id str
 		return DraftDetail{}, ErrBadAttachment.WithParams(map[string]any{"attachment_id": id})
 	}
 	if err := s.graph.DeleteAttachment(ctx, s.mailbox, d.graphID, id); err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	return s.attachmentsChanged(ctx, d, by, list)
 }
@@ -942,7 +942,7 @@ func (s *Service) RemoveDraftAttachment(ctx context.Context, d Draft, by, id str
 func (s *Service) attachmentsChanged(ctx context.Context, d Draft, by string, before []DraftAttachment) (DraftDetail, error) {
 	list, err := s.draftAttachments(ctx, d.graphID)
 	if err != nil {
-		return DraftDetail{}, s.draftFailed(err)
+		return DraftDetail{}, s.draftFailed(ctx, err)
 	}
 	size := max(d.SizeBytes-attachmentsSize(before), 0) + attachmentsSize(list)
 	p := Prepared{From: d.From, Subject: d.Subject, Importance: d.Importance, To: graphRecipients(d.To), Cc: graphRecipients(d.Cc), Bcc: graphRecipients(d.Bcc)}
@@ -978,9 +978,9 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 	case errors.Is(err, graph.ErrGone):
 		return s.store.deleteDraft(ctx, d, by)
 	case err != nil:
-		return s.draftFailed(err)
+		return s.draftFailed(ctx, err)
 	case m.IsDraft == nil || !*m.IsDraft:
-		s.logger.Warn().Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a draft is no longer a draft in info@; forgotten, not deleted")
+		s.logger.Warn().Ctx(ctx).Str("event", "draft_not_a_draft").Int64("draft", d.ID).Msg("a draft is no longer a draft in info@; forgotten, not deleted")
 		return s.store.deleteDraft(ctx, d, by)
 	}
 	// A send of it may have begun meanwhile (another task).
@@ -988,7 +988,7 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 		return ErrDraftNotFound
 	}
 	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
-		return s.draftFailed(err)
+		return s.draftFailed(ctx, err)
 	}
 	return s.store.deleteDraft(ctx, d, by)
 }
@@ -997,7 +997,7 @@ func (s *Service) DiscardDraft(ctx context.Context, d Draft, by string) error {
 // effort, in time of its own).
 func (s *Service) discard(ctx context.Context, id string) {
 	if err := s.record(ctx, func(ctx context.Context) error { return s.graph.DeleteDraft(ctx, s.mailbox, id) }); err != nil {
-		s.logger.Warn().Str("event", "draft_left").Str("error", reader.FailureClass(err)).Msg("an unfinished draft was not deleted")
+		s.logger.Warn().Ctx(ctx).Str("event", "draft_left").Str("error", reader.FailureClass(err)).Msg("an unfinished draft was not deleted")
 	}
 }
 
@@ -1047,7 +1047,7 @@ func (s *Service) QuoteDraft(ctx context.Context, d Draft, p Prepared, original 
 	}
 	text, err := s.graph.MessageBody(ctx, s.mailbox, d.graphID)
 	if err != nil {
-		return p, s.draftFailed(err)
+		return p, s.draftFailed(ctx, err)
 	}
 	quote := QuoteOf(o, body)
 	p.Size += int64(len(quote))
@@ -1085,7 +1085,7 @@ func (s *Service) unquote(ctx context.Context, send uuid.UUID, graphID string, q
 	if err == nil && marked {
 		written := s.record(ctx, func(ctx context.Context) error { return s.graph.SetBody(ctx, s.mailbox, graphID, q.text) })
 		if written != nil {
-			s.logger.Warn().Str("event", "draft_quote_left").Str("send_id", send.String()).Str("error", reader.FailureClass(written)).
+			s.logger.Warn().Ctx(ctx).Str("event", "draft_quote_left").Str("send_id", send.String()).Str("error", reader.FailureClass(written)).
 				Msg("a failed send's quote was not taken off its draft; the draft is sent as info@ has it")
 		}
 		err = s.record(ctx, func(ctx context.Context) error {
@@ -1096,7 +1096,7 @@ func (s *Service) unquote(ctx context.Context, send uuid.UUID, graphID string, q
 		})
 	}
 	if err != nil {
-		s.logger.Warn().Str("event", "draft_quote_unrecorded").Str("send_id", send.String()).Str("error", reader.FailureClass(err)).
+		s.logger.Warn().Ctx(ctx).Str("event", "draft_quote_unrecorded").Str("send_id", send.String()).Str("error", reader.FailureClass(err)).
 			Msg("a failed send's draft was not said quoted again; it is sent as info@ has it")
 	}
 }

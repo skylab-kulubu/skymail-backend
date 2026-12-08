@@ -39,7 +39,6 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v3"
-	"github.com/gofiber/fiber/v3/middleware/requestid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/rs/zerolog"
@@ -187,7 +186,7 @@ type Gate struct {
 
 // NewGate checks callers against reader in mode.
 func NewGate(mode Mode, reader Reader, logger zerolog.Logger) *Gate {
-	g := &Gate{mode: mode, reader: reader, logger: logger.With().Str("service", "account_access_gate").Logger(), counts: map[string]int64{}}
+	g := &Gate{mode: mode, reader: reader, logger: logger.With().Str("component", "account_access_gate").Logger(), counts: map[string]int64{}}
 	// Every series starts at 0: an alert on it is not silent until the
 	// first refusal.
 	for _, d := range decisions {
@@ -231,7 +230,7 @@ func (g *Gate) Check(c fiber.Ctx) error {
 		if decision == DecisionUnavailable {
 			event = g.logger.Error()
 		}
-		event.Str("event", "account_access_gate").Str("request_id", requestid.FromContext(c)).Str("decision", decision).
+		event.Ctx(c.Context()).Str("event", "account_access_gate").Str("decision", decision).
 			Str("mode", string(g.mode)).Send()
 	}
 	if g.mode == ModeLog || decision == DecisionAllowed {

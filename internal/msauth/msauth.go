@@ -40,6 +40,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 // The scopes SkyNotify asks for: Microsoft Graph (sendMail, reading the sender
@@ -333,7 +334,7 @@ func NewTokenSource(creds *Credentials, scope string, opts ...Option) *TokenSour
 		creds:     creds,
 		scope:     scope,
 		authority: DefaultAuthority,
-		client:    &http.Client{Timeout: 20 * time.Second},
+		client:    &http.Client{Timeout: 20 * time.Second, Transport: outbound.ThirdParty(nil)},
 		now:       time.Now,
 		fetching:  make(chan struct{}, 1),
 		alg:       AlgPS256,

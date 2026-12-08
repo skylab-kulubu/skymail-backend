@@ -2,8 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -11,6 +10,7 @@ import (
 	"github.com/skylab-kulubu/skykit-go/events"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/coreevents"
+	"github.com/skylab-kulubu/skymail-backend/internal/logging"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
 )
 
@@ -31,10 +31,13 @@ type coreEventsRun struct {
 // does not start.
 func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Pool, store *addresses.Store,
 	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics,
-	more ...events.Subscription) *coreEventsRun {
-	logf := eventsLogf
+	logger *slog.Logger, more ...events.Subscription) *coreEventsRun {
+	logf := logging.Logf
 	records := events.NewPostgres(db)
 	run := &coreEventsRun{cleanup: events.NewRetention(records, logf)}
+	// The events package's own lines as slog records (time, level, msg,
+	// service, and a delivery's trace_id and span_id), not as text in msg.
+	run.cleanup.SetLogger(logger)
 	run.stopped = append(run.stopped, run.cleanup.Run(ctx))
 	if !config.Enabled {
 		log.Info().Str("events", config.String()).Msg("core's member events off; the hourly membership check alone")
@@ -44,8 +47,8 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 		log.Fatal().Msg("EVENTS_ENABLED=true needs CORE_URL: an event's person is asked of core")
 	}
 	job := membership.NewJob(db, store, members, time.Now, log.Logger, membershipConfig, membershipMetrics)
-	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members)
-	consumer, err := events.NewConsumer(config.Broker, records, events.Options{RetryExchange: retryExchange, Logf: logf})
+	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members).WithLogContext(logging.LogfContext)
+	consumer, err := events.NewConsumer(config.Broker, records, events.Options{RetryExchange: retryExchange, Logger: logger})
 	if err != nil {
 		log.Fatal().Err(err).Msg("core's member events")
 	}
@@ -64,25 +67,6 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 	log.Info().Str("events", config.String()).Str("queue", coreevents.Queue).Str("membership_check", string(membershipConfig.Mode)).
 		Msg("core's member events on")
 	return run
-}
-
-// eventsLogf writes a line of the events packages (a JSON object) at its own
-// level: one that says "level":"warn" is a warning, "level":"error" an
-// error, the rest info.
-func eventsLogf(format string, args ...any) {
-	line := fmt.Sprintf(format, args...)
-	var level struct {
-		Level string `json:"level"`
-	}
-	_ = json.Unmarshal([]byte(line), &level)
-	switch level.Level {
-	case "error":
-		log.Error().Msg(line)
-	case "warn":
-		log.Warn().Msg(line)
-	default:
-		log.Info().Msg(line)
-	}
 }
 
 // wait returns once the consumer and the cleanup have stopped (the stop

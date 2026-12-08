@@ -52,7 +52,9 @@ func serve(ctx context.Context, app *fiber.App, ln net.Listener, plan shutdownPl
 	app.Server().CloseOnShutdown = true
 	served := make(chan error, 1)
 	if ctx.Err() == nil {
-		go func() { served <- app.Listener(ln) }()
+		// No startup banner: it is text, not a JSON line (the
+		// observability contract's §2.1); main logs "listening".
+		go func() { served <- app.Listener(ln, fiber.ListenConfig{DisableStartupMessage: true}) }()
 		select {
 		case err := <-served:
 			return err

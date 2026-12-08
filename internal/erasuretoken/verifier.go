@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 )
 
 // The Erasure command's caller and grant (core docs/account-erasure-command.md
@@ -108,7 +109,7 @@ func NewVerifier(config Config) *Verifier {
 	}
 	client := config.HTTPClient
 	if client == nil {
-		client = &http.Client{Timeout: signingKeysFetch}
+		client = &http.Client{Timeout: signingKeysFetch, Transport: outbound.Ours(nil)}
 	}
 	caller, role := config.CallerClientID, config.Role
 	if caller == "" {

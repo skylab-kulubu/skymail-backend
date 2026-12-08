@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
+	"github.com/skylab-kulubu/skykit-go/obs"
 	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
@@ -30,6 +31,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
+	"github.com/skylab-kulubu/skymail-backend/internal/logging"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
@@ -38,6 +40,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/msauth"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
+	"github.com/skylab-kulubu/skymail-backend/internal/outbound"
 	"github.com/skylab-kulubu/skymail-backend/internal/pilot"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
@@ -71,6 +74,17 @@ func main() {
 	// the server's startup.
 	if len(os.Args) > 1 && os.Args[1] == healthcheckCommandName {
 		os.Exit(runHealthcheck(os.Args[2:], healthcheckEnv(), os.Stderr))
+	}
+
+	// JSON lines on stdout (the platform's observability contract, §2.1),
+	// before anything logs or takes a copy of the logger.
+	slogger := logging.Init(serviceName)
+	// Traces from the OTEL_* environment: without OTEL_EXPORTER_OTLP_ENDPOINT
+	// no span leaves the process; the ids still reach the log lines and
+	// traceparent the next service.
+	shutdownTracing, err := obs.Setup(context.Background(), obs.Config{ServiceName: serviceName, Logger: slogger})
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid OpenTelemetry configuration")
 	}
 
 	stop, releaseSignals := stopSignals()
@@ -235,7 +249,7 @@ func main() {
 	// The hourly cleanup of consumed_events runs whatever the switch says.
 	exchange := startExchange(stop, exchangeConfig, eventsConfig, db, addressStore, members)
 	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics,
-		exchange.subscriptions()...)
+		slogger, exchange.subscriptions()...)
 	// The person is told when their address becomes active or is released.
 	// The queue's age and every notice given up are on /v1/metrics.
 	noticeMetrics := notices.NewMetrics(db, time.Now, notifier != nil)
@@ -346,6 +360,7 @@ func main() {
 		EventsMetrics:      prometheusAll{coreEvents, exchange},
 		AccessGate:         accessgate.NewGate(accessGateMode, accessgate.NewStore(db), log.Logger),
 		Pilot:              pilotGate,
+		HTTP:               obs.NewHTTP(obs.HTTPOptions{Logger: slogger}),
 	})
 
 	ln, err := net.Listen("tcp4", fmt.Sprintf(":%d", cfg.AppPort))
@@ -364,6 +379,13 @@ func main() {
 			{name: "the Exchange relay and sweeper", close: exchange.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
+			// The spans not yet exported (none without an endpoint); last,
+			// and like the rest cut off at the shutdown's deadline (Total).
+			{name: "the trace exporter", close: func() {
+				ctx, cancel := context.WithTimeout(context.Background(), traceFlushTimeout)
+				defer cancel()
+				_ = shutdownTracing(ctx)
+			}},
 		},
 		Logf: func(format string, args ...any) { log.Info().Msgf(format, args...) },
 	}); err != nil {
@@ -373,9 +395,14 @@ func main() {
 
 // The shutdown budget: run SkyMail with a stop grace period of 30 s.
 const (
-	httpDrainTimeout = 20 * time.Second
-	shutdownTimeout  = 25 * time.Second
+	httpDrainTimeout  = 20 * time.Second
+	shutdownTimeout   = 25 * time.Second
+	traceFlushTimeout = 3 * time.Second
 )
+
+// serviceName is the logs' service and the traces' service.name when
+// OTEL_SERVICE_NAME does not say.
+const serviceName = "skymail-backend"
 
 // newGraphClient is the info@ mailbox: the in-memory fake (SKYMAIL_GRAPH=fake;
 // sandbox, e2e, local) or Microsoft Graph with the skylab-skymail
@@ -396,5 +423,6 @@ func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) str
 		return nil, fmt.Errorf("SKYMAIL_GRAPH=graph with %s=%s: %w", reader.EnvMode, readerMode, err)
 	}
 	log.Info().Str("thumbprint", creds.Thumbprint()).Time("not_after", creds.NotAfter()).Msg("Graph certificate")
-	return graph.NewClient(graph.DefaultURL, msauth.NewTokenSource(creds, msauth.ScopeGraph), &http.Client{}), nil
+	return graph.NewClient(graph.DefaultURL, msauth.NewTokenSource(creds, msauth.ScopeGraph),
+		&http.Client{Transport: outbound.ThirdParty(nil)}), nil
 }

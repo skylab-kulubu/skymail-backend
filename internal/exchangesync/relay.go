@@ -158,7 +158,7 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	rows, err := tx.Query(ctx, `SELECT id, operation, version, created_at, expires_at, attempts FROM exchange_commands c
+	rows, err := tx.Query(ctx, `SELECT id, operation, version, created_at, expires_at, attempts, coalesce(traceparent, '') FROM exchange_commands c
 		WHERE state = 'pending' AND next_attempt_at <= $2
 			AND NOT EXISTS (SELECT 1 FROM exchange_commands o WHERE o.address = c.address
 				AND o.state IN ('pending', 'published') AND o.version < c.version)
@@ -175,11 +175,12 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 		created  time.Time
 		expires  time.Time
 		attempts int
+		trace    string
 	}
 	var batch []row
 	for rows.Next() {
 		var x row
-		if err := rows.Scan(&x.id, &x.op, &x.version, &x.created, &x.expires, &x.attempts); err != nil {
+		if err := rows.Scan(&x.id, &x.op, &x.version, &x.created, &x.expires, &x.attempts, &x.trace); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -201,6 +202,9 @@ func (r *Relay) Pass(ctx context.Context) (int, error) {
 		key, msg, err := exchangecmd.EncodeCommand(exchangecmd.Command{
 			ID: x.id, Operation: exchangecmd.Operation(x.op), Version: x.version,
 			CreatedAt: x.created, ExpiresAt: x.expires,
+			// The request's that wrote the row (§2.3 of the observability
+			// contract): the chain goes on through the worker.
+			TraceParent: x.trace,
 		})
 		if err != nil {
 			return i, fmt.Errorf("exchangesync: command %s: %w", x.id, err)
