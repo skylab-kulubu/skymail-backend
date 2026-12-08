@@ -1,5 +1,5 @@
 'use strict';
-// Checks AsyncAPI 3 event contracts (ADR-0071, 2026-12-04 addendum):
+// Checks AsyncAPI 3 event contracts (ADR 0071):
 //   1. the document, with the AsyncAPI parser's own rules (an error fails, a warning is printed);
 //   2. every message has an example, and every example is valid against its message's headers and
 //      payload schemas (the AsyncAPI 3 ruleset does not check examples);

@@ -1,5 +1,5 @@
 // Package graph is SkyMail's way into the info@ mailbox: Microsoft Graph's
-// mail API as SkyMail uses it (SPEC §6–7, ADR-0100 decision 4–5), the client
+// mail API as SkyMail uses it (ADR 0100), the client
 // that speaks it and, in fakegraph, the in-memory mailbox the sandbox and
 // the tests run against (SKYMAIL_GRAPH=fake).
 //

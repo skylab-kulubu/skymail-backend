@@ -11,8 +11,8 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 )
 
-// One person's check, for core's member events (ADR-0100's 2026-12-04
-// addendum, docs/core-events.md): an event names a person whose relations
+// One person's check, for core's member events (ADR 0100,
+// docs/core-events.md): an event names a person whose relations
 // with the club changed; the person's active addresses take what core says
 // of them now, by the hourly check's rule. The check stays as the safety
 // net.
@@ -35,7 +35,7 @@ type PersonReport struct {
 // the hourly check does (Check, then addresses.Store.ApplyMembershipIn; a
 // dry run only counts addresses.Predict), in tx: the transaction that
 // records core's event as consumed, so the record and the address changes
-// commit together (ADR-0071 karar 6). The brake of mass releases holds here
+// commit together (ADR 0071). The brake of mass releases holds here
 // too (Microsoft Entra's accidental deletions threshold), with the check's
 // window: a release that would take the releases SkyMail made in the last
 // ReleaseWindow (24 hours) past the check's limit (Config.ReleaseLimit of

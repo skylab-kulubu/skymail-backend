@@ -1,5 +1,5 @@
-// Package imageproxy fetches a message's remote images for its reader (SPEC
-// §6.6, ticket 23's 03.12 decision): the reader's browser never reaches the
+// Package imageproxy fetches a message's remote images for its reader (ticket
+// 23): the reader's browser never reaches the
 // sender's server, so a tracking pixel learns neither the reader's address
 // nor their browser, and the page's policy needs no remote image source.
 //
