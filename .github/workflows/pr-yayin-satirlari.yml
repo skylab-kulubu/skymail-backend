@@ -1,0 +1,24 @@
+name: PR release lines
+
+# The release train (ADR 0105, TR-6) reads these lines from the PR body. A misspelled line is red here,
+# so the train does not silently skip it:
+#   Bağımlılık: <repo>#<no>                         this PR ships only after <repo>#<no> (one per line)
+#   Keycloak rolü: [~]<role>|<groups>[|<description>]  the role must be defined in Keycloak production (~ = soft)
+#   Ayar: <app>.<NAME>                              the env line must be in the desired state (skylab-infra)
+# Every other line is free text. The check is e-skylab's shared workflow, pinned by full SHA.
+on:
+  pull_request:
+    branches: [main]   # release PRs into production are not checked
+    types: [opened, edited, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: pr-release-lines-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  satirlar:
+    permissions:
+      contents: read
+    uses: skylab-kulubu/e-skylab/.github/workflows/pr-yayin-satirlari.yml@c0dfba0da77b298373c419c6c9c5cafcbf79394f # v3.2.0
