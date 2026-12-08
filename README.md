@@ -652,7 +652,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 | Değişken | Zorunlu | Varsayılan | Açıklama |
 |---|---|---|---|
 | `DATABASE_URL` | evet | | PostgreSQL. Production ve sandbox'ta ortak Postgres konteynerinde `skymail` veritabanı, iki login'li rol; Dokploy'da OpenBao referansı. |
-| `DATABASE_MIGRATIONS_MODE` | | `off` | `apply`: gömülü göçler port açılmadan uygulanır (danışma kilidiyle tek süreç). Başka değer başlatmayı durdurur. |
+| `DATABASE_MIGRATIONS_MODE` | | `off` | `apply`: gömülü göçler port açılmadan uygulanır (danışma kilidiyle tek süreç; skykit-go `pgmigrate`). Veritabanı sürümü imajın gömülü en yeni göçünden büyük ve temizse (göçlü yayından eski imaja geri dönüş; göçler genişletme–daraltma) hiçbir göç uygulanmadan açılır ve uyarı yazar (`version`, `embedded_version`). Kirli sürüm ya da imajda olmayan daha küçük sürüm başlatmayı durdurur. Başka değer başlatmayı durdurur. |
 | `KEYCLOAK_REALM_URL` | evet | | Token'ları denetleyen realm, ör. `https://e.yildizskylab.com/realms/e-skylab`. |
 | `KEYCLOAK_CLIENT_ID` | | `skymail` | Rollerin durduğu ve `aud`'un adlandırması gereken istemci. |
 | `SKYMAIL_GRAPH` | evet | | `fake`: bellek içi sahte Graph (sandbox, e2e, yerel). `graph`: Microsoft Graph ve gerçek `info@`, yalnız production. Varsayılanı yok: production yanlışlıkla sahte Graph'la açılmaz. |
