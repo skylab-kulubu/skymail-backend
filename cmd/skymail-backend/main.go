@@ -75,6 +75,12 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == healthcheckCommandName {
 		os.Exit(runHealthcheck(os.Args[2:], healthcheckEnv(), os.Stderr))
 	}
+	// The migration job instead of the server (README "Göç işi"): the
+	// migrations, then exit; no port, no worker.
+	if len(os.Args) > 1 && os.Args[1] == migrateCommandName {
+		logging.Init(serviceName)
+		os.Exit(runMigrate(os.Args[2:], healthcheckEnv(), os.Stdout))
+	}
 
 	// JSON lines on stdout (the platform's observability contract, §2.1),
 	// before anything logs or takes a copy of the logger.
@@ -193,11 +199,11 @@ func main() {
 		Str("account_access_gate", string(accessGateMode)).Int("pilot_subjects", pilotGate.Size()).Msg("starting SkyMail")
 
 	// Migrations run before the port opens: a task listening has its schema.
-	if migrationMode == migrations.ModeApply {
-		version, err := migrations.Run(stop, cfg.DatabaseURL)
-		if err != nil {
-			log.Fatal().Err(err).Msg("database migrations failed")
-		}
+	// Off, the migration job (`skymail-backend migrate`) owns the schema and
+	// the server touches none of it.
+	if version, ran, err := migrations.OnStartup(stop, migrationMode, cfg.DatabaseURL); err != nil {
+		log.Fatal().Err(err).Msg("database migrations failed")
+	} else if ran {
 		log.Info().Uint("version", version).Msg("database migrations applied")
 	}
 

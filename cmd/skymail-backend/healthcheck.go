@@ -52,7 +52,8 @@ func runHealthcheck(args []string, getenv func(string) string, stderr io.Writer)
 	return 0
 }
 
-// healthcheckEnv reads APP_PORT as the server does.
+// healthcheckEnv reads the environment as the server does (APP_PORT for the
+// health check, the database addresses for the migrate command).
 func healthcheckEnv() func(string) string {
 	if err := config.LoadEnv(); err != nil {
 		return os.Getenv
