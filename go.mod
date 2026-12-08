@@ -17,6 +17,7 @@ require (
 	github.com/rs/zerolog v1.35.1
 	github.com/skylab-kulubu/skykit-go v0.5.0
 	github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0
+	github.com/skylab-kulubu/skykit-go/pgmigrate v0.7.0
 	github.com/spf13/viper v1.21.0
 	github.com/swaggo/swag/v2 v2.0.0-rc6
 	github.com/valyala/fasthttp v1.78.0

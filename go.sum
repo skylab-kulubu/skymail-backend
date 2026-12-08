@@ -157,6 +157,8 @@ github.com/skylab-kulubu/skykit-go v0.5.0 h1:DsIYRJNzGQOptJX+hBf7b9/sFbfOles//qf
 github.com/skylab-kulubu/skykit-go v0.5.0/go.mod h1:FJxpE5oC4vMXNoAw97ngU85xQIKqTMoC/KaZw3+Ixe8=
 github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0 h1:FUWVfFKzu5o/ZaK3GmNliseMJophHnW4r2eDjY7fCTM=
 github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0/go.mod h1:5t0qGUio16Qjl0JFRKt9eZo3No7kcKPjFtJOQKf0KyI=
+github.com/skylab-kulubu/skykit-go/pgmigrate v0.7.0 h1:5vkfOGxzhBVSo9F+LJgaIJdQ8WGB4y+tk5XuA6Q0qM8=
+github.com/skylab-kulubu/skykit-go/pgmigrate v0.7.0/go.mod h1:6Mza8/bHWas9YuB5dXHdDrE3s6TI5yTVu5sP6Lligmc=
 github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8 h1:+jumHNA0Wrelhe64i8F6HNlS8pkoyMv5sreGx2Ry5Rw=
 github.com/sourcegraph/conc v0.3.1-0.20240121214520-5f936abd7ae8/go.mod h1:3n1Cwaq1E1/1lhQhtRK2ts/ZwZEhjcQeJQ1RuC6Q/8U=
 github.com/spf13/afero v1.15.0 h1:b/YBCLWAJdFWJTN9cLhiXXcD7mzKn9Dm86dNnfyQw1I=
