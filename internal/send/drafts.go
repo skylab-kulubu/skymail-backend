@@ -106,13 +106,13 @@ type Draft struct {
 	// Kind: new, or a reply, a reply to all or a forward of OriginalID.
 	Kind       string `json:"kind" enums:"new,reply,reply_all,forward"`
 	OriginalID *int64 `json:"original_id,omitempty" example:"42"`
-	// Quote (ticket 24) is what goes below the body when the draft is
+	// Quote is what goes below the body when the draft is
 	// sent: the message original_id quoted as a reply (reply, a reply to
 	// all too) or as a forward, made safe on the server, as it is then; the
 	// body is the person's text alone (show the original below it from GET
 	// /v1/me/messages/{original_id}). none: nothing goes below it (a draft
-	// made with quote false, a new message, or one whose body has its quote
-	// already: made before ticket 24).
+	// made with quote false, a new message, or an older draft whose body
+	// has its quote already, made before SkyMail kept the quote apart).
 	Quote string `json:"quote" enums:"none,reply,forward"`
 	// AttachmentCount and SizeBytes (the body and the attachments).
 	AttachmentCount int   `json:"attachment_count"`
@@ -187,12 +187,13 @@ type DraftRequest struct {
 	// Body: HTML made safe on the server (the allow-list of a sent body)
 	// or text: the person's text alone. At most 1 MB when a quote goes
 	// below it as it is sent (quote reply or forward); else MaxDraftBody (a
-	// draft made before ticket 24 has its quote in it). Left out, or the
-	// same as the one last written, the body is not saved again.
+	// draft made before SkyMail kept the quote apart has its quote in it).
+	// Left out, or the same as the one last written, the body is not saved
+	// again.
 	Body       *Body   `json:"body,omitempty"`
 	Importance *string `json:"importance,omitempty" enums:"low,normal,high"`
 	// Quote (a save only): "none" takes the quote off a reply's or a
-	// forward's draft (ticket 24: "Alıntısız gönder", as when its original
+	// forward's draft ("Alıntısız gönder", as when its original
 	// is gone, 409 mail.original_gone); it is sent with the text alone. Only
 	// none: a quote is never put back.
 	Quote *string `json:"quote,omitempty" enums:"none"`

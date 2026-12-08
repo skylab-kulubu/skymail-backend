@@ -545,7 +545,7 @@ const docTemplate = `{
                         "type": "boolean"
                     },
                     "hint": {
-                        "description": "Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
+                        "description": "Hint (the team's view): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
                         "enum": [
                             "bcc",
                             "released_address",
@@ -554,7 +554,7 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "html": {
-                        "description": "HTML is the body made safe on the server (SPEC §6.6). Its cid: images\npoint at this API's attachment path (?inline=1); a remote image has\nno src, only data-skymail-remote-src, this API's proxy path, which\nthe page puts in src when the reader asks for the images. Every path\nstarts with /v1/: the page's server maps it to its own.",
+                        "description": "HTML is the body made safe on the server. Its cid: images\npoint at this API's attachment path (?inline=1); a remote image has\nno src, only data-skymail-remote-src, this API's proxy path, which\nthe page puts in src when the reader asks for the images. Every path\nstarts with /v1/: the page's server maps it to its own.",
                         "type": "string"
                     },
                     "id": {
@@ -1000,7 +1000,7 @@ const docTemplate = `{
                         "type": "boolean"
                     },
                     "hint": {
-                        "description": "Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
+                        "description": "Hint (the team's view): bcc (info@ was a Bcc), released_address\n(it came to an address nobody had then), info (it came to info@).",
                         "enum": [
                             "bcc",
                             "released_address",
@@ -1473,7 +1473,7 @@ const docTemplate = `{
                         "type": "integer"
                     },
                     "quote": {
-                        "description": "Quote (ticket 24) is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or one whose body has its quote\nalready: made before ticket 24).",
+                        "description": "Quote is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or an older draft whose body\nhas its quote already, made before SkyMail kept the quote apart).",
                         "enum": [
                             "none",
                             "reply",
@@ -1628,7 +1628,7 @@ const docTemplate = `{
                         "type": "integer"
                     },
                     "quote": {
-                        "description": "Quote (ticket 24) is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or one whose body has its quote\nalready: made before ticket 24).",
+                        "description": "Quote is what goes below the body when the draft is\nsent: the message original_id quoted as a reply (reply, a reply to\nall too) or as a forward, made safe on the server, as it is then; the\nbody is the person's text alone (show the original below it from GET\n/v1/me/messages/{original_id}). none: nothing goes below it (a draft\nmade with quote false, a new message, or an older draft whose body\nhas its quote already, made before SkyMail kept the quote apart).",
                         "enum": [
                             "none",
                             "reply",
@@ -1701,7 +1701,7 @@ const docTemplate = `{
                     },
                     "body": {
                         "$ref": "#/components/schemas/send.Body",
-                        "description": "Body: HTML made safe on the server (the allow-list of a sent body)\nor text: the person's text alone. At most 1 MB when a quote goes\nbelow it as it is sent (quote reply or forward); else MaxDraftBody (a\ndraft made before ticket 24 has its quote in it). Left out, or the\nsame as the one last written, the body is not saved again."
+                        "description": "Body: HTML made safe on the server (the allow-list of a sent body)\nor text: the person's text alone. At most 1 MB when a quote goes\nbelow it as it is sent (quote reply or forward); else MaxDraftBody (a\ndraft made before SkyMail kept the quote apart has its quote in it).\nLeft out, or the same as the one last written, the body is not saved\nagain."
                     },
                     "cc": {
                         "items": {
@@ -1724,7 +1724,7 @@ const docTemplate = `{
                         "type": "string"
                     },
                     "quote": {
-                        "description": "Quote (a save only): \"none\" takes the quote off a reply's or a\nforward's draft (ticket 24: \"Alıntısız gönder\", as when its original\nis gone, 409 mail.original_gone); it is sent with the text alone. Only\nnone: a quote is never put back.",
+                        "description": "Quote (a save only): \"none\" takes the quote off a reply's or a\nforward's draft (\"Alıntısız gönder\", as when its original\nis gone, 409 mail.original_gone); it is sent with the text alone. Only\nnone: a quote is never put back.",
                         "enum": [
                             "none"
                         ],
@@ -2909,7 +2909,7 @@ const docTemplate = `{
         },
         "/v1/addresses/{address}/request-removal": {
             "post": {
-                "description": "For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.",
+                "description": "For a released or available address (optional): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "The club address",
@@ -2997,7 +2997,7 @@ const docTemplate = `{
         },
         "/v1/audit/mail-access": {
             "get": {
-                "description": "The audit log's lines of DK reading someone else's mail (SPEC §4: who, when, which message), newest first: an address holder's \"Benim postalarım\" (box person, whose in person_sub) or \"info@ / Sahipsiz\" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names (\"Ad Soyad\") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).",
+                "description": "The audit log's lines of DK reading someone else's mail (who, when, which message), newest first: an address holder's \"Benim postalarım\" (box person, whose in person_sub) or \"info@ / Sahipsiz\" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names (\"Ad Soyad\") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).",
                 "parameters": [
                     {
                         "description": "Page, from 1",
@@ -3331,7 +3331,7 @@ const docTemplate = `{
         },
         "/v1/me/drafts": {
             "get": {
-                "description": "The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one), a reply's or a forward's original_id and quote (what goes below the body when it is sent, ticket 24). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).",
+                "description": "The caller's drafts, the latest saved first: what each says but its body (GET /v1/me/drafts/{id} opens one), a reply's or a forward's original_id and quote (what goes below the body when it is sent). A draft whose send may have gone out is no longer one. Nobody else's (DK's reading of a person does not show drafts).",
                 "parameters": [
                     {
                         "description": "Page, from 1",
@@ -3406,7 +3406,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "Writes a new draft in info@'s Drafts, from the caller's own active club address written out (SPEC §7.3, ticket 17), and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB, about 3 MB without a quote to come). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Its body is the caller's text alone (ticket 24, the Gmail way): quote says the original goes below it when it is sent (reply or forward; quote false: none), made safe on the server, as the message is then; show it below the text from GET /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).",
+                "description": "Writes a new draft in info@'s Drafts, from the caller's own active club address written out, and answers it with its body and attachments (201). A draft may have no recipient yet; what it says is checked as a message's is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through the allow-list of a sent one; a draft's body at most 1 MB, about 3 MB without a quote to come). answers makes it a reply, a reply to all or a forward of a message the caller sees (anyone else's: 404 mail.not_found): Graph's createReply/createReplyAll/createForward from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for what the request leaves out, a forward's attachments read again from info@ and checked as new ones (original_attachments as the forward route's). Its body is the caller's text alone (as Gmail does): quote says the original goes below it when it is sent (reply or forward; quote false: none), made safe on the server, as the message is then; show it below the text from GET /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments. The draft is the caller's alone. What it uploads counts against the bytes of 5 minutes (429 as a send's); 200 drafts at most (409 mail.too_many_drafts).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -3651,7 +3651,7 @@ const docTemplate = `{
                 ]
             },
             "get": {
-                "description": "A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. A reply's or a forward's body is the caller's text alone when quote is reply or forward (ticket 24): the message original_id is quoted below it when it is sent (show it from GET /v1/me/messages/{original_id}); quote none: nothing is (a draft made before ticket 24 has its quote in the body). Anyone else's, or one that was sent, is 404 mail.draft_not_found.",
+                "description": "A draft of the caller's, opened: what it says, its body as saved (through the allow-list of a sent body) and its attachments, from info@. A reply's or a forward's body is the caller's text alone when quote is reply or forward: the message original_id is quoted below it when it is sent (show it from GET /v1/me/messages/{original_id}); quote none: nothing is (an older draft, made before SkyMail kept the quote apart from the text, has its quote in the body). Anyone else's, or one that was sent, is 404 mail.draft_not_found.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -3726,7 +3726,7 @@ const docTemplate = `{
                 ]
             },
             "patch": {
-                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come; quote \"none\" takes the quote off, ticket 24, as \"Alıntısız gönder\" after 409 mail.original_gone; another value is 400 mail.bad_message); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
+                "description": "Saves the caller's draft as the request says (the composer saves every few seconds as the person writes): a field left out keeps what the draft says (its quote too: the body is the text alone, at most 1 MB with a quote to come; quote \"none\" takes the quote off, as \"Alıntısız gönder\" does after 409 mail.original_gone; another value is 400 mail.bad_message); body left out, or the same as the one last written (its SHA-256), is not written or counted again; a save that changes nothing does not go to Graph (the draft answered as it is, its revision the same). revision, when given, must be the draft's (else 409 mail.draft_changed, params.revision the draft's: another window saved meanwhile); left out, the last save wins. Checked as a new draft is; what it uploads counts against the bytes of 5 minutes. Saves of one person's drafts run one at a time (a save waits for the one before it; 409 mail.draft_busy after 10 s). Answers the draft, one revision on.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -4150,7 +4150,7 @@ const docTemplate = `{
         },
         "/v1/me/drafts/{id}/send": {
             "post": {
-                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward, ticket 24) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large; also the body with it past Graph's 4 MB request, params.part body: send it with quote none) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft with quote \"none\" to send it so). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
+                "description": "Sends the caller's draft as info@ has it (its from, recipients, subject and importance read from there, not from the list, and checked as a new message's), as a new message is sent (POST /v1/me/messages): Idempotency-Key required (the request hash names the draft and its revision: the same key after the draft changed is 422), the person's and the mailbox's limits (its uploads were counted as it was saved), one send at a time, its from the caller's active club address (else 403), at least one recipient (400 mail.no_recipients), the draft marked the send's before Graph is asked (from then on, unless the send fails, it is not a draft), the send UUID written on it, the address checked again just before the send, the reader's from check after it. A draft with a quote (reply or forward) gets the message original_id quoted below its body in info@ just before the send, as the message is now (its header lines SkyMail's, its body made safe): the quote counts in the message's 25 MB (413 mail.too_large; also the body with it past Graph's 4 MB request, params.part body: send it with quote none) and the body with it in the bytes of 5 minutes; the original no longer in info@, or no longer one the caller sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft with quote \"none\" to send it so). A send that fails takes the quote off again (the same key's retry quotes it once); when that cannot be done the draft's quote turns none, its body keeps the quote, and it moves one revision on. Answers 202 with the send's record. A draft whose send failed stays a draft (listed, last_send_id); one whose send may have gone out is no longer one (the same key again answers the send).",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -4304,7 +4304,7 @@ const docTemplate = `{
         },
         "/v1/me/messages": {
             "post": {
-                "description": "Sends a new message from info@ as the caller's own active club address (SPEC §7.1): a Graph draft with from written out and SkyMail's send UUID, its attachments (an upload session from 3 MB), then send; no MIME. from must be the caller's active club address as it is (another address, info@ or a function name, a plus tag, a display name: 403 mail.from_not_allowed), and still be theirs and active just before the send (else 403 mail.no_active_address, nothing sent); the From's display name is the caller's own (from the token) and nothing else of the headers is taken (Reply-To, Sender or any other field: 400 mail.bad_message). Subject and names: no line breaks or control characters. An HTML body goes through the reading pane's allow-list (no script, event handler, form or frame; links http, https, mailto; images only remote http/https). Limits: To, Cc and Bcc together 1 to 100 distinct addresses (400 mail.too_many_recipients). Per person (429 mail.rate_limited, params.limit, params.max and Retry-After): 10 send requests a minute (messages_per_minute; the same key again counts too, unless it is still being sent), 300 recipients in any 24 hours (recipients_per_day), 50 MB of bodies and attachments in any 5 minutes as they go to Graph (an attachment under 3 MB in base64, 4/3 of its size), failed tries included (bytes_per_5_minutes, params.max in MB), one send at a time (concurrent_sends: another message while one is being sent, Retry-After 5; when the one sending is only a record, cut off or another task's, Retry-After until it would be marked unknown, at most 11 minutes; the same key again while it is being sent is 409 mail.send_in_progress). The mailbox's, everyone's sends together (429 mail.mailbox_rate_limited, \"Kulüp kutusunun gönderim sınırı doldu: …\", params.limit, params.max and Retry-After): 25 messages a minute (messages_per_minute), 120 MB in any 5 minutes as they go (bytes_per_5_minutes, params.max in MB), 8000 recipients in any 24 hours (recipients_per_day; the club addresses too), 800 recipients outside yildizskylab.com in any 24 hours (external_recipients_per_day; info@ and the club addresses do not count). Every limit is a setting (SKYMAIL_SEND_*). Attachments and body 25 MB (413 mail.too_large), body 1 MB, 25 attachments; the request's body at most 32 MB (413 before it is read; every other route takes 1 MB); programs and scripts are not sent (400 mail.attachment_blocked: by extension, as Gmail and Exchange Online Protection block them, or by content). Idempotency-Key is required, one per message: the same key with the same message again answers the first send (header Idempotent-Replayed: true) and never sends twice; one that failed passingly (Graph busy or down, a timeout: params.retryable, Retry-After) is tried again by the same request, 30 s after the last try, 3 tries at most, any other failure is only answered again; with another message it is 422 mail.idempotency_key_reused; while the first is still being sent, 409 mail.send_in_progress. Answers 202 with the send's record: sent, or unknown when Graph gave no clear answer (it may have gone out; do not send it again: the reader settles it). The reader later finds the sent copy by its UUID and checks its from: confirmed, or from_mismatch (the alarm; see GET /v1/me/sends). Graph refusing the address (ErrorSendAsDenied): 409 mail.send_as_denied (\"Adresin Exchange'te henüz yok.\"). The request is application/json (a message without attachments, as handlers.SendRequest) or multipart/form-data: a part message (that JSON) and any number of parts attachments (files). Needs an active club address.",
+                "description": "Sends a new message from info@ as the caller's own active club address: a Graph draft with from written out and SkyMail's send UUID, its attachments (an upload session from 3 MB), then send; no MIME. from must be the caller's active club address as it is (another address, info@ or a function name, a plus tag, a display name: 403 mail.from_not_allowed), and still be theirs and active just before the send (else 403 mail.no_active_address, nothing sent); the From's display name is the caller's own (from the token) and nothing else of the headers is taken (Reply-To, Sender or any other field: 400 mail.bad_message). Subject and names: no line breaks or control characters. An HTML body goes through the reading pane's allow-list (no script, event handler, form or frame; links http, https, mailto; images only remote http/https). Limits: To, Cc and Bcc together 1 to 100 distinct addresses (400 mail.too_many_recipients). Per person (429 mail.rate_limited, params.limit, params.max and Retry-After): 10 send requests a minute (messages_per_minute; the same key again counts too, unless it is still being sent), 300 recipients in any 24 hours (recipients_per_day), 50 MB of bodies and attachments in any 5 minutes as they go to Graph (an attachment under 3 MB in base64, 4/3 of its size), failed tries included (bytes_per_5_minutes, params.max in MB), one send at a time (concurrent_sends: another message while one is being sent, Retry-After 5; when the one sending is only a record, cut off or another task's, Retry-After until it would be marked unknown, at most 11 minutes; the same key again while it is being sent is 409 mail.send_in_progress). The mailbox's, everyone's sends together (429 mail.mailbox_rate_limited, \"Kulüp kutusunun gönderim sınırı doldu: …\", params.limit, params.max and Retry-After): 25 messages a minute (messages_per_minute), 120 MB in any 5 minutes as they go (bytes_per_5_minutes, params.max in MB), 8000 recipients in any 24 hours (recipients_per_day; the club addresses too), 800 recipients outside yildizskylab.com in any 24 hours (external_recipients_per_day; info@ and the club addresses do not count). Every limit is a setting (SKYMAIL_SEND_*). Attachments and body 25 MB (413 mail.too_large), body 1 MB, 25 attachments; the request's body at most 32 MB (413 before it is read; every other route takes 1 MB); programs and scripts are not sent (400 mail.attachment_blocked: by extension, as Gmail and Exchange Online Protection block them, or by content). Idempotency-Key is required, one per message: the same key with the same message again answers the first send (header Idempotent-Replayed: true) and never sends twice; one that failed passingly (Graph busy or down, a timeout: params.retryable, Retry-After) is tried again by the same request, 30 s after the last try, 3 tries at most, any other failure is only answered again; with another message it is 422 mail.idempotency_key_reused; while the first is still being sent, 409 mail.send_in_progress. Answers 202 with the send's record: sent, or unknown when Graph gave no clear answer (it may have gone out; do not send it again: the reader settles it). The reader later finds the sent copy by its UUID and checks its from: confirmed, or from_mismatch (the alarm; see GET /v1/me/sends). Graph refusing the address (ErrorSendAsDenied): 409 mail.send_as_denied (\"Adresin Exchange'te henüz yok.\"). The request is application/json (a message without attachments, as handlers.SendRequest) or multipart/form-data: a part message (that JSON) and any number of parts attachments (files). Needs an active club address.",
                 "parameters": [
                     {
                         "description": "A new key per message (a UUID)",
@@ -4538,7 +4538,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}": {
             "get": {
-                "description": "The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.",
+                "description": "The message with its body, from info@ through Graph, made safe on the server: an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -4997,7 +4997,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}/remote-images/{n}": {
             "get": {
-                "description": "The nth remote image of the message's body (remote_images), fetched by SkyMail (SPEC §6.6; ticket 23's 03.12 decision): the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.",
+                "description": "The nth remote image of the message's body (remote_images), fetched by SkyMail: the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -5073,7 +5073,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}/reply": {
             "post": {
-                "description": "Replies to a message the caller sees in \"Benim postalarım\" (an access row of their own; anyone else's, or one that does not exist, is 404 mail.not_found, nothing sent), from their own active club address (SPEC §7.1, ticket 16): Graph's createReply with from written out (D2), Exchange writing In-Reply-To and References (the reply joins the conversation), then the draft set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose): from the caller's address; to the original's sender (its Reply-To when it has one; for one's own message, whom it went to), the caller's own address and info@ left out; subject \"RE: …\". body is the caller's text (HTML through the allow-list, or text); the original goes below it unless quote is false: its header lines written by SkyMail from the original (Kimden, Gönderildi, Kime, Bilgi, Konu; never its Bcc), its body made safe on the server through the same allow-list (no script, event, form or frame; its inline images are not carried; one past 2 MB left out, a line says so). The quote counts in the message's size and the person's and the mailbox's bytes. Only the caller's attachments go (multipart attachments parts): what Graph puts on the draft (the original's inline images) is taken off, and the draft is read again before it is sent: one with an attachment SkyMail did not put on it is not sent (502 mail.send_failed, the draft deleted). Everything else is a new message's (POST /v1/me/messages): Idempotency-Key, the person's and the mailbox's limits, one send at a time, the from check before the send and after it (the reader), the answers and errors. The original no longer in info@: 409 mail.original_gone.",
+                "description": "Replies to a message the caller sees in \"Benim postalarım\" (an access row of their own; anyone else's, or one that does not exist, is 404 mail.not_found, nothing sent), from their own active club address: Graph's createReply with from written out, Exchange writing In-Reply-To and References (the reply joins the conversation), then the draft set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose): from the caller's address; to the original's sender (its Reply-To when it has one; for one's own message, whom it went to), the caller's own address and info@ left out; subject \"RE: …\". body is the caller's text (HTML through the allow-list, or text); the original goes below it unless quote is false: its header lines written by SkyMail from the original (Kimden, Gönderildi, Kime, Bilgi, Konu; never its Bcc), its body made safe on the server through the same allow-list (no script, event, form or frame; its inline images are not carried; one past 2 MB left out, a line says so). The quote counts in the message's size and the person's and the mailbox's bytes. Only the caller's attachments go (multipart attachments parts): what Graph puts on the draft (the original's inline images) is taken off, and the draft is read again before it is sent: one with an attachment SkyMail did not put on it is not sent (502 mail.send_failed, the draft deleted). Everything else is a new message's (POST /v1/me/messages): Idempotency-Key, the person's and the mailbox's limits, one send at a time, the from check before the send and after it (the reader), the answers and errors. The original no longer in info@: 409 mail.original_gone.",
                 "parameters": [
                     {
                         "description": "The message's id",
@@ -5421,7 +5421,7 @@ const docTemplate = `{
         },
         "/v1/me/messages/{id}/{action}": {
             "post": {
-                "description": "read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.",
+                "description": "read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own; info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -5620,7 +5620,7 @@ const docTemplate = `{
         },
         "/v1/me/search": {
             "get": {
-                "description": "PostgreSQL full-text search (SPEC §6.5) over the subject, the sender, the To and Cc recipients and the plain text of the body, Turkish letters folded (simple dictionary: whole words; \"phrases\", OR and -word work). Only the messages the caller sees are searched, each by its own access; Bcc lists are not searched. Answers conversations as GET /v1/me/threads does; without view every view but junk and the trash. The filters of the list apply. Needs an active club address.",
+                "description": "PostgreSQL full-text search over the subject, the sender, the To and Cc recipients and the plain text of the body, Turkish letters folded (simple dictionary: whole words; \"phrases\", OR and -word work). Only the messages the caller sees are searched, each by its own access; Bcc lists are not searched. Answers conversations as GET /v1/me/threads does; without view every view but junk and the trash. The filters of the list apply. Needs an active club address.",
                 "parameters": [
                     {
                         "description": "Text searched for",
@@ -6046,7 +6046,7 @@ const docTemplate = `{
         },
         "/v1/me/threads": {
             "get": {
-                "description": "A page of the caller's conversations in a view, newest first. A conversation is in the view when one of the messages the caller sees in it is; its row (latest message, time, counts) is worked out from those messages alone: someone else's message in the same conversation is never counted or shown. Views: inbox (received, not archived, junk or in the trash; a copy delivered back with the caller's address as From counts as received), starred, sent (what the caller sent), drafts (ticket 17; empty), archive, junk, trash. Filters narrow to conversations with a matching message: unread, starred, has_attachments; from and to match part of a name or an address (Turkish letters folded; to reads To and Cc); after (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address otherwise).",
+                "description": "A page of the caller's conversations in a view, newest first. A conversation is in the view when one of the messages the caller sees in it is; its row (latest message, time, counts) is worked out from those messages alone: someone else's message in the same conversation is never counted or shown. Views: inbox (received, not archived, junk or in the trash; a copy delivered back with the caller's address as From counts as received), starred, sent (what the caller sent), drafts (always empty here: GET /v1/me/drafts lists the drafts), archive, junk, trash. Filters narrow to conversations with a matching message: unread, starred, has_attachments; from and to match part of a name or an address (Turkish letters folded; to reads To and Cc); after (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address otherwise).",
                 "parameters": [
                     {
                         "description": "View",
@@ -6266,7 +6266,7 @@ const docTemplate = `{
         },
         "/v1/me/trash/empty": {
             "post": {
-                "description": "Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.",
+                "description": "Hides every message in the caller's trash from their view for good: the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.",
                 "responses": {
                     "200": {
                         "content": {
@@ -6312,7 +6312,7 @@ const docTemplate = `{
         },
         "/v1/members": {
             "get": {
-                "description": "For choosing whom to give a club address (ticket 25): the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters (\"kivanc\" finds \"Kıvanç\"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each caller, YK or ADMIN, 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage or skymail:addresses.",
+                "description": "For choosing whom to give a club address: the enabled Members (anyone in UYELER whose account is open, in YK or not) whose given and family names hold every word of q, asked of core now with SkyMail's service account (core GET /v1/members, permission members:read; nothing is kept). By family name, then given name; at most limit (1–20, default 10). Only the names are searched, with or without the Turkish letters (\"kivanc\" finds \"Kıvanç\"; a person core has no row for yet only as written). Each says whether core has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to tell two people of the same name apart; null when core holds none) and their pending or active club address, if any. q: at most 64 characters with a word of at least 2 letters or digits (400 members.bad_query). core not answering: 503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited with Retry-After (each caller, YK or ADMIN, 20 a minute, so core's budget stays for the assignments; core's own 429 too). Wait at least 300 ms after the last key and 2 characters before searching. The search is not logged, only how many were found. Needs skymail:manage or skymail:addresses.",
                 "parameters": [
                     {
                         "description": "Part of the name",
@@ -6412,7 +6412,7 @@ const docTemplate = `{
         },
         "/v1/members/yk": {
             "get": {
-                "description": "For \"Adres ver\" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.",
+                "description": "For \"Adres ver\" (the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.",
                 "responses": {
                     "200": {
                         "content": {
@@ -7375,7 +7375,7 @@ const docTemplate = `{
                 ]
             },
             "post": {
-                "description": "As POST /v1/me/drafts, a draft of \"info@ / Sahipsiz\" (ticket 41): every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts; counted with the insert, in every task). Needs skymail:manage (DK: 403).",
+                "description": "As POST /v1/me/drafts, a draft of \"info@ / Sahipsiz\": every YK member sees and changes it. from is info@ (the default; the From then carries no person's name) or the caller's own active club address (anything else: 403 mail.from_not_allowed); it is set when the draft is made. answers makes it a reply, a reply to all or a forward of a message the team sees (anyone else's: 404 mail.not_found), from the address it came to by default (the caller's own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose. What it uploads counts against the caller's bytes of 5 minutes and the mailbox's. The team has 200 drafts at most (409 mail.too_many_drafts; counted with the insert, in every task). Needs skymail:manage (DK: 403).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -8119,7 +8119,7 @@ const docTemplate = `{
         },
         "/v1/team/drafts/{id}/send": {
             "post": {
-                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A reply's or a forward's draft with a quote gets the original quoted below its body just before the send, as the team sees it now (ticket 24: 409 mail.original_gone when it is gone, 413 mail.too_large past 25 MB; taken off again when the send fails). A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
+                "description": "As POST /v1/me/drafts/{id}/send, by any YK member, as a send from the team's mailbox (POST /v1/team/messages): revision is required (400 mail.revision_required), the revision the sender saw: another member saved it since, 409 mail.draft_changed (params.revision); the draft is marked the send's only while it is still that revision and no other send of it may have gone (else the send fails, nothing sent: 409 mail.draft_changed). What info@ has is checked again: its from must be the draft's (changed or missing there: 409 mail.draft_changed), its from info@ or the sender's own active club address (a draft made from another member's address: 403 mail.from_not_allowed; only they send it), the sender's own limits and the mailbox's, the draft marked the send's before Graph is asked. A send as info@ is written to the audit log (mail.team_sent: kind, the message it answers, draft_id; no content, no recipient). Poll it with GET /v1/team/sends/{id}. A reply's or a forward's draft with a quote gets the original quoted below its body just before the send, as the team sees it now (409 mail.original_gone when it is gone, 413 mail.too_large past 25 MB; taken off again when the send fails). A draft whose send failed stays a draft; one whose send may have gone out is no longer one (never changed, never deleted). Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "The draft's id",
@@ -8585,7 +8585,7 @@ const docTemplate = `{
         },
         "/v1/team/messages/{id}/assign": {
             "post": {
-                "description": "Gives the message to the owners of one or more active club addresses (SPEC §8): it is in their \"Benim postalarım\" from now on (via assigned, unless they saw it already), a reply to it reaches them too, and the team sees \"Atanan: \u003caddress\u003e\" (assigned_to) and finds it under assigned instead of open. Giving it again to someone who has it changes nothing. All or nothing: an address that is not an active club address (none, pending, released) is 409 mail.assignee_not_active (params.address). Each new assignment is written to the audit log (mail.assigned: who, when, which message, to whom). A message the team does not see: 404. Needs skymail:manage (DK: 403).",
+                "description": "Gives the message to the owners of one or more active club addresses: it is in their \"Benim postalarım\" from now on (via assigned, unless they saw it already), a reply to it reaches them too, and the team sees \"Atanan: \u003caddress\u003e\" (assigned_to) and finds it under assigned instead of open. Giving it again to someone who has it changes nothing. All or nothing: an address that is not an active club address (none, pending, released) is 409 mail.assignee_not_active (params.address). Each new assignment is written to the audit log (mail.assigned: who, when, which message, to whom). A message the team does not see: 404. Needs skymail:manage (DK: 403).",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -9070,7 +9070,7 @@ const docTemplate = `{
         },
         "/v1/team/messages/{id}/reply": {
             "post": {
-                "description": "As POST /v1/me/messages/{id}/reply, to a message the team sees (anyone else's or one that does not exist: 404 mail.not_found), from info@ by default (SPEC §7.1: the address it came to) or the caller's own active club address. The defaults leave info@ (and the from) out of the recipients. A reply as info@ is written to the audit log (mail.team_sent, kind reply, the message). Needs skymail:manage.",
+                "description": "As POST /v1/me/messages/{id}/reply, to a message the team sees (anyone else's or one that does not exist: 404 mail.not_found), from info@ by default (the address it came to) or the caller's own active club address. The defaults leave info@ (and the from) out of the recipients. A reply as info@ is written to the audit log (mail.team_sent, kind reply, the message). Needs skymail:manage.",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -9398,7 +9398,7 @@ const docTemplate = `{
         },
         "/v1/team/messages/{id}/{action}": {
             "post": {
-                "description": "read, unread, star, unstar, archive, unarchive, trash, restore, as POST /v1/me/messages/{id}/{action}, but the state is the team's: one for all of YK (SPEC §6.4, as Outlook's shared mailbox and Front's team inbox), who changed it last kept. info@'s own state in Exchange never changes. Trashing is written to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage (DK: 403).",
+                "description": "read, unread, star, unstar, archive, unarchive, trash, restore, as POST /v1/me/messages/{id}/{action}, but the state is the team's: one for all of YK (as Outlook's shared mailbox and Front's team inbox), who changed it last kept. info@'s own state in Exchange never changes. Trashing is written to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage (DK: 403).",
                 "parameters": [
                     {
                         "description": "Message id",
@@ -9484,7 +9484,7 @@ const docTemplate = `{
         },
         "/v1/team/reassign": {
             "post": {
-                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses; with skymail:addresses alone (ADMIN, who reads no mail) the successor is never the caller (403 mail.reassign_to_self).",
+                "description": "Gives every message of the leaver's \"Benim postalarım\" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment: the successor reads them in their own \"Benim postalarım\" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:\u003cid\u003e: the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses; with skymail:addresses alone (ADMIN, who reads no mail) the successor is never the caller (403 mail.reassign_to_self).",
                 "requestBody": {
                     "content": {
                         "application/json": {
@@ -10055,7 +10055,7 @@ const docTemplate = `{
         },
         "/v1/team/signature": {
             "get": {
-                "description": "info@'s signature, as kept: the composer puts it in the body when it writes from info@ (ticket 18). skymail:manage (bütün YK) or skymail:read (DK, read only).",
+                "description": "info@'s signature, as kept: the composer puts it in the body when it writes from info@. skymail:manage (bütün YK) or skymail:read (DK, read only).",
                 "responses": {
                     "200": {
                         "content": {
@@ -10401,7 +10401,7 @@ const docTemplate = `{
         },
         "/v1/team/trash/empty": {
             "post": {
-                "description": "Hides every message in the team's trash from the team's view for good, for all of YK (SPEC §6.4): it stays in info@ and in every other view. DK still sees it in the team's trash, marked hidden. Written to the audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.",
+                "description": "Hides every message in the team's trash from the team's view for good, for all of YK: it stays in info@ and in every other view. DK still sees it in the team's trash, marked hidden. Written to the audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.",
                 "responses": {
                     "200": {
                         "content": {

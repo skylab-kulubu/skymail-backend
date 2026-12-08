@@ -219,7 +219,7 @@ type Message struct {
 	// Via is why the view sees it (to, cc, bcc, from, sent, thread,
 	// assigned); shown only to the view's own person.
 	Via string `json:"via,omitempty" enums:"sent,from,to,cc,bcc,thread,info,unowned,assigned"`
-	// Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address
+	// Hint (the team's view): bcc (info@ was a Bcc), released_address
 	// (it came to an address nobody had then), info (it came to info@).
 	Hint string `json:"hint,omitempty" enums:"bcc,released_address,info"`
 	// AssignedTo (the team's view): whom it was given to ("Atanan: X").

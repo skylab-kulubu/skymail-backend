@@ -37,7 +37,7 @@ func (h *Send) TeamCreate(c fiber.Ctx) error { return h.Create(c) }
 // TeamReply godoc
 //
 //	@Summary		Reply from the team's mailbox
-//	@Description	As POST /v1/me/messages/{id}/reply, to a message the team sees (anyone else's or one that does not exist: 404 mail.not_found), from info@ by default (SPEC §7.1: the address it came to) or the caller's own active club address. The defaults leave info@ (and the from) out of the recipients. A reply as info@ is written to the audit log (mail.team_sent, kind reply, the message). Needs skymail:manage.
+//	@Description	As POST /v1/me/messages/{id}/reply, to a message the team sees (anyone else's or one that does not exist: 404 mail.not_found), from info@ by default (the address it came to) or the caller's own active club address. The defaults leave info@ (and the from) out of the recipients. A reply as info@ is written to the audit log (mail.team_sent, kind reply, the message). Needs skymail:manage.
 //	@Tags			Team
 //	@Accept			json
 //	@Accept			mpfd
