@@ -1,6 +1,6 @@
 // Package exchangecmd is the contract between SkyMail's backend and its
-// Exchange worker (skymail-exchange-worker; hub ticket 10, Yusuf's decision
-// of 2026-12-04, e-skylab ADR 0104): the commands the backend sends on
+// Exchange worker (skymail-exchange-worker; hub ticket 10, e-skylab ADR
+// 0104): the commands the backend sends on
 // RabbitMQ to add a club address to info@ as an alias, or to take one off,
 // the record the worker reads back for a command, and the results the worker
 // sends. Both sides use this package, so a command one encodes is the
