@@ -9,7 +9,7 @@
 // Every message is a CloudEvents 1.0 event in the AMQP binding's binary mode:
 // the attributes are cloudEvents_<name> headers, the body is the data, the
 // AMQP content-type is application/json. No message carries an address
-// (ADR-0071 decision 5: no e-mail address in a message; a club address names
+// (ADR 0071: no e-mail address in a message; a club address names
 // its person). A command is a claim check: it carries its own id, the
 // address's command sequence and its expiry; the worker reads the address
 // from SkyMail's API with its own service account (GET
@@ -59,7 +59,7 @@ const (
 func ClaimPath(id uuid.UUID) string { return ClaimRoute + id.String() }
 
 // The CloudEvents source and the AMQP app-id of each side: fixed, absolute
-// and the same in every environment (ADR-0071's catalogue addendum).
+// and the same in every environment (ADR 0071).
 const (
 	CommandSource = "https://mail.yildizskylab.com"
 	ResultSource  = "https://mail.yildizskylab.com/exchange-worker"

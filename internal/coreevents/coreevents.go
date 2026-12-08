@@ -1,5 +1,5 @@
 // Package coreevents is what SkyMail does with core's member events
-// (ADR-0071's and ADR-0100's 2026-12-04 addenda, docs/core-events.md): an
+// (ADR 0071, ADR 0100, docs/core-events.md): an
 // event on skymail.core names a person whose relations with the club
 // changed (core.member.*, core.yk.*, core.account.*); when the person owns
 // an active address, SkyMail asks core what holds now and applies the
@@ -32,7 +32,7 @@ const (
 	// it to core.events' core.member.*, core.yk.* and core.account.*.
 	Queue = "skymail.core"
 	// Source is the CloudEvents source of core's events (core's fixed,
-	// absolute URI; ADR-0071's catalogue addendum of 2026-12-04).
+	// absolute URI; ADR 0071).
 	Source = "https://api.yildizskylab.com"
 	// SchemaVersion is the data's schema version SkyMail reads.
 	SchemaVersion = 1
@@ -206,7 +206,7 @@ func (h *Handler) Subscription() events.Subscription {
 
 // Handle checks the event's person (events.Handler) in tx, the
 // transaction that records the event as consumed: the record and the
-// address changes commit together, or neither (ADR-0071 karar 6).
+// address changes commit together, or neither (ADR 0071).
 //
 //   - Not core's (another source), an unknown schema version, data without a
 //     person: to the DLQ.

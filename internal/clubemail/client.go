@@ -1,6 +1,6 @@
 // Package clubemail keeps the club address on its owner's Keycloak account
-// as their Club e-mail (clubEmail) while it is active (ticket 32; the club
-// e-mail design K6, K11, §5; ADR-0100's 2026-12-03 addendum). SkyMail is the
+// as their Club e-mail (clubEmail) while it is active (ticket 32;
+// ADR 0100). SkyMail is the
 // source: a transition writes what it wants in club_email_sync, in its own
 // transaction (internal/addresses); the worker writes it to Keycloak's
 // sky-club-email API (e-skylab-keycloak docs/sky-club-email-api.md) with

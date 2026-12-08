@@ -1,4 +1,4 @@
-// Package mailboxsize watches info@'s size (ticket 20; SPEC §10, D5: a
+// Package mailboxsize watches info@'s size (ticket 20: a
 // UserMailbox of 100 GB, and SkyMail deletes no message). Once a day it
 // adds up the size of every folder (graph.Client.MailboxSize: Graph has no
 // mailbox size SkyMail may read), keeps the measurement (mailbox_size, for

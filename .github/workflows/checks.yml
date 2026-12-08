@@ -147,7 +147,7 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # The RabbitMQ event catalog (ADR-0071, 2026-12-04 addenda): what
+      # The RabbitMQ event catalog (ADR 0071): what
       # SkyMail reads (skymail.core) and the copies it sends; the document,
       # every example against its schemas and the CloudEvents rule.
       # internal/coreevents' tests read every example through SkyMail's

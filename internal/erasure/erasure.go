@@ -1,5 +1,5 @@
 // Package erasure is SkyMail's part of an account erasure (ticket 20;
-// ADR-0051, ADR-0100 decision 9 and its 2026-12-03 addendum; core
+// ADR 0051, ADR 0100; core
 // docs/account-erasure-command.md): core's Erasure command, PUT
 // /v1/account-erasures/{request_id}, takes the person out of SkyMail.
 //
@@ -7,8 +7,8 @@
 //     naming them names Silinmiş kullanıcı (addresses.EraseOwnerTx, ticket 35);
 //     their Club e-mail is wanted off their account (ticket 32), the erasure
 //     does not wait for it. Nobody is told.
-//   - Their mail stays in info@: no message is ever deleted (ADR-0100
-//     decision 9). Their view of it goes (access rows, and with them their
+//   - Their mail stays in info@: no message is ever deleted (ADR 0100).
+//     Their view of it goes (access rows, and with them their
 //     read, star, archive and trash state); the stretches their addresses
 //     were theirs keep their dates and name nobody (address_periods.owner_sub
 //     null), so the mail of those stretches is nobody's. A message no person

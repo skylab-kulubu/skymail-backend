@@ -1,9 +1,8 @@
 // Package membership asks core who the owners of club addresses are (core
 // docs/club-members.md): whether a person may be given an address, and
 // every hour whether the owners of active addresses still are Members
-// (ticket 35; the club e-mail design, ADR-0100's 2026-12-03 addendum;
-// hourly since ticket 20, the RabbitMQ review's S3: a departure reaches
-// SkyMail within the hour, not the next night, until an event wakes it).
+// (ticket 35, ADR 0100). The check runs hourly so that a departure reaches
+// SkyMail within the hour, not the next night, until an event wakes it.
 package membership
 
 import (

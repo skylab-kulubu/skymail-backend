@@ -1,7 +1,7 @@
 'use strict';
 // The producers' AsyncAPI documents SkyMail keeps a copy of (contracts/producers.json; core-backend's
 // scripts/asyncapi/upstream.cjs as it is): each copy's
-// SHA-256 is the one the manifest pins, checked offline (ADR-0071, 2026-12-04 addendum:
+// SHA-256 is the one the manifest pins, checked offline (ADR 0071:
 // consumer-driven contract). Whether a producer's main still has that file is e-skylab's nightly
 // check (tools/asyncapi/contracts.cjs --nightly), which reads this manifest.
 // Usage: node upstream.cjs <contracts/producers.json>
