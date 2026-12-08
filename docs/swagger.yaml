@@ -438,7 +438,7 @@ components:
           type: boolean
         hint:
           description: |-
-            Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address
+            Hint (the team's view): bcc (info@ was a Bcc), released_address
             (it came to an address nobody had then), info (it came to info@).
           enum:
           - bcc
@@ -447,7 +447,7 @@ components:
           type: string
         html:
           description: |-
-            HTML is the body made safe on the server (SPEC §6.6). Its cid: images
+            HTML is the body made safe on the server. Its cid: images
             point at this API's attachment path (?inline=1); a remote image has
             no src, only data-skymail-remote-src, this API's proxy path, which
             the page puts in src when the reader asks for the images. Every path
@@ -814,7 +814,7 @@ components:
           type: boolean
         hint:
           description: |-
-            Hint (the team's view, SPEC §8): bcc (info@ was a Bcc), released_address
+            Hint (the team's view): bcc (info@ was a Bcc), released_address
             (it came to an address nobody had then), info (it came to info@).
           enum:
           - bcc
@@ -1183,13 +1183,13 @@ components:
           type: integer
         quote:
           description: |-
-            Quote (ticket 24) is what goes below the body when the draft is
+            Quote is what goes below the body when the draft is
             sent: the message original_id quoted as a reply (reply, a reply to
             all too) or as a forward, made safe on the server, as it is then; the
             body is the person's text alone (show the original below it from GET
             /v1/me/messages/{original_id}). none: nothing goes below it (a draft
-            made with quote false, a new message, or one whose body has its quote
-            already: made before ticket 24).
+            made with quote false, a new message, or an older draft whose body
+            has its quote already, made before SkyMail kept the quote apart).
           enum:
           - none
           - reply
@@ -1310,13 +1310,13 @@ components:
           type: integer
         quote:
           description: |-
-            Quote (ticket 24) is what goes below the body when the draft is
+            Quote is what goes below the body when the draft is
             sent: the message original_id quoted as a reply (reply, a reply to
             all too) or as a forward, made safe on the server, as it is then; the
             body is the person's text alone (show the original below it from GET
             /v1/me/messages/{original_id}). none: nothing goes below it (a draft
-            made with quote false, a new message, or one whose body has its quote
-            already: made before ticket 24).
+            made with quote false, a new message, or an older draft whose body
+            has its quote already, made before SkyMail kept the quote apart).
           enum:
           - none
           - reply
@@ -1377,8 +1377,9 @@ components:
             Body: HTML made safe on the server (the allow-list of a sent body)
             or text: the person's text alone. At most 1 MB when a quote goes
             below it as it is sent (quote reply or forward); else MaxDraftBody (a
-            draft made before ticket 24 has its quote in it). Left out, or the
-            same as the one last written, the body is not saved again.
+            draft made before SkyMail kept the quote apart has its quote in it).
+            Left out, or the same as the one last written, the body is not saved
+            again.
         cc:
           items:
             $ref: '#/components/schemas/send.Recipient'
@@ -1397,7 +1398,7 @@ components:
         quote:
           description: |-
             Quote (a save only): "none" takes the quote off a reply's or a
-            forward's draft (ticket 24: "Alıntısız gönder", as when its original
+            forward's draft ("Alıntısız gönder", as when its original
             is gone, 409 mail.original_gone); it is sent with the text alone. Only
             none: a quote is never put back.
           enum:
@@ -2171,8 +2172,8 @@ paths:
       - Addresses
   /v1/addresses/{address}/request-removal:
     post:
-      description: 'For a released or available address (optional; SPEC §5): the exchange
-        plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto
+      description: 'For a released or available address (optional): the exchange plan
+        lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto
         the Exchange worker takes the alias off and its result makes the address removed.
         Asking again changes nothing. Release an active address first. Written to
         the audit log. Needs skymail:manage or skymail:addresses.'
@@ -2310,8 +2311,8 @@ paths:
       - Addresses
   /v1/audit/mail-access:
     get:
-      description: 'The audit log''s lines of DK reading someone else''s mail (SPEC
-        §4: who, when, which message), newest first: an address holder''s "Benim postalarım"
+      description: 'The audit log''s lines of DK reading someone else''s mail (who,
+        when, which message), newest first: an address holder''s "Benim postalarım"
         (box person, whose in person_sub) or "info@ / Sahipsiz" (box team). Each line
         is one conversation, message, attachment, remote image or draft opened (its
         id), or one list or search (details: the folder, the page, the filters and
@@ -2539,9 +2540,9 @@ paths:
     get:
       description: 'The caller''s drafts, the latest saved first: what each says but
         its body (GET /v1/me/drafts/{id} opens one), a reply''s or a forward''s original_id
-        and quote (what goes below the body when it is sent, ticket 24). A draft whose
-        send may have gone out is no longer one. Nobody else''s (DK''s reading of
-        a person does not show drafts).'
+        and quote (what goes below the body when it is sent). A draft whose send may
+        have gone out is no longer one. Nobody else''s (DK''s reading of a person
+        does not show drafts).'
       parameters:
       - description: Page, from 1
         in: query
@@ -2588,20 +2589,19 @@ paths:
       - Drafts
     post:
       description: 'Writes a new draft in info@''s Drafts, from the caller''s own
-        active club address written out (SPEC §7.3, ticket 17), and answers it with
-        its body and attachments (201). A draft may have no recipient yet; what it
-        says is checked as a message''s is (addresses, subject, from: 403 mail.from_not_allowed;
-        an HTML body through the allow-list of a sent one; a draft''s body at most
-        1 MB, about 3 MB without a quote to come). answers makes it a reply, a reply
-        to all or a forward of a message the caller sees (anyone else''s: 404 mail.not_found):
-        Graph''s createReply/createReplyAll/createForward from the address, what Graph
-        put on it taken off, the defaults of GET /v1/me/messages/{id}/compose for
-        what the request leaves out, a forward''s attachments read again from info@
-        and checked as new ones (original_attachments as the forward route''s). Its
-        body is the caller''s text alone (ticket 24, the Gmail way): quote says the
-        original goes below it when it is sent (reply or forward; quote false: none),
-        made safe on the server, as the message is then; show it below the text from
-        GET /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments.
+        active club address written out, and answers it with its body and attachments
+        (201). A draft may have no recipient yet; what it says is checked as a message''s
+        is (addresses, subject, from: 403 mail.from_not_allowed; an HTML body through
+        the allow-list of a sent one; a draft''s body at most 1 MB, about 3 MB without
+        a quote to come). answers makes it a reply, a reply to all or a forward of
+        a message the caller sees (anyone else''s: 404 mail.not_found): Graph''s createReply/createReplyAll/createForward
+        from the address, what Graph put on it taken off, the defaults of GET /v1/me/messages/{id}/compose
+        for what the request leaves out, a forward''s attachments read again from
+        info@ and checked as new ones (original_attachments as the forward route''s).
+        Its body is the caller''s text alone (as Gmail does): quote says the original
+        goes below it when it is sent (reply or forward; quote false: none), made
+        safe on the server, as the message is then; show it below the text from GET
+        /v1/me/messages/{original_id}. Attachments are added with POST /v1/me/drafts/{id}/attachments.
         The draft is the caller''s alone. What it uploads counts against the bytes
         of 5 minutes (429 as a send''s); 200 drafts at most (409 mail.too_many_drafts).'
       requestBody:
@@ -2758,10 +2758,10 @@ paths:
       description: 'A draft of the caller''s, opened: what it says, its body as saved
         (through the allow-list of a sent body) and its attachments, from info@. A
         reply''s or a forward''s body is the caller''s text alone when quote is reply
-        or forward (ticket 24): the message original_id is quoted below it when it
-        is sent (show it from GET /v1/me/messages/{original_id}); quote none: nothing
-        is (a draft made before ticket 24 has its quote in the body). Anyone else''s,
-        or one that was sent, is 404 mail.draft_not_found.'
+        or forward: the message original_id is quoted below it when it is sent (show
+        it from GET /v1/me/messages/{original_id}); quote none: nothing is (an older
+        draft, made before SkyMail kept the quote apart from the text, has its quote
+        in the body). Anyone else''s, or one that was sent, is 404 mail.draft_not_found.'
       parameters:
       - description: The draft's id
         in: path
@@ -2809,10 +2809,10 @@ paths:
       description: 'Saves the caller''s draft as the request says (the composer saves
         every few seconds as the person writes): a field left out keeps what the draft
         says (its quote too: the body is the text alone, at most 1 MB with a quote
-        to come; quote "none" takes the quote off, ticket 24, as "Alıntısız gönder"
-        after 409 mail.original_gone; another value is 400 mail.bad_message); body
-        left out, or the same as the one last written (its SHA-256), is not written
-        or counted again; a save that changes nothing does not go to Graph (the draft
+        to come; quote "none" takes the quote off, as "Alıntısız gönder" does after
+        409 mail.original_gone; another value is 400 mail.bad_message); body left
+        out, or the same as the one last written (its SHA-256), is not written or
+        counted again; a save that changes nothing does not go to Graph (the draft
         answered as it is, its revision the same). revision, when given, must be the
         draft''s (else 409 mail.draft_changed, params.revision the draft''s: another
         window saved meanwhile); left out, the last save wins. Checked as a new draft
@@ -3095,19 +3095,19 @@ paths:
         the draft marked the send''s before Graph is asked (from then on, unless the
         send fails, it is not a draft), the send UUID written on it, the address checked
         again just before the send, the reader''s from check after it. A draft with
-        a quote (reply or forward, ticket 24) gets the message original_id quoted
-        below its body in info@ just before the send, as the message is now (its header
-        lines SkyMail''s, its body made safe): the quote counts in the message''s
-        25 MB (413 mail.too_large; also the body with it past Graph''s 4 MB request,
-        params.part body: send it with quote none) and the body with it in the bytes
-        of 5 minutes; the original no longer in info@, or no longer one the caller
-        sees, is 409 mail.original_gone (the text is not sent alone; PATCH the draft
-        with quote "none" to send it so). A send that fails takes the quote off again
-        (the same key''s retry quotes it once); when that cannot be done the draft''s
-        quote turns none, its body keeps the quote, and it moves one revision on.
-        Answers 202 with the send''s record. A draft whose send failed stays a draft
-        (listed, last_send_id); one whose send may have gone out is no longer one
-        (the same key again answers the send).'
+        a quote (reply or forward) gets the message original_id quoted below its body
+        in info@ just before the send, as the message is now (its header lines SkyMail''s,
+        its body made safe): the quote counts in the message''s 25 MB (413 mail.too_large;
+        also the body with it past Graph''s 4 MB request, params.part body: send it
+        with quote none) and the body with it in the bytes of 5 minutes; the original
+        no longer in info@, or no longer one the caller sees, is 409 mail.original_gone
+        (the text is not sent alone; PATCH the draft with quote "none" to send it
+        so). A send that fails takes the quote off again (the same key''s retry quotes
+        it once); when that cannot be done the draft''s quote turns none, its body
+        keeps the quote, and it moves one revision on. Answers 202 with the send''s
+        record. A draft whose send failed stays a draft (listed, last_send_id); one
+        whose send may have gone out is no longer one (the same key again answers
+        the send).'
       parameters:
       - description: The draft's id
         in: path
@@ -3203,13 +3203,13 @@ paths:
   /v1/me/messages:
     post:
       description: 'Sends a new message from info@ as the caller''s own active club
-        address (SPEC §7.1): a Graph draft with from written out and SkyMail''s send
-        UUID, its attachments (an upload session from 3 MB), then send; no MIME. from
-        must be the caller''s active club address as it is (another address, info@
-        or a function name, a plus tag, a display name: 403 mail.from_not_allowed),
-        and still be theirs and active just before the send (else 403 mail.no_active_address,
-        nothing sent); the From''s display name is the caller''s own (from the token)
-        and nothing else of the headers is taken (Reply-To, Sender or any other field:
+        address: a Graph draft with from written out and SkyMail''s send UUID, its
+        attachments (an upload session from 3 MB), then send; no MIME. from must be
+        the caller''s active club address as it is (another address, info@ or a function
+        name, a plus tag, a display name: 403 mail.from_not_allowed), and still be
+        theirs and active just before the send (else 403 mail.no_active_address, nothing
+        sent); the From''s display name is the caller''s own (from the token) and
+        nothing else of the headers is taken (Reply-To, Sender or any other field:
         400 mail.bad_message). Subject and names: no line breaks or control characters.
         An HTML body goes through the reading pane''s allow-list (no script, event
         handler, form or frame; links http, https, mailto; images only remote http/https).
@@ -3349,16 +3349,15 @@ paths:
   /v1/me/messages/{id}:
     get:
       description: 'The message with its body, from info@ through Graph, made safe
-        on the server (SPEC §6.6): an allow-list of elements, attributes and styles;
-        no script, event handler, form or frame; links only http, https and mailto
-        off SkyMail''s own site; relative and same-site addresses, srcset, background
-        and CSS url() dropped. cid: images point at the attachment path (?inline=1);
-        remote images are held back (data-skymail-remote-src, the proxy path; remote_images
-        lists them). Attachments are listed with their download path. bcc only on
-        what the caller sent; via only to them. writable is true: the caller acts
-        in their own view. Opening does not mark it read (POST …/read does). 404 for
-        a message the caller does not see, someone else''s included. Needs an active
-        club address.'
+        on the server: an allow-list of elements, attributes and styles; no script,
+        event handler, form or frame; links only http, https and mailto off SkyMail''s
+        own site; relative and same-site addresses, srcset, background and CSS url()
+        dropped. cid: images point at the attachment path (?inline=1); remote images
+        are held back (data-skymail-remote-src, the proxy path; remote_images lists
+        them). Attachments are listed with their download path. bcc only on what the
+        caller sent; via only to them. writable is true: the caller acts in their
+        own view. Opening does not mark it read (POST …/read does). 404 for a message
+        the caller does not see, someone else''s included. Needs an active club address.'
       parameters:
       - description: Message id
         in: path
@@ -3406,10 +3405,10 @@ paths:
     post:
       description: 'read, unread, star, unstar, archive, unarchive, trash (out of
         every view but the trash), restore (back from the trash). The state is the
-        caller''s own (SPEC §6.4); info@''s own state in Exchange never changes. A
-        message the caller sees only; a hidden one (trash emptied) cannot be restored.
-        Answers the message as it now is. The view is the caller''s own: a DK member
-        with an address changes it as anyone (DK is read-only on someone else''s view:
+        caller''s own; info@''s own state in Exchange never changes. A message the
+        caller sees only; a hidden one (trash emptied) cannot be restored. Answers
+        the message as it now is. The view is the caller''s own: a DK member with
+        an address changes it as anyone (DK is read-only on someone else''s view:
         every write under /v1/people is 403). Needs an active club address.'
       parameters:
       - description: Message id
@@ -3726,11 +3725,11 @@ paths:
   /v1/me/messages/{id}/remote-images/{n}:
     get:
       description: 'The nth remote image of the message''s body (remote_images), fetched
-        by SkyMail (SPEC §6.6; ticket 23''s 03.12 decision): the sender''s server
-        sees SkyMail, not the reader. Only addresses the message itself names are
-        fetched; only the public internet on ports 80 and 443, no cookie or referrer;
-        only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404
-        mail.image_unavailable. Needs an active club address.'
+        by SkyMail: the sender''s server sees SkyMail, not the reader. Only addresses
+        the message itself names are fetched; only the public internet on ports 80
+        and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes,
+        at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active
+        club address.'
       parameters:
       - description: Message id
         in: path
@@ -3778,10 +3777,10 @@ paths:
     post:
       description: 'Replies to a message the caller sees in "Benim postalarım" (an
         access row of their own; anyone else''s, or one that does not exist, is 404
-        mail.not_found, nothing sent), from their own active club address (SPEC §7.1,
-        ticket 16): Graph''s createReply with from written out (D2), Exchange writing
-        In-Reply-To and References (the reply joins the conversation), then the draft
-        set as SkyMail says and sent. A field left out takes its default (GET /v1/me/messages/{id}/compose):
+        mail.not_found, nothing sent), from their own active club address: Graph''s
+        createReply with from written out, Exchange writing In-Reply-To and References
+        (the reply joins the conversation), then the draft set as SkyMail says and
+        sent. A field left out takes its default (GET /v1/me/messages/{id}/compose):
         from the caller''s address; to the original''s sender (its Reply-To when it
         has one; for one''s own message, whom it went to), the caller''s own address
         and info@ left out; subject "RE: …". body is the caller''s text (HTML through
@@ -4147,13 +4146,13 @@ paths:
       - Notifications
   /v1/me/search:
     get:
-      description: 'PostgreSQL full-text search (SPEC §6.5) over the subject, the
-        sender, the To and Cc recipients and the plain text of the body, Turkish letters
-        folded (simple dictionary: whole words; "phrases", OR and -word work). Only
-        the messages the caller sees are searched, each by its own access; Bcc lists
-        are not searched. Answers conversations as GET /v1/me/threads does; without
-        view every view but junk and the trash. The filters of the list apply. Needs
-        an active club address.'
+      description: 'PostgreSQL full-text search over the subject, the sender, the
+        To and Cc recipients and the plain text of the body, Turkish letters folded
+        (simple dictionary: whole words; "phrases", OR and -word work). Only the messages
+        the caller sees are searched, each by its own access; Bcc lists are not searched.
+        Answers conversations as GET /v1/me/threads does; without view every view
+        but junk and the trash. The filters of the list apply. Needs an active club
+        address.'
       parameters:
       - description: Text searched for
         example: sponsor görüşmesi
@@ -4435,12 +4434,12 @@ paths:
         alone: someone else''s message in the same conversation is never counted or
         shown. Views: inbox (received, not archived, junk or in the trash; a copy
         delivered back with the caller''s address as From counts as received), starred,
-        sent (what the caller sent), drafts (ticket 17; empty), archive, junk, trash.
-        Filters narrow to conversations with a matching message: unread, starred,
-        has_attachments; from and to match part of a name or an address (Turkish letters
-        folded; to reads To and Cc); after (inclusive) and before (exclusive), a date
-        in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address
-        otherwise).'
+        sent (what the caller sent), drafts (always empty here: GET /v1/me/drafts
+        lists the drafts), archive, junk, trash. Filters narrow to conversations with
+        a matching message: unread, starred, has_attachments; from and to match part
+        of a name or an address (Turkish letters folded; to reads To and Cc); after
+        (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time.
+        Needs an active club address (403 mail.no_active_address otherwise).'
       parameters:
       - description: View
         in: query
@@ -4584,9 +4583,9 @@ paths:
   /v1/me/trash/empty:
     post:
       description: 'Hides every message in the caller''s trash from their view for
-        good (SPEC §6.4): the message stays in info@ (kept without limit) and in every
-        other view; nothing brings it back. DK still sees it in the person''s trash,
-        marked hidden (oversight; each opening is logged). Needs an active club address.'
+        good: the message stays in info@ (kept without limit) and in every other view;
+        nothing brings it back. DK still sees it in the person''s trash, marked hidden
+        (oversight; each opening is logged). Needs an active club address.'
       responses:
         "200":
           content:
@@ -4613,17 +4612,17 @@ paths:
       - Mail
   /v1/members:
     get:
-      description: 'For choosing whom to give a club address (ticket 25): the enabled
-        Members (anyone in UYELER whose account is open, in YK or not) whose given
-        and family names hold every word of q, asked of core now with SkyMail''s service
-        account (core GET /v1/members, permission members:read; nothing is kept).
-        By family name, then given name; at most limit (1–20, default 10). Only the
-        names are searched, with or without the Turkish letters ("kivanc" finds "Kıvanç";
-        a person core has no row for yet only as written). Each says whether core
-        has them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr,
-        to tell two people of the same name apart; null when core holds none) and
-        their pending or active club address, if any. q: at most 64 characters with
-        a word of at least 2 letters or digits (400 members.bad_query). core not answering:
+      description: 'For choosing whom to give a club address: the enabled Members
+        (anyone in UYELER whose account is open, in YK or not) whose given and family
+        names hold every word of q, asked of core now with SkyMail''s service account
+        (core GET /v1/members, permission members:read; nothing is kept). By family
+        name, then given name; at most limit (1–20, default 10). Only the names are
+        searched, with or without the Turkish letters ("kivanc" finds "Kıvanç"; a
+        person core has no row for yet only as written). Each says whether core has
+        them in YK, their school e-mail masked by core (k***@std.yildiz.edu.tr, to
+        tell two people of the same name apart; null when core holds none) and their
+        pending or active club address, if any. q: at most 64 characters with a word
+        of at least 2 letters or digits (400 members.bad_query). core not answering:
         503 members.unavailable with Retry-After; too many searches: 429 members.rate_limited
         with Retry-After (each caller, YK or ADMIN, 20 a minute, so core''s budget
         stays for the assignments; core''s own 429 too). Wait at least 300 ms after
@@ -4689,10 +4688,10 @@ paths:
       - Addresses
   /v1/members/yk:
     get:
-      description: 'For "Adres ver" (SPEC §5: the addresses are YK''s first): everyone
-        core has in YK now (core GET /v1/members/yk, with SkyMail''s service account;
-        nothing is kept) who may be given a club address (core POST /v1/members/resolve:
-        a Member whose account is open and who is not being erased) and holds no pending
+      description: 'For "Adres ver" (the addresses are YK''s first): everyone core
+        has in YK now (core GET /v1/members/yk, with SkyMail''s service account; nothing
+        is kept) who may be given a club address (core POST /v1/members/resolve: a
+        Member whose account is open and who is not being erased) and holds no pending
         or active one. By family name, then given name (Turkish order); the same shape
         as GET /v1/members, in_yk true, school_email and address null. core not answering:
         503 members.unavailable with Retry-After; it counts as one of the YK member''s
@@ -5318,11 +5317,11 @@ paths:
       tags:
       - Team
     post:
-      description: 'As POST /v1/me/drafts, a draft of "info@ / Sahipsiz" (ticket 41):
-        every YK member sees and changes it. from is info@ (the default; the From
-        then carries no person''s name) or the caller''s own active club address (anything
-        else: 403 mail.from_not_allowed); it is set when the draft is made. answers
-        makes it a reply, a reply to all or a forward of a message the team sees (anyone
+      description: 'As POST /v1/me/drafts, a draft of "info@ / Sahipsiz": every YK
+        member sees and changes it. from is info@ (the default; the From then carries
+        no person''s name) or the caller''s own active club address (anything else:
+        403 mail.from_not_allowed); it is set when the draft is made. answers makes
+        it a reply, a reply to all or a forward of a message the team sees (anyone
         else''s: 404 mail.not_found), from the address it came to by default (the
         caller''s own when it came to it, else info@), with the defaults of GET /v1/team/messages/{id}/compose.
         What it uploads counts against the caller''s bytes of 5 minutes and the mailbox''s.
@@ -5816,9 +5815,9 @@ paths:
         kind, the message it answers, draft_id; no content, no recipient). Poll it
         with GET /v1/team/sends/{id}. A reply''s or a forward''s draft with a quote
         gets the original quoted below its body just before the send, as the team
-        sees it now (ticket 24: 409 mail.original_gone when it is gone, 413 mail.too_large
-        past 25 MB; taken off again when the send fails). A draft whose send failed
-        stays a draft; one whose send may have gone out is no longer one (never changed,
+        sees it now (409 mail.original_gone when it is gone, 413 mail.too_large past
+        25 MB; taken off again when the send fails). A draft whose send failed stays
+        a draft; one whose send may have gone out is no longer one (never changed,
         never deleted). Needs skymail:manage.'
       parameters:
       - description: The draft's id
@@ -6075,10 +6074,10 @@ paths:
     post:
       description: 'read, unread, star, unstar, archive, unarchive, trash, restore,
         as POST /v1/me/messages/{id}/{action}, but the state is the team''s: one for
-        all of YK (SPEC §6.4, as Outlook''s shared mailbox and Front''s team inbox),
-        who changed it last kept. info@''s own state in Exchange never changes. Trashing
-        is written to the audit log (mail.team_trashed: who, when, which message).
-        Needs skymail:manage (DK: 403).'
+        all of YK (as Outlook''s shared mailbox and Front''s team inbox), who changed
+        it last kept. info@''s own state in Exchange never changes. Trashing is written
+        to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage
+        (DK: 403).'
       parameters:
       - description: Message id
         in: path
@@ -6133,12 +6132,12 @@ paths:
       - Team
   /v1/team/messages/{id}/assign:
     post:
-      description: 'Gives the message to the owners of one or more active club addresses
-        (SPEC §8): it is in their "Benim postalarım" from now on (via assigned, unless
-        they saw it already), a reply to it reaches them too, and the team sees "Atanan:
-        <address>" (assigned_to) and finds it under assigned instead of open. Giving
-        it again to someone who has it changes nothing. All or nothing: an address
-        that is not an active club address (none, pending, released) is 409 mail.assignee_not_active
+      description: 'Gives the message to the owners of one or more active club addresses:
+        it is in their "Benim postalarım" from now on (via assigned, unless they saw
+        it already), a reply to it reaches them too, and the team sees "Atanan: <address>"
+        (assigned_to) and finds it under assigned instead of open. Giving it again
+        to someone who has it changes nothing. All or nothing: an address that is
+        not an active club address (none, pending, released) is 409 mail.assignee_not_active
         (params.address). Each new assignment is written to the audit log (mail.assigned:
         who, when, which message, to whom). A message the team does not see: 404.
         Needs skymail:manage (DK: 403).'
@@ -6446,10 +6445,10 @@ paths:
     post:
       description: 'As POST /v1/me/messages/{id}/reply, to a message the team sees
         (anyone else''s or one that does not exist: 404 mail.not_found), from info@
-        by default (SPEC §7.1: the address it came to) or the caller''s own active
-        club address. The defaults leave info@ (and the from) out of the recipients.
-        A reply as info@ is written to the audit log (mail.team_sent, kind reply,
-        the message). Needs skymail:manage.'
+        by default (the address it came to) or the caller''s own active club address.
+        The defaults leave info@ (and the from) out of the recipients. A reply as
+        info@ is written to the audit log (mail.team_sent, kind reply, the message).
+        Needs skymail:manage.'
       parameters:
       - description: Message id
         in: path
@@ -6712,17 +6711,16 @@ paths:
     post:
       description: 'Gives every message of the leaver''s "Benim postalarım" (but what
         they hid by emptying their trash) to the successor''s active address, as the
-        assignments of one reassignment (SPEC §8, §10): the successor reads them in
-        their own "Benim postalarım" (via assigned). The leaver must have had a club
-        address (404 mail.person_not_found) and have none pending or active now (409
-        mail.person_still_active: their mail is still theirs; release the address
-        first); the successor must have an active one (409 mail.assignee_not_active).
-        The leaver''s view stays (DK still reads it). Answers the reassignment''s
-        id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages
-        it gave. Written to the audit log, one line (mail.reassigned, target reassignment:<id>:
-        the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses;
-        with skymail:addresses alone (ADMIN, who reads no mail) the successor is never
-        the caller (403 mail.reassign_to_self).'
+        assignments of one reassignment: the successor reads them in their own "Benim
+        postalarım" (via assigned). The leaver must have had a club address (404 mail.person_not_found)
+        and have none pending or active now (409 mail.person_still_active: their mail
+        is still theirs; release the address first); the successor must have an active
+        one (409 mail.assignee_not_active). The leaver''s view stays (DK still reads
+        it). Answers the reassignment''s id (POST /v1/team/reassign/{id}/revoke takes
+        it back) and how many messages it gave. Written to the audit log, one line
+        (mail.reassigned, target reassignment:<id>: the leaver, the successor, the
+        messages). Needs skymail:manage or skymail:addresses; with skymail:addresses
+        alone (ADMIN, who reads no mail) the successor is never the caller (403 mail.reassign_to_self).'
       requestBody:
         content:
           application/json:
@@ -7094,8 +7092,8 @@ paths:
   /v1/team/signature:
     get:
       description: 'info@''s signature, as kept: the composer puts it in the body
-        when it writes from info@ (ticket 18). skymail:manage (bütün YK) or skymail:read
-        (DK, read only).'
+        when it writes from info@. skymail:manage (bütün YK) or skymail:read (DK,
+        read only).'
       responses:
         "200":
           content:
@@ -7330,9 +7328,9 @@ paths:
   /v1/team/trash/empty:
     post:
       description: 'Hides every message in the team''s trash from the team''s view
-        for good, for all of YK (SPEC §6.4): it stays in info@ and in every other
-        view. DK still sees it in the team''s trash, marked hidden. Written to the
-        audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.'
+        for good, for all of YK: it stays in info@ and in every other view. DK still
+        sees it in the team''s trash, marked hidden. Written to the audit log (mail.team_trash_emptied,
+        with the messages). Needs skymail:manage.'
       responses:
         "200":
           content:

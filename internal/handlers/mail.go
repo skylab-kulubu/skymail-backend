@@ -305,7 +305,7 @@ func (h *Mail) threads(c fiber.Ctx) error {
 // Threads godoc
 //
 //	@Summary		My conversations
-//	@Description	A page of the caller's conversations in a view, newest first. A conversation is in the view when one of the messages the caller sees in it is; its row (latest message, time, counts) is worked out from those messages alone: someone else's message in the same conversation is never counted or shown. Views: inbox (received, not archived, junk or in the trash; a copy delivered back with the caller's address as From counts as received), starred, sent (what the caller sent), drafts (ticket 17; empty), archive, junk, trash. Filters narrow to conversations with a matching message: unread, starred, has_attachments; from and to match part of a name or an address (Turkish letters folded; to reads To and Cc); after (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address otherwise).
+//	@Description	A page of the caller's conversations in a view, newest first. A conversation is in the view when one of the messages the caller sees in it is; its row (latest message, time, counts) is worked out from those messages alone: someone else's message in the same conversation is never counted or shown. Views: inbox (received, not archived, junk or in the trash; a copy delivered back with the caller's address as From counts as received), starred, sent (what the caller sent), drafts (always empty here: GET /v1/me/drafts lists the drafts), archive, junk, trash. Filters narrow to conversations with a matching message: unread, starred, has_attachments; from and to match part of a name or an address (Turkish letters folded; to reads To and Cc); after (inclusive) and before (exclusive), a date in Turkey or an RFC 3339 time. Needs an active club address (403 mail.no_active_address otherwise).
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -380,7 +380,7 @@ func (h *Mail) search(c fiber.Ctx) error {
 // Search godoc
 //
 //	@Summary		Search my mail
-//	@Description	PostgreSQL full-text search (SPEC §6.5) over the subject, the sender, the To and Cc recipients and the plain text of the body, Turkish letters folded (simple dictionary: whole words; "phrases", OR and -word work). Only the messages the caller sees are searched, each by its own access; Bcc lists are not searched. Answers conversations as GET /v1/me/threads does; without view every view but junk and the trash. The filters of the list apply. Needs an active club address.
+//	@Description	PostgreSQL full-text search over the subject, the sender, the To and Cc recipients and the plain text of the body, Turkish letters folded (simple dictionary: whole words; "phrases", OR and -word work). Only the messages the caller sees are searched, each by its own access; Bcc lists are not searched. Answers conversations as GET /v1/me/threads does; without view every view but junk and the trash. The filters of the list apply. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -512,7 +512,7 @@ type AttachmentInfo struct {
 // MessageDetail is a message with its body.
 type MessageDetail struct {
 	mail.Message
-	// HTML is the body made safe on the server (SPEC §6.6). Its cid: images
+	// HTML is the body made safe on the server. Its cid: images
 	// point at this API's attachment path (?inline=1); a remote image has
 	// no src, only data-skymail-remote-src, this API's proxy path, which
 	// the page puts in src when the reader asks for the images. Every path
@@ -651,7 +651,7 @@ func normalizeCID(id string) string {
 // Message godoc
 //
 //	@Summary		A message of mine
-//	@Description	The message with its body, from info@ through Graph, made safe on the server (SPEC §6.6): an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.
+//	@Description	The message with its body, from info@ through Graph, made safe on the server: an allow-list of elements, attributes and styles; no script, event handler, form or frame; links only http, https and mailto off SkyMail's own site; relative and same-site addresses, srcset, background and CSS url() dropped. cid: images point at the attachment path (?inline=1); remote images are held back (data-skymail-remote-src, the proxy path; remote_images lists them). Attachments are listed with their download path. bcc only on what the caller sent; via only to them. writable is true: the caller acts in their own view. Opening does not mark it read (POST …/read does). 404 for a message the caller does not see, someone else's included. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -879,7 +879,7 @@ func (h *Mail) remoteImage(c fiber.Ctx) error {
 // RemoteImage godoc
 //
 //	@Summary		A remote image of my message, through SkyMail
-//	@Description	The nth remote image of the message's body (remote_images), fetched by SkyMail (SPEC §6.6; ticket 23's 03.12 decision): the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.
+//	@Description	The nth remote image of the message's body (remote_images), fetched by SkyMail: the sender's server sees SkyMail, not the reader. Only addresses the message itself names are fetched; only the public internet on ports 80 and 443, no cookie or referrer; only PNG, JPEG, GIF or WebP by its bytes, at most 5 MB. Anything else is 404 mail.image_unavailable. Needs an active club address.
 //	@Tags			Mail
 //	@Produce		image/png
 //	@Security		BearerAuth
@@ -912,7 +912,7 @@ func (h *Mail) PersonRemoteImage(c fiber.Ctx) error { return h.remoteImage(c) }
 // SetState godoc
 //
 //	@Summary		Change my state of a message
-//	@Description	read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own (SPEC §6.4); info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.
+//	@Description	read, unread, star, unstar, archive, unarchive, trash (out of every view but the trash), restore (back from the trash). The state is the caller's own; info@'s own state in Exchange never changes. A message the caller sees only; a hidden one (trash emptied) cannot be restored. Answers the message as it now is. The view is the caller's own: a DK member with an address changes it as anyone (DK is read-only on someone else's view: every write under /v1/people is 403). Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth
@@ -1010,7 +1010,7 @@ type EmptyTrashResponse struct {
 // EmptyTrash godoc
 //
 //	@Summary		Empty my trash
-//	@Description	Hides every message in the caller's trash from their view for good (SPEC §6.4): the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.
+//	@Description	Hides every message in the caller's trash from their view for good: the message stays in info@ (kept without limit) and in every other view; nothing brings it back. DK still sees it in the person's trash, marked hidden (oversight; each opening is logged). Needs an active club address.
 //	@Tags			Mail
 //	@Produce		json
 //	@Security		BearerAuth

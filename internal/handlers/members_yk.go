@@ -32,7 +32,7 @@ var turkishOrder = collate.New(language.Turkish)
 // YKWithoutAddress godoc
 //
 //	@Summary		YK members without an address
-//	@Description	For "Adres ver" (SPEC §5: the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.
+//	@Description	For "Adres ver" (the addresses are YK's first): everyone core has in YK now (core GET /v1/members/yk, with SkyMail's service account; nothing is kept) who may be given a club address (core POST /v1/members/resolve: a Member whose account is open and who is not being erased) and holds no pending or active one. By family name, then given name (Turkish order); the same shape as GET /v1/members, in_yk true, school_email and address null. core not answering: 503 members.unavailable with Retry-After; it counts as one of the YK member's searches (429 members.rate_limited). Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

@@ -101,7 +101,7 @@ func (h *Signatures) PutMine(c fiber.Ctx) error {
 // Team godoc
 //
 //	@Summary		The team's signature
-//	@Description	info@'s signature, as kept: the composer puts it in the body when it writes from info@ (ticket 18). skymail:manage (bütün YK) or skymail:read (DK, read only).
+//	@Description	info@'s signature, as kept: the composer puts it in the body when it writes from info@. skymail:manage (bütün YK) or skymail:read (DK, read only).
 //	@Tags			Signatures
 //	@Produce		json
 //	@Security		BearerAuth
