@@ -644,7 +644,7 @@ make run                # http://localhost:3000/docs
 Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` için o realm'den `skymail` istemcisine verilmiş bir token gerekir.
 
 - API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
-- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular.
+- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular, `skymail-backend migrate` yalnız göçleri uygulayıp çıkar ([Göç işi](#göç-işi)).
 - Ayar ortamdan okunur; çalışma dizininde `.env` varsa ortamda olmayan değerler ondan gelir (`.env` git'e girmez; örnek `.env.example`).
 
 ### Ortam değişkenleri
@@ -653,6 +653,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 |---|---|---|---|
 | `DATABASE_URL` | evet | | PostgreSQL. Production ve sandbox'ta ortak Postgres konteynerinde `skymail` veritabanı, iki login'li rol; Dokploy'da OpenBao referansı. |
 | `DATABASE_MIGRATIONS_MODE` | | `off` | `apply`: gömülü göçler port açılmadan uygulanır (danışma kilidiyle tek süreç; skykit-go `pgmigrate`). Veritabanı sürümü imajın gömülü en yeni göçünden büyük ve temizse (göçlü yayından eski imaja geri dönüş; göçler genişletme–daraltma) hiçbir göç uygulanmadan açılır ve uyarı yazar (`version`, `embedded_version`). Bu toleransı taşımayan (skykit-go `pgmigrate`'ten önceki) bir imaja dönüşte yine önce `off` yazılır. Kirli sürüm ya da imajda olmayan daha küçük sürüm başlatmayı durdurur. Başka değer başlatmayı durdurur. |
+| `DATABASE_MIGRATIONS_URL` | | `DATABASE_URL` | Yalnız göç işi (`skymail-backend migrate`) okur: şemanın sahibi rolün adresi. Uygulamanın ortamına girmez; yoksa göç işi `DATABASE_URL`'i kullanır. |
 | `KEYCLOAK_REALM_URL` | evet | | Token'ları denetleyen realm, ör. `https://e.yildizskylab.com/realms/e-skylab`. |
 | `KEYCLOAK_CLIENT_ID` | | `skymail` | Rollerin durduğu ve `aud`'un adlandırması gereken istemci. |
 | `SKYMAIL_GRAPH` | evet | | `fake`: bellek içi sahte Graph (sandbox, e2e, yerel). `graph`: Microsoft Graph ve gerçek `info@`, yalnız production. Varsayılanı yok: production yanlışlıkla sahte Graph'la açılmaz. |
@@ -711,6 +712,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 - Paket görünürlüğü **public**: Dokploy GHCR'dan anonim çeker.
 - Sandbox kanca sırrı (`DOKPLOY_SANDBOX_DEPLOY_HOOK`) yokken iş akışı imajı iter, dağıtmaz.
 - Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır. Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
+- <a id="göç-işi"></a>**Göç işi:** `skymail-backend migrate` aynı imajdan, dağıtımdan önce tek seferlik kapta koşar: gömülü göçleri `DATABASE_MIGRATIONS_URL` (yoksa `DATABASE_URL`) ile uygular ve çıkar. Port açmaz, işçi başlatmaz, başka ayar okumaz; kilit ve bekleme sunucununkiyle aynı (`skymail-backend migrations`, en çok 5 dk), her göç kendi `lock_timeout`'unu taşır; kirli sürüm durdurur. Çıkış 0 (uygulandı ya da yapacak iş yok; eski imajın daha yeni şemadaki koşusu dahil), 1 (göç başarısız), 2 (kullanım ya da ayar). Stdout'un son satırı makinece okunur rapordur: `{"event":"migrations","ok":true,"from":…,"to":…,"latest":…,"applied":[…],"ahead":false,…}`; hatada `"ok":false` ve `"error"`. `from` kilitten önce okunur. Sunucu `DATABASE_MIGRATIONS_MODE=off` ile açılınca şemaya hiç dokunmaz; bu düzende uygulama yalnız okur/yazar rolüyle, göç işi sahip rolüyle koşar (e-skylab ADR-0050 eki). Geçişe dek açılışta `apply` sürer.
 - Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı (ADR-0049). Sırlar ortamda OpenBao referansıdır; döndürülen sır yeniden deploy'la gelir (ADR-0050).
 - Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir. Açılış sırası (bilet 26): `dry-run` bir gün → `on` + `SKYMAIL_PILOT_SUBS` (Yusuf ve bir YK üyesi) → `SKYMAIL_PILOT_SUBS` kaldırılır (bütün YK). Geri dönüş `SKYMAIL_READER=off`.
 - `KEYCLOAK_REALM_URL` token'ların `iss`'iyle aynı genel adres olmalı (`https://e.yildizskylab.com/realms/e-skylab`, sandbox `.../realms/e-skylab-sandbox`); token'ları doğrulayan anahtarlar bu adresin `/protocol/openid-connect/certs`'inden okunur.
