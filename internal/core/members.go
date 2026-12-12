@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/skylab-kulubu/skymail-backend/internal/strictjson"
 )
 
 // ResolvePath is core's "who a person is" (docs/club-members.md); its
@@ -119,20 +120,37 @@ func (c *Client) Resolve(ctx context.Context, subs []string) ([]Member, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("members resolve: %w", c.refused(resp))
 	}
-	var answer struct {
-		Results *[]Member `json:"results"`
+	return readResolved(resp.Body, subs)
+}
+
+// Only an explicit found:false is evidence of an unknown account. A missing
+// or null flag must never authorize erasure through a bool's zero value.
+func readResolved(body io.Reader, subs []string) ([]Member, error) {
+	raw, err := io.ReadAll(io.LimitReader(body, maxAnswer+1))
+	if err != nil || len(raw) > maxAnswer {
+		return nil, errors.New("members resolve: incomplete answer")
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer)).Decode(&answer); err != nil || answer.Results == nil {
-		return nil, errors.New("members resolve: core's answer is not the contract's JSON")
-	}
-	results := *answer.Results
-	if len(results) != len(subs) {
+	root, ok := strictjson.Object(raw, []string{"results"})
+	var rows []json.RawMessage
+	if !ok || json.Unmarshal(root["results"], &rows) != nil || len(rows) != len(subs) {
 		return nil, errors.New("members resolve: core did not answer about everyone asked about")
 	}
-	for i, m := range results {
-		if m.Sub != subs[i] {
-			return nil, errors.New("members resolve: core answered about someone else")
+	results := make([]Member, len(subs))
+	for i, row := range rows {
+		fields, ok := strictjson.Object(row, []string{"sub", "found"}, "member", "yk", "enabled", "erasing", "firstName", "lastName")
+		var m Member
+		if !ok || string(fields["found"]) == "null" || json.Unmarshal(row, &m) != nil || m.Sub != subs[i] {
+			return nil, errors.New("members resolve: core did not confirm account status")
 		}
+		for _, value := range fields {
+			if string(value) == "null" {
+				return nil, errors.New("members resolve: null status field")
+			}
+		}
+		if (!m.Found && len(fields) != 2) || ((!m.Found || m.Erasing) && (m.Enabled || m.Member || m.YK || m.FirstName != "" || m.LastName != "")) {
+			return nil, errors.New("members resolve: inconsistent account status")
+		}
+		results[i] = m
 	}
 	return results, nil
 }

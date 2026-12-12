@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skykit-go/events"
+	"github.com/skylab-kulubu/skykit-go/events/outbox"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/coreevents"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
@@ -217,7 +218,7 @@ func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
-	read := 0
+	read, requests := 0, 0
 	for _, channel := range doc.Channels {
 		if channel.Address != coreevents.Queue {
 			continue
@@ -229,6 +230,12 @@ func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", ex.Name, err)
 				}
+				if e.Type == coreevents.TypeErasureRequested {
+					// The erasure pair is checked against a real reply by
+					// TestErasureContract. It never runs a membership check.
+					requests++
+					continue
+				}
 				p := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
 				if err := coreevents.NewHandler(p, nil, nil).WithBlocker((&fakeBlocker{}).block).WithAccounts(fakeAccounts{m: core.Member{Found: true, Enabled: true}}).WithAccess(&fakeAccess{}).Handle(context.Background(), nil, e); err != nil || len(p.asked) != 1 {
 					t.Fatalf("%s: %v, asked %v", ex.Name, err, p.asked)
@@ -237,7 +244,7 @@ func TestAsyncAPIExamplesAreWhatSkyMailReads(t *testing.T) {
 			}
 		}
 	}
-	if read != len(coreevents.Types) {
+	if requests != 1 || read != len(coreevents.Types) {
 		t.Fatalf("read %d examples for %d types", read, len(coreevents.Types))
 	}
 }
@@ -315,6 +322,15 @@ func TestProducerExamplesAreReadBySkyMail(t *testing.T) {
 					e, err := events.DecodeCloudEvent(events.Message{Body: ex.Payload, ContentType: contentType})
 					if err != nil || e.Legacy {
 						t.Fatalf("%s %s: %+v %v", p.File, ex.Name, e, err)
+					}
+					if e.Type == coreevents.TypeErasureRequested {
+						// The pinned producer predates the new command. On its
+						// next refresh also check this example as a delivery.
+						decode := coreevents.NewHandler(nil, nil, nil).WithErasure(nil, outbox.Outbox{}, time.Minute, nil).Subscription().Decode
+						if _, err := decode(events.Message{Body: ex.Payload, ContentType: contentType, RoutingKey: "core.account.erasure_requested"}); err != nil {
+							t.Fatal("producer erasure contract changed")
+						}
+						continue
 					}
 					person := &fakePerson{report: membership.PersonReport{Mode: membership.ModeOn, Owner: true, Outcomes: map[string]int{}}}
 					if err := coreevents.NewHandler(person, nil, nil).WithBlocker((&fakeBlocker{}).block).WithAccounts(fakeAccounts{m: core.Member{Found: true, Enabled: true}}).WithAccess(&fakeAccess{}).Handle(context.Background(), nil, e); err != nil || len(person.asked) != 1 {

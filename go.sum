@@ -153,8 +153,8 @@ github.com/sagikazarmark/locafero v0.11.0 h1:1iurJgmM9G3PA/I+wWYIOw/5SyBtxapeHDc
 github.com/sagikazarmark/locafero v0.11.0/go.mod h1:nVIGvgyzw595SUSUE6tvCp3YYTeHs15MvlmU87WwIik=
 github.com/shamaton/msgpack/v3 v3.2.7 h1:YuVYjZq5+NLIREdW52txCmEfVGIi4ithcdhOJhAmU5A=
 github.com/shamaton/msgpack/v3 v3.2.7/go.mod h1:sgBYvEiyz8JR1NC3yGRoPVME9xXovpnh3l/plW1nfRo=
-github.com/skylab-kulubu/skykit-go v0.5.0 h1:DsIYRJNzGQOptJX+hBf7b9/sFbfOles//qfv1j2XmQk=
-github.com/skylab-kulubu/skykit-go v0.5.0/go.mod h1:FJxpE5oC4vMXNoAw97ngU85xQIKqTMoC/KaZw3+Ixe8=
+github.com/skylab-kulubu/skykit-go v0.6.0 h1:C7F6fL6kNL2/r7LknRrypsDYX9JqwGPtKBuc7quXhEM=
+github.com/skylab-kulubu/skykit-go v0.6.0/go.mod h1:FJxpE5oC4vMXNoAw97ngU85xQIKqTMoC/KaZw3+Ixe8=
 github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0 h1:FUWVfFKzu5o/ZaK3GmNliseMJophHnW4r2eDjY7fCTM=
 github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0/go.mod h1:5t0qGUio16Qjl0JFRKt9eZo3No7kcKPjFtJOQKf0KyI=
 github.com/skylab-kulubu/skykit-go/pgmigrate v0.7.0 h1:5vkfOGxzhBVSo9F+LJgaIJdQ8WGB4y+tk5XuA6Q0qM8=

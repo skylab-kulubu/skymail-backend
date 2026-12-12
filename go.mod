@@ -15,7 +15,7 @@ require (
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbitmq/amqp091-go v1.17.0
 	github.com/rs/zerolog v1.35.1
-	github.com/skylab-kulubu/skykit-go v0.5.0
+	github.com/skylab-kulubu/skykit-go v0.6.0
 	github.com/skylab-kulubu/skykit-go/obs/zerologobs v0.5.0
 	github.com/skylab-kulubu/skykit-go/pgmigrate v0.7.0
 	github.com/spf13/viper v1.21.0

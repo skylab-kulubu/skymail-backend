@@ -1,7 +1,7 @@
 // Package erasure is SkyMail's part of an account erasure (ticket 20;
 // ADR 0051, ADR 0100; core
-// docs/account-erasure-command.md): core's Erasure command, PUT
-// /v1/account-erasures/{request_id}, takes the person out of SkyMail.
+// docs/account-erasure-command.md): core's Erasure command (HTTP or
+// core.account.erasure_requested) takes the person out of SkyMail.
 //
 //   - Their club addresses: released (active), taken back (pending), every row
 //     naming them names Silinmiş kullanıcı (addresses.EraseOwnerTx, ticket 35);
@@ -27,15 +27,14 @@
 //     log's actor, target and details), it names Silinmiş kullanıcı (core's
 //     placeholder subject; null means SkyMail itself in those columns).
 //
-// The command carries the person's school, personal and primary addresses:
+// Only the HTTP command carries school, personal and primary addresses:
 // SkyMail keeps nothing by them (its rows go by the subject; info@'s mail is
 // never deleted), so they are taken and not used.
 //
 // Idempotent on the request id: the work and its receipt are one
-// transaction under the request's lock; a repeat answers the receipt. The
-// drafts in info@ go first, outside it, a few seconds at a time (the
-// command is answered within 10 s: 202 until they are all gone), their
-// counts kept on the receipt's row until it is complete.
+// transaction under the request's lock. A repeat answers the receipt. The
+// access block and draft progress commit independently so they survive a
+// retry (HTTP 202, or an event returned to a wait queue).
 package erasure
 
 import (
@@ -44,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -100,7 +100,7 @@ type Resolver interface {
 
 // Drafts deletes the person's drafts from info@ (send.Service).
 type Drafts interface {
-	EraseDrafts(ctx context.Context, sub string, addresses []string, deadline time.Time) (send.ErasedDrafts, error)
+	EraseDraftsWithProgress(ctx context.Context, sub string, addresses []string, deadline time.Time, record send.RecordDrafts) (send.ErasedDrafts, error)
 }
 
 // The command's time (spec §6: a service answers within 10 s, core waits
@@ -122,12 +122,14 @@ type Forgetter interface {
 
 // Service carries out Erasure commands.
 type Service struct {
-	db     *pgxpool.Pool
-	core   Resolver
-	drafts Drafts
-	now    func() time.Time
-	logger zerolog.Logger
-	forget []Forgetter
+	transactions *pgxpool.Pool
+	preparing    atomic.Bool
+	db           *pgxpool.Pool
+	core         Resolver
+	drafts       Drafts
+	now          func() time.Time
+	logger       zerolog.Logger
+	forget       []Forgetter
 }
 
 // WithForget makes an erasure drop what each of forget keeps of the person
@@ -144,6 +146,14 @@ func NewService(db *pgxpool.Pool, core Resolver, drafts Drafts, now func() time.
 	return &Service{db: db, core: core, drafts: drafts, now: now, logger: logger}
 }
 
+// WithEventTransactions makes HTTP and the consumer serialize the entire
+// command. The main pool owns the final transaction. s.db and the draft
+// store share a separate two-connection pool for the gate and drafts.
+func (s *Service) WithEventTransactions(main *pgxpool.Pool) *Service {
+	s.transactions = main
+	return s
+}
+
 // Erase carries out c: the receipt of a completed one at once; otherwise
 // the person must be one core is erasing (or no longer knows: the account
 // is gone), their drafts go from info@, then everything else in one
@@ -152,64 +162,121 @@ func (s *Service) Erase(ctx context.Context, c Command) (Receipt, error) {
 	if c.Deadline.IsZero() {
 		c.Deadline = time.Now().Add(RequestBudget)
 	}
+	db := s.transactions
+	if db != nil {
+		attempt, cancel := context.WithDeadline(ctx, c.Deadline)
+		defer cancel()
+		ctx = attempt
+	}
+	// HTTP repeats and backup replay may answer an existing receipt
+	// immediately. An event always takes the fresh check in EraseIn.
 	if r, ok, err := s.completed(ctx, s.db, c.RequestID); err != nil || ok {
 		return r, err
 	}
-	if err := s.blocked(ctx, c.Subject, c.Deadline.Add(-txReserve)); err != nil {
+	if db != nil && s.preparing.Load() {
+		return Receipt{}, ErrInProgress
+	}
+	if db == nil {
+		// Keep HTTP's original connection budget while events are off.
+		if err := s.confirm(ctx, c); err != nil {
+			return Receipt{}, err
+		}
+		if err := s.eraseDrafts(ctx, c); err != nil {
+			return Receipt{}, err
+		}
+		db = s.db
+	}
+	var receipt Receipt
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		var err error
+		if s.transactions != nil {
+			receipt, err = s.EraseIn(ctx, tx, c)
+		} else {
+			if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('skymail account erasure ' || $1, 0))`, c.RequestID.String()); err != nil {
+				return err
+			}
+			var ok bool
+			if receipt, ok, err = s.completed(ctx, tx, c.RequestID); err != nil || ok {
+				return err
+			}
+			receipt, err = s.finish(ctx, tx, c)
+		}
+		return err
+	})
+	if err != nil {
 		return Receipt{}, err
 	}
-	// core is erasing the person (blocked): nothing kept in memory names
-	// them from now on, whatever the steps below do.
-	for _, f := range s.forget {
-		f.Forget(c.Subject)
+	return receipt, nil
+}
+
+// EraseIn runs in the delivery's transaction. Never hold a main-pool slot
+// waiting for another attempt's preparation or request lock. In particular,
+// LockDraft holds a connection while the local draft transaction uses a second.
+func (s *Service) EraseIn(ctx context.Context, tx pgx.Tx, c Command) (Receipt, error) {
+	if !time.Now().Before(c.Deadline.Add(-txReserve)) || !s.preparing.CompareAndSwap(false, true) {
+		return Receipt{}, ErrInProgress
 	}
-	// The person may use SkyMail no more, from before the first thing is
-	// erased (accessgate; core.account.erasure_started may have done it
-	// already): no write of theirs lands after their erasure, whatever
-	// token they still hold.
-	if err := accessgate.Block(ctx, s.db, c.Subject, accessgate.SourceErasureCommand, s.now()); err != nil {
+	defer s.preparing.Store(false)
+	ctx, cancel := context.WithDeadline(ctx, c.Deadline)
+	defer cancel()
+	var locked bool
+	if err := tx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended('skymail account erasure ' || $1, 0))`, c.RequestID.String()).Scan(&locked); err != nil {
 		return Receipt{}, err
+	}
+	if !locked {
+		return Receipt{}, ErrInProgress
+	}
+	if err := s.confirm(ctx, c); err != nil {
+		return Receipt{}, err
+	}
+	if r, ok, err := s.completed(ctx, tx, c.RequestID); err != nil || ok {
+		return r, err
 	}
 	if err := s.eraseDrafts(ctx, c); err != nil {
 		return Receipt{}, err
 	}
-	var out Receipt
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('skymail account erasure ' || $1, 0))`,
-			c.RequestID.String()); err != nil {
-			return err
-		}
-		r, ok, err := s.completed(ctx, tx, c.RequestID)
-		if err != nil || ok {
-			out = r
-			return err
-		}
-		counts, err := progress(ctx, tx, c.RequestID)
-		if err != nil {
-			return err
-		}
-		now := s.now().UTC()
-		done, err := EraseTx(ctx, tx, c.Subject, now)
-		if err != nil {
-			return err
-		}
-		for k, v := range done {
-			counts[k] += v
-		}
-		raw, err := json.Marshal(counts)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO account_erasure_receipts (request_id, completed_at, counts) VALUES ($1, $2, $3)
-			ON CONFLICT (request_id) DO UPDATE SET completed_at = EXCLUDED.completed_at, counts = EXCLUDED.counts`,
-			c.RequestID, now, raw); err != nil {
-			return err
-		}
-		out = Receipt{RequestID: c.RequestID, CompletedAt: now, Counts: counts}
-		return nil
-	})
-	return out, err
+	return s.finish(ctx, tx, c)
+}
+
+func (s *Service) confirm(ctx context.Context, c Command) error {
+	if err := s.blocked(ctx, c.Subject, c.Deadline.Add(-txReserve)); err != nil {
+		return err
+	}
+	for _, f := range s.forget {
+		f.Forget(c.Subject)
+	}
+	// Commit the access block before the first draft in every mode. It
+	// survives incomplete work and rolled-back deliveries.
+	return accessgate.Block(ctx, s.db, c.Subject, accessgate.SourceErasureCommand, s.now())
+}
+
+func (s *Service) finish(ctx context.Context, tx pgx.Tx, c Command) (Receipt, error) {
+	counts, err := progress(ctx, tx, c.RequestID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	now := s.now().UTC().Truncate(time.Microsecond)
+	done, err := EraseTx(ctx, tx, c.Subject, now)
+	if err != nil {
+		return Receipt{}, err
+	}
+	for k, v := range done {
+		counts[k] += v
+	}
+	if err := completeCounts(counts); err != nil {
+		return Receipt{}, err
+	}
+	raw, err := json.Marshal(counts)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO account_erasure_receipts (request_id, completed_at, counts) VALUES ($1, $2, $3)
+		ON CONFLICT (request_id) DO UPDATE SET completed_at = EXCLUDED.completed_at, counts = EXCLUDED.counts`,
+		c.RequestID, now, raw); err != nil {
+		return Receipt{}, err
+	}
+	return Receipt{RequestID: c.RequestID, CompletedAt: now, Counts: counts}, nil
 }
 
 type querier interface {
@@ -227,8 +294,11 @@ func (s *Service) completed(ctx context.Context, q querier, id uuid.UUID) (Recei
 	if err != nil {
 		return Receipt{}, false, err
 	}
-	counts := map[string]int64{}
-	if err := json.Unmarshal(raw, &counts); err != nil {
+	counts, err := readCounts(raw)
+	if err != nil {
+		return Receipt{}, false, err
+	}
+	if err := completeCounts(counts); err != nil {
 		return Receipt{}, false, err
 	}
 	return Receipt{RequestID: id, CompletedAt: at.UTC(), Counts: counts}, true, nil
@@ -245,7 +315,7 @@ func progress(ctx context.Context, tx pgx.Tx, id uuid.UUID) (map[string]int64, e
 	if err != nil {
 		return nil, err
 	}
-	return counts, json.Unmarshal(raw, &counts)
+	return readCounts(raw)
 }
 
 // blocked asks core whether it is erasing sub (a deletion request is open)
@@ -266,7 +336,7 @@ func (s *Service) blocked(ctx context.Context, sub string, deadline time.Time) e
 	actx, cancel := context.WithDeadline(ctx, earliest(time.Now().Add(askTimeout), deadline))
 	defer cancel()
 	answers, err := s.core.Resolve(actx, []string{sub})
-	if err != nil || len(answers) != 1 {
+	if err != nil || len(answers) != 1 || answers[0].Sub != sub {
 		return ErrSubjectUnverifiable
 	}
 	if m := answers[0]; m.Found && !m.Erasing {
@@ -291,15 +361,9 @@ func (s *Service) eraseDrafts(ctx context.Context, c Command) error {
 		return err
 	}
 	// A time budget: the wall clock's, not the records' (s.now).
-	done, err := s.drafts.EraseDrafts(ctx, c.Subject, owned, c.Deadline.Add(-txReserve))
-	if done.Deleted > 0 || done.Forgotten > 0 {
-		if err := s.keep(ctx, c.RequestID, map[string]int64{
-			"drafts_deleted_from_mailbox": int64(done.Deleted),
-			"drafts_forgotten":            int64(done.Forgotten),
-		}); err != nil {
-			return err
-		}
-	}
+	_, err = s.drafts.EraseDraftsWithProgress(ctx, c.Subject, owned, c.Deadline.Add(-txReserve), func(ctx context.Context, tx pgx.Tx, done send.ErasedDrafts) error {
+		return keep(ctx, tx, c.RequestID, done)
+	})
 	switch {
 	case err == nil:
 		return nil
@@ -311,28 +375,30 @@ func (s *Service) eraseDrafts(ctx context.Context, c Command) error {
 	return err
 }
 
-// keep adds counts to the unfinished receipt of id.
-func (s *Service) keep(ctx context.Context, id uuid.UUID, add map[string]int64) error {
-	// What was deleted from info@ is counted even when the caller has gone.
-	ctx = context.WithoutCancel(ctx)
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO account_erasure_receipts (request_id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
-			return err
-		}
-		counts, err := progress(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		for k, v := range add {
-			counts[k] += v
-		}
-		raw, err := json.Marshal(counts)
-		if err != nil {
-			return err
-		}
-		_, err = tx.Exec(ctx, `UPDATE account_erasure_receipts SET counts = $2 WHERE request_id = $1 AND completed_at IS NULL`, id, raw)
+// keep is part of the transaction that removes one local draft. A failed
+// count therefore cannot turn a lost draft into an uncounted completion.
+func keep(ctx context.Context, tx pgx.Tx, id uuid.UUID, done send.ErasedDrafts) error {
+	if _, err := tx.Exec(ctx, `INSERT INTO account_erasure_receipts (request_id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
 		return err
-	})
+	}
+	counts, err := progress(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	counts["drafts_deleted_from_mailbox"] += int64(done.Deleted)
+	counts["drafts_forgotten"] += int64(done.Forgotten)
+	raw, err := json.Marshal(counts)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE account_erasure_receipts SET counts = $2 WHERE request_id = $1 AND completed_at IS NULL`, id, raw)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrInProgress
+	}
+	return nil
 }
 
 // EraseTx takes sub out of SkyMail's rows in tx at now (everything but the

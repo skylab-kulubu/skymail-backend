@@ -300,3 +300,37 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 		t.Fatalf("the redirect was followed %d times", elsewhere)
 	}
 }
+
+func TestResolveRequiresExplicitFound(t *testing.T) {
+	const sub = "5f7c2a8e-0000-4000-8000-000000000001"
+	for _, tc := range []struct {
+		fields string
+		ok     bool
+	}{
+		{``, false},
+		{`,"found":null`, false},
+		{`,"found":true,"found":false`, false},
+		{`,"Found":false`, false},
+		{`,"found":true,"erasing":true,"member":true`, false},
+		{`,"found":true,"erasing":true,"enabled":true`, false},
+		{`,"found":false,"firstName":"bad"`, false},
+		{`,"found":false,"sub":"bad"`, false},
+		{`,"found":true,"erasing":false,"erasing":true`, false},
+		{`,"found":false,"enabled":true`, false},
+		{`,"found":false`, true},
+		{`,"found":true,"erasing":true`, true},
+		{`,"found":true,"enabled":true`, true},
+	} {
+		raw := `{"results":[{"sub":"` + sub + `"` + tc.fields + `}]}`
+		answer, err := readResolved(strings.NewReader(raw), []string{sub})
+		if (err == nil) != tc.ok || err != nil && strings.Contains(err.Error(), sub) {
+			t.Fatal("unexpected member resolution")
+		}
+		if tc.ok && (len(answer) != 1 || answer[0].Found != strings.Contains(tc.fields, `"found":true`) || answer[0].Erasing != strings.Contains(tc.fields, `"erasing":true`)) {
+			t.Fatal("lost member status")
+		}
+		if _, err := readResolved(strings.NewReader(raw+" {}"), []string{sub}); err == nil {
+			t.Fatal("trailing data accepted")
+		}
+	}
+}
