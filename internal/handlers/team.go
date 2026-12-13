@@ -172,7 +172,7 @@ func (h *Mail) TeamCounts(c fiber.Ctx) error { return h.Counts(c) }
 // TeamSetState godoc
 //
 //	@Summary		Change the team's state of a message
-//	@Description	read, unread, star, unstar, archive, unarchive, trash, restore, as POST /v1/me/messages/{id}/{action}, but the state is the team's: one for all of YK (SPEC §6.4, as Outlook's shared mailbox and Front's team inbox), who changed it last kept. info@'s own state in Exchange never changes. Trashing is written to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage (DK: 403).
+//	@Description	read, unread, star, unstar, archive, unarchive, trash, restore, as POST /v1/me/messages/{id}/{action}, but the state is the team's: one for all of YK (as Outlook's shared mailbox and Front's team inbox), who changed it last kept. info@'s own state in Exchange never changes. Trashing is written to the audit log (mail.team_trashed: who, when, which message). Needs skymail:manage (DK: 403).
 //	@Tags			Team
 //	@Produce		json
 //	@Security		BearerAuth
@@ -205,7 +205,7 @@ func (h *Mail) TeamBatch(c fiber.Ctx) error { return h.Batch(c) }
 // TeamEmptyTrash godoc
 //
 //	@Summary		Empty the team's trash
-//	@Description	Hides every message in the team's trash from the team's view for good, for all of YK (SPEC §6.4): it stays in info@ and in every other view. DK still sees it in the team's trash, marked hidden. Written to the audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.
+//	@Description	Hides every message in the team's trash from the team's view for good, for all of YK: it stays in info@ and in every other view. DK still sees it in the team's trash, marked hidden. Written to the audit log (mail.team_trash_emptied, with the messages). Needs skymail:manage.
 //	@Tags			Team
 //	@Produce		json
 //	@Security		BearerAuth
@@ -250,7 +250,7 @@ func readAssign(c fiber.Ctx) ([]string, error) {
 // Assign godoc
 //
 //	@Summary		Give a message of the team's to people
-//	@Description	Gives the message to the owners of one or more active club addresses (SPEC §8): it is in their "Benim postalarım" from now on (via assigned, unless they saw it already), a reply to it reaches them too, and the team sees "Atanan: <address>" (assigned_to) and finds it under assigned instead of open. Giving it again to someone who has it changes nothing. All or nothing: an address that is not an active club address (none, pending, released) is 409 mail.assignee_not_active (params.address). Each new assignment is written to the audit log (mail.assigned: who, when, which message, to whom). A message the team does not see: 404. Needs skymail:manage (DK: 403).
+//	@Description	Gives the message to the owners of one or more active club addresses: it is in their "Benim postalarım" from now on (via assigned, unless they saw it already), a reply to it reaches them too, and the team sees "Atanan: <address>" (assigned_to) and finds it under assigned instead of open. Giving it again to someone who has it changes nothing. All or nothing: an address that is not an active club address (none, pending, released) is 409 mail.assignee_not_active (params.address). Each new assignment is written to the audit log (mail.assigned: who, when, which message, to whom). A message the team does not see: 404. Needs skymail:manage (DK: 403).
 //	@Tags			Team
 //	@Accept			json
 //	@Produce		json
@@ -331,7 +331,7 @@ type ReassignRequest struct {
 // Reassign godoc
 //
 //	@Summary		Give a leaver's mail to a successor
-//	@Description	Gives every message of the leaver's "Benim postalarım" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment (SPEC §8, §10): the successor reads them in their own "Benim postalarım" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:<id>: the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses; with skymail:addresses alone (ADMIN, who reads no mail) the successor is never the caller (403 mail.reassign_to_self).
+//	@Description	Gives every message of the leaver's "Benim postalarım" (but what they hid by emptying their trash) to the successor's active address, as the assignments of one reassignment: the successor reads them in their own "Benim postalarım" (via assigned). The leaver must have had a club address (404 mail.person_not_found) and have none pending or active now (409 mail.person_still_active: their mail is still theirs; release the address first); the successor must have an active one (409 mail.assignee_not_active). The leaver's view stays (DK still reads it). Answers the reassignment's id (POST /v1/team/reassign/{id}/revoke takes it back) and how many messages it gave. Written to the audit log, one line (mail.reassigned, target reassignment:<id>: the leaver, the successor, the messages). Needs skymail:manage or skymail:addresses; with skymail:addresses alone (ADMIN, who reads no mail) the successor is never the caller (403 mail.reassign_to_self).
 //	@Tags			Team
 //	@Accept			json
 //	@Produce		json

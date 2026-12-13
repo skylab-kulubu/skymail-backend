@@ -11,7 +11,7 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 )
 
-// The two transitions the person is told of (ticket 35; Yusuf, 2026-12-03):
+// The two transitions the person is told of (ticket 35):
 // the address became theirs (active: added to their account, they may sign
 // in with it) and it was let go (released: taken off their account).
 const (
@@ -107,7 +107,7 @@ func confirmedOff(ctx context.Context, tx pgx.Tx, address string, now time.Time)
 }
 
 // releaseDrafts is the one place the decision on a released owner's drafts
-// lives (ticket 35, the default of 2026-12-04 until Yusuf decides): they are
+// lives (ticket 35, the default until decided otherwise): they are
 // kept. A draft is the person's (drafts.owner_sub), not the address's: while
 // the person has no active address they see none of them (every /v1/me
 // route needs one) and can send none; when the person is given any address

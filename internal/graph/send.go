@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// Sending from info@ (SPEC §7.1, ADR-0100 decision 7): a JSON draft with an
+// Sending from info@ (ADR 0100): a JSON draft with an
 // explicit from and SkyMail's send UUID, its attachments, then send. No
 // MIME: Graph writes the headers from the JSON.
 //

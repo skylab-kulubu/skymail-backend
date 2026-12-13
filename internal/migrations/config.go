@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 // Package migrations applies the schema version bundled with the application
-// (skynotify-backend's runner, without its legacy baseline: SkyMail's database
-// starts empty).
+// (skykit-go's pgmigrate, as skynotify-backend does, without its legacy
+// baseline: SkyMail's database starts empty).
 package migrations
 
 import (

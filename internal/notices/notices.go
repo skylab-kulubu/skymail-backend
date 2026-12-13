@@ -1,6 +1,6 @@
 // Package notices tells a person, through SkyNotify, that their club
 // address was added to their account (it became active) or taken off it
-// (released): ticket 35, Yusuf's decision of 2026-12-03. The transition
+// (released): ticket 35. The transition
 // queues the notice in its own transaction (address_notices); the worker
 // sends it with skymail-service's token as a Notification (skynotify-backend
 // docs/notifications.md: POST /v1/notifications, skynotify:notifications:send)

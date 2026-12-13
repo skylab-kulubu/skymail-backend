@@ -1,7 +1,9 @@
 package migrations_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -9,6 +11,8 @@ import (
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/jackc/pgx/v5"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	dbmigrations "github.com/skylab-kulubu/skymail-backend/db/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
@@ -49,6 +53,67 @@ func TestRunRefusesADatabaseThatIsNotSkyMails(t *testing.T) {
 	_, err := migrations.Run(context.Background(), db.URL)
 	if err == nil || !strings.Contains(err.Error(), "not SkyMail's") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// newerImage is a release after this build: it applied a migration this
+// build does not embed (expand-contract, so this build still works on it).
+func newerImage(t *testing.T, db testpostgres.Database, dirty bool) (latest, newer uint) {
+	t.Helper()
+	ctx := context.Background()
+	latest, err := migrations.Run(ctx, db.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer = latest + 1
+	if _, err := db.Pool.Exec(ctx, `CREATE TABLE newer_image (id int)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Pool.Exec(ctx, `UPDATE schema_migrations SET version = $1, dirty = $2`, int64(newer), dirty); err != nil {
+		t.Fatal(err)
+	}
+	return latest, newer
+}
+
+// The rollback: the image before a release with a migration starts with
+// DATABASE_MIGRATIONS_MODE=apply on the schema the release left. It applies
+// nothing, leaves the version and says so in a line a machine reads.
+func TestRunStartsAnOlderImageOnANewerSchema(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	latest, newer := newerImage(t, db, false)
+	var logs bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(&logs)
+	t.Cleanup(func() { log.Logger = previous })
+
+	version, err := migrations.Run(context.Background(), db.URL)
+	if err != nil || version != newer {
+		t.Fatalf("Run = %d %v, want %d", version, err, newer)
+	}
+	var line map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &line); err != nil {
+		t.Fatalf("log %q: %v", logs.String(), err)
+	}
+	message, _ := line[zerolog.MessageFieldName].(string)
+	if line[zerolog.LevelFieldName] != "warn" || line["version"] != float64(newer) || line["embedded_version"] != float64(latest) ||
+		!strings.Contains(message, "newer than this build") {
+		t.Fatalf("log line %q", logs.String())
+	}
+	var stored int64
+	var dirty bool
+	if err := db.Pool.QueryRow(context.Background(), `SELECT version, dirty FROM schema_migrations`).Scan(&stored, &dirty); err != nil ||
+		uint(stored) != newer || dirty {
+		t.Fatalf("schema_migrations %d dirty=%v %v", stored, dirty, err)
+	}
+}
+
+// A newer migration that failed (its version left dirty) still stops the
+// older image: it needs a person.
+func TestRunRefusesAnOlderImageOnADirtyNewerSchema(t *testing.T) {
+	db := testpostgres.StartDatabase(t)
+	newerImage(t, db, true)
+	if _, err := migrations.Run(context.Background(), db.URL); err == nil || !strings.Contains(err.Error(), "dirty") {
+		t.Fatalf("err = %v, want the dirty refusal", err)
 	}
 }
 

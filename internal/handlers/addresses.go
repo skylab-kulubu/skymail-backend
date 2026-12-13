@@ -434,7 +434,7 @@ func (h *Addresses) Release(c fiber.Ctx) error {
 // RequestRemoval godoc
 //
 //	@Summary		Ask for the alias to be taken off Exchange
-//	@Description	For a released or available address (optional; SPEC §5): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.
+//	@Description	For a released or available address (optional): the exchange plan lists it for removal until confirm-removed; with EXCHANGE_ALIAS_MODE=auto the Exchange worker takes the alias off and its result makes the address removed. Asking again changes nothing. Release an active address first. Written to the audit log. Needs skymail:manage or skymail:addresses.
 //	@Tags			Addresses
 //	@Produce		json
 //	@Security		BearerAuth

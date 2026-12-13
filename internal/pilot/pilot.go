@@ -1,6 +1,6 @@
 // Package pilot is SkyMail's pilot gate (hub ticket 26, the opening): while
 // SKYMAIL_PILOT_SUBS lists Keycloak subjects, /v1 answers only them, so the
-// reader can be turned on for a few people (Yusuf and one YK member) before
+// reader can be turned on for a few people (an administrator and one YK member) before
 // the whole of YK. It comes after the token's check and the account access
 // gate, and on top of the roles: a listed person still needs the role or
 // the address a route asks for. Unset (the default), nobody is refused.

@@ -187,7 +187,7 @@ flowchart LR
 
 | Katman | Teknoloji |
 |---|---|
-| Dil | Go 1.27 (`go.mod`: `go 1.27.0`, `toolchain go1.27.4`; imaj `golang:1.27.4-alpine` ile derlenir, `alpine` üstünde koşar) |
+| Dil | Go 1.27 (`go.mod`: `go 1.27.0`, `toolchain go1.27.5`; imaj `golang:1.27.5-alpine3.24` ile derlenir, `alpine` üstünde koşar) |
 | HTTP | Fiber v3.5.0 (fasthttp 1.73.0) |
 | Veritabanı | PostgreSQL 17 (yerel ve CI `postgres:17-alpine`), pgx v5.9.2 |
 | Göçler | golang-migrate v4.19.1; SQL göçleri ikiliye gömülü |
@@ -644,7 +644,7 @@ make run                # http://localhost:3000/docs
 Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` için o realm'den `skymail` istemcisine verilmiş bir token gerekir.
 
 - API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
-- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular.
+- Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular, `skymail-backend migrate` yalnız göçleri uygulayıp çıkar ([Göç işi](#göç-işi)).
 - Ayar ortamdan okunur; çalışma dizininde `.env` varsa ortamda olmayan değerler ondan gelir (`.env` git'e girmez; örnek `.env.example`).
 
 ### Ortam değişkenleri
@@ -652,7 +652,8 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 | Değişken | Zorunlu | Varsayılan | Açıklama |
 |---|---|---|---|
 | `DATABASE_URL` | evet | | PostgreSQL. Production ve sandbox'ta ortak Postgres konteynerinde `skymail` veritabanı, iki login'li rol; Dokploy'da OpenBao referansı. |
-| `DATABASE_MIGRATIONS_MODE` | | `off` | `apply`: gömülü göçler port açılmadan uygulanır (danışma kilidiyle tek süreç). Başka değer başlatmayı durdurur. |
+| `DATABASE_MIGRATIONS_MODE` | | `off` | `apply`: gömülü göçler port açılmadan uygulanır (danışma kilidiyle tek süreç; skykit-go `pgmigrate`). Veritabanı sürümü imajın gömülü en yeni göçünden büyük ve temizse (göçlü yayından eski imaja geri dönüş; göçler genişletme–daraltma) hiçbir göç uygulanmadan açılır ve uyarı yazar (`version`, `embedded_version`). Bu toleransı taşımayan (skykit-go `pgmigrate`'ten önceki) bir imaja dönüşte yine önce `off` yazılır. Kirli sürüm ya da imajda olmayan daha küçük sürüm başlatmayı durdurur. Başka değer başlatmayı durdurur. |
+| `DATABASE_MIGRATIONS_URL` | | `DATABASE_URL` | Yalnız göç işi (`skymail-backend migrate`) okur: şemanın sahibi rolün adresi. Uygulamanın ortamına girmez; yoksa göç işi `DATABASE_URL`'i kullanır. |
 | `KEYCLOAK_REALM_URL` | evet | | Token'ları denetleyen realm, ör. `https://e.yildizskylab.com/realms/e-skylab`. |
 | `KEYCLOAK_CLIENT_ID` | | `skymail` | Rollerin durduğu ve `aud`'un adlandırması gereken istemci. |
 | `SKYMAIL_GRAPH` | evet | | `fake`: bellek içi sahte Graph (sandbox, e2e, yerel). `graph`: Microsoft Graph ve gerçek `info@`, yalnız production. Varsayılanı yok: production yanlışlıkla sahte Graph'la açılmaz. |
@@ -711,8 +712,9 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 - Paket görünürlüğü **public**: Dokploy GHCR'dan anonim çeker.
 - Sandbox kanca sırrı (`DOKPLOY_SANDBOX_DEPLOY_HOOK`) yokken iş akışı imajı iter, dağıtmaz.
 - Arka ucun genel alan adı yok: yalnız Docker ağında, ön yüzün sunucusu çağırır. Traefik'te bu servise yönlendirme açılmaz; `/v1/metrics` jetonsuzdur ve yalnız iç ağ korumasına dayanır.
+- <a id="göç-işi"></a>**Göç işi:** `skymail-backend migrate` aynı imajdan, dağıtımdan önce tek seferlik kapta koşar: gömülü göçleri `DATABASE_MIGRATIONS_URL` (yoksa `DATABASE_URL`) ile uygular ve çıkar. Port açmaz, işçi başlatmaz, başka ayar okumaz; kilit ve bekleme sunucununkiyle aynı (`skymail-backend migrations`, en çok 5 dk), her göç kendi `lock_timeout`'unu taşır; kirli sürüm durdurur. Çıkış 0 (uygulandı ya da yapacak iş yok; eski imajın daha yeni şemadaki koşusu dahil), 1 (göç başarısız), 2 (kullanım ya da ayar). Stdout'un son satırı makinece okunur rapordur: `{"event":"migrations","ok":true,"from":…,"to":…,"latest":…,"applied":[…],"ahead":false,…}`; hatada `"ok":false` ve `"error"`. `from` kilitten önce okunur. Sunucu `DATABASE_MIGRATIONS_MODE=off` ile açılınca şemaya hiç dokunmaz; bu düzende uygulama yalnız okur/yazar rolüyle, göç işi sahip rolüyle koşar (e-skylab ADR-0050 eki). Geçişe dek açılışta `apply` sürer.
 - Dokploy ortamı: `DATABASE_MIGRATIONS_MODE=apply`, `SKYMAIL_GRAPH` (sandbox `fake`, production `graph`), `DATABASE_URL` OpenBao referansı (ADR-0049). Sırlar ortamda OpenBao referansıdır; döndürülen sır yeniden deploy'la gelir (ADR-0050).
-- Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir. Açılış sırası (bilet 26): `dry-run` bir gün → `on` + `SKYMAIL_PILOT_SUBS` (Yusuf ve bir YK üyesi) → `SKYMAIL_PILOT_SUBS` kaldırılır (bütün YK). Geri dönüş `SKYMAIL_READER=off`.
+- Okuyucu: sandbox `SKYMAIL_READER=on` (sahte kutu). Production'da önce `dry-run` (sayaçlarla sınıflamaya bakılır; son 7 günü okur, dizine yazmaz), sonra `on`; ikisi de `GRAPH_*` sertifikasını ister (bilet 09). İşaret kipe göre ayrıdır. `on`'un ilk yoklaması açılıştır, ondan önce gelen posta hiç okunmaz: `on` deneme için açılmaz; açılırsa açılış anı kalır, asıl açılışta `reader_state`'in `on` satırı silinir. Açılış sırası (bilet 26): `dry-run` bir gün → `on` + `SKYMAIL_PILOT_SUBS` (bir yönetici ve bir YK üyesi) → `SKYMAIL_PILOT_SUBS` kaldırılır (bütün YK). Geri dönüş `SKYMAIL_READER=off`.
 - `KEYCLOAK_REALM_URL` token'ların `iss`'iyle aynı genel adres olmalı (`https://e.yildizskylab.com/realms/e-skylab`, sandbox `.../realms/e-skylab-sandbox`); token'ları doğrulayan anahtarlar bu adresin `/protocol/openid-connect/certs`'inden okunur.
 - Stop grace period 30 sn (kapanış 25 sn'de biter).
 
@@ -735,7 +737,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 - Her değişiklik main'e PR'la girer; doğrudan push yok. Zorunlu denetim `gate`; kod sahibi `.github/CODEOWNERS`'ta. PR'lar squash ile birleşir.
 - Dal adları işe göre: `bilet-<no>-<konu>`, `feat/<konu>`, `fix/<konu>`.
-- Commit ve PR başlıkları Türkçe, kısa, bileti anar (ör. "Kutu boyutu: günlük ölçüm, %80 alarmı, YK'ya posta (bilet 20)"). Kod yorumları İngilizce.
+- Commit ve PR başlıkları Conventional Commits önekli, Türkçe ve kısadır; değişikliği düz anlatır (ör. "feat(kutu): günlük boyut ölçümü, %80 dolunca YK'ya posta"). Bilet numarası başlığa yazılmaz; bilet bağlantısı PR gövdesine konur. Kod yorumları İngilizce.
 - skynotify-backend'den kopyalanan ya da uyarlanan dosyanın başındaki kaynak commit ve telif satırı korunur; yeni kopyada `THIRD_PARTY_NOTICES.md`'ye eklenir.
 - API açıklaması değişince `make docs`; yeni ayar `.env.example`'a ve bu README'nin ortam değişkenleri tablosuna yazılır.
 
@@ -751,7 +753,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## Exchange işçisi (`skymail-exchange-worker`, bilet 10)
 
-Kulüp adreslerini `info@`'ya takma ad olarak ekleyen ve kaldıran ayrı küçük hizmet (e-skylab ADR 0104; Yusuf kararı 2026-12-04). Aynı depodan ikinci imaj: `exchange-worker/Dockerfile` → `ghcr.io/skylab-kulubu/skymail-exchange-worker`. Veritabanı ve Graph'a erişmez; Exchange yetkili sertifika yalnız bu süreçte durur. SkyMail'den yalnız canlı bir komutun kaydını okur.
+Kulüp adreslerini `info@`'ya takma ad olarak ekleyen ve kaldıran ayrı küçük hizmet; komutlar RabbitMQ'dan en az yetkiyle çalışan bu işçiye gider ([ADR 0104](https://github.com/skylab-kulubu/e-skylab/blob/main/docs/adr/0104-skymail-alias-commands-go-to-an-exchange-worker-over-rabbitmq-as-claim-checks-with-least-privilege.md)). Aynı depodan ikinci imaj: `exchange-worker/Dockerfile` → `ghcr.io/skylab-kulubu/skymail-exchange-worker`. Veritabanı ve Graph'a erişmez; Exchange yetkili sertifika yalnız bu süreçte durur. SkyMail'den yalnız canlı bir komutun kaydını okur.
 
 - **Akış:** arka ucun komutunu `skymail.exchange` kuyruğundan okur (prefetch 1, elle ack), komutun kaydını SkyMail'den okur, Exchange Online'da `info@`'ya uygular (yalnız `Set-Mailbox -Identity <info@> -EmailAddresses @{Add|Remove}`; rolde `Get-Mailbox` yok, işçi kutuyu hiç okumaz), sonucu `skymail.events`'e yayımlar (publisher confirms + mandatory, ayrı yayın bağlantısı); komut ancak sonuç onaylanınca ack'lenir. Sözleşme `internal/exchangecmd` (arka uçla ortak) ve `exchange-worker/asyncapi.json`: CloudEvents ikili kip, sonuç kimliği UUIDv5(`ae25264f-78ee-5112-8e2a-792d7b245dfb`, komut kimliği). Hiçbir mesajda adres yok.
 - **Claim check (ADR 0104):** komutun verisi yalnız `version` ve `expires_at`; adres, işlem ve sürüm komutun kaydındadır: `GET /v1/exchange-commands/{id}` (`id` = `cloudEvents_id`). İşçi kendi Keycloak istemcisiyle (`skymail-exchange-worker`, client credentials) gider; uç uygulama izniyle korunur (ADR 0101): `azp` = `client_id` = `skymail-exchange-worker`, `resource_access.skymail.roles` ∋ `skymail:exchange`, kişinin token'ı reddedilir. Kayıt yalnız komut canlıyken (`pending` ya da `published`, süresi geçmemiş) döner: `410` (geri alındı, süresi geçti, cevaplandı) → hiçbir şey uygulanmaz, sonuç yok, ack (`outcome="stale"`); `404` (SkyMail tanımıyor) → sonuçsuz DLQ (`unknown_command`). Kayıt komutun kendisi değilse (başka işlem ya da sürüm) `rejected`, adres kulüp adresi değilse `invalid_alias`. API'nin `401`/`403`/`429`/`5xx`'i ve erişilemezliği geçicidir (`api_unauthorized`, `api_forbidden`, `api_unavailable`); kayıt bir kez okunur, Exchange'in geçici hatasında yeniden okunmaz.

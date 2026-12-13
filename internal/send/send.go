@@ -1,5 +1,5 @@
 // Package send sends a person's new message from info@ as their club
-// address (SPEC §7.1, ADR-0100 decision 7, ticket 15): a JSON draft with
+// address (ADR 0100, ticket 15): a JSON draft with
 // an explicit from and SkyMail's send UUID, its attachments, then send,
 // through Graph. No MIME.
 //

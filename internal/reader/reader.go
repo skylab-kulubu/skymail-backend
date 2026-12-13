@@ -134,7 +134,7 @@ func (c *Counts) classified(r Result) {
 // process holding it skips this poll. It reads from Overlap before the
 // watermark (the first poll: the last ReconcileWindow), then, once a night,
 // the last ReconcileWindow again. On, it reads nothing received before its
-// opening: its first poll, kept across restarts (Yusuf, 2026-12-03: info@'s
+// opening: its first poll, kept across restarts (info@'s
 // past stays out of the index).
 func (r *Reader) Poll(ctx context.Context) error {
 	var counts Counts
