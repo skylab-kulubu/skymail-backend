@@ -1,6 +1,6 @@
 name: Migrations
 
-# Every migration is checked before it reaches production (ADR 0105, CI-2): the migrations already in
+# Every migration is checked before it reaches production (ADR 0105): the migrations already in
 # production stay byte for byte, a migration merged into main is never changed or deleted, a new
 # migration is numbered after production's last one and passes squawk (lock rules; a deliberate
 # exception is a squawk-ignore comment with its reason on the same line), and its optional

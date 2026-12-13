@@ -1,8 +1,8 @@
 // Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/bouncereader/config.go dosyasından uyarlanmıştır.
 // Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
-// Package reader reads the info@ mailbox into SkyMail's index (SPEC §6.1–6.3,
-// ADR-0100 decision 5–6): every minute it lists the whole mailbox's messages
+// Package reader reads the info@ mailbox into SkyMail's index (ADR 0100):
+// every minute it lists the whole mailbox's messages
 // received since its watermark (less 15 minutes, so a window overlaps the
 // last), oldest first, through Graph; drafts and the Outbox are passed
 // over, an item read before is not indexed again, and a new one is

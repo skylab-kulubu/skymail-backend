@@ -26,7 +26,7 @@ var accessActions = []string{
 // MailAccess godoc
 //
 //	@Summary		DK's reading of others' mail
-//	@Description	The audit log's lines of DK reading someone else's mail (SPEC §4: who, when, which message), newest first: an address holder's "Benim postalarım" (box person, whose in person_sub) or "info@ / Sahipsiz" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names ("Ad Soyad") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).
+//	@Description	The audit log's lines of DK reading someone else's mail (who, when, which message), newest first: an address holder's "Benim postalarım" (box person, whose in person_sub) or "info@ / Sahipsiz" (box team). Each line is one conversation, message, attachment, remote image or draft opened (its id), or one list or search (details: the folder, the page, the filters and the text searched for), with who read it and when. Names ("Ad Soyad") from core, left out when core gives none. Never the mail's content; a person's own reading and YK's of the team box are not logged. Pages of page_size (1–100, default 50); has_more says a next page follows. Needs skymail:manage (YK) or skymail:read (DK).
 //	@Tags			Audit
 //	@Produce		json
 //	@Security		BearerAuth

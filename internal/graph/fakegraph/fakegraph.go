@@ -1,6 +1,6 @@
 // Package fakegraph is an in-memory info@ mailbox that answers Microsoft
-// Graph's mail API as SkyMail uses it (SKYMAIL_GRAPH=fake; SPEC §3.5,
-// ADR-0100 decision 10). The sandbox and every test run against it; the real
+// Graph's mail API as SkyMail uses it (SKYMAIL_GRAPH=fake;
+// ADR 0100). The sandbox and every test run against it; the real
 // mailbox is production's alone.
 //
 // It speaks HTTP through an in-process transport (Client), so the real

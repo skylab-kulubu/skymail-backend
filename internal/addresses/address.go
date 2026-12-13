@@ -1,5 +1,5 @@
 // Package addresses keeps who uses which club address: ad.soyad@yildizskylab.com,
-// an alias of the info@ mailbox in Exchange (SPEC §5, ADR-0100 decision 3).
+// an alias of the info@ mailbox in Exchange (ADR 0100).
 package addresses
 
 import (
@@ -56,7 +56,7 @@ func QuarantineEnd(t time.Time) time.Time {
 const maxLocalPart = 64
 
 // Reserved are the club's function names, and the mailboxes the tenant has
-// (bildirim, kvkk): never a person's address (SPEC §5, ADR-0100 decision 2).
+// (bildirim, kvkk): never a person's address (ADR 0100).
 var Reserved = []string{
 	"info", "admin", "administrator", "postmaster", "abuse", "hostmaster", "webmaster",
 	"noreply", "no-reply", "security", "hesap", "bilgi", "skylab", "duyuru", "yk", "dk",

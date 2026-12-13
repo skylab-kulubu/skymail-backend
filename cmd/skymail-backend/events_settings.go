@@ -7,7 +7,7 @@ import (
 	"github.com/skylab-kulubu/skykit-go/events"
 )
 
-// SkyMail's side of the broker (ADR-0071 and its 2026-12-04 addendum,
+// SkyMail's side of the broker (ADR 0071,
 // docs/core-events.md): the consumer of skymail.core is skykit-go's events
 // package; what is SkyMail's is the switch, the connections' name and its
 // retry exchange.

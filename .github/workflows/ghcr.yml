@@ -13,7 +13,7 @@ name: GHCR
 # The Exchange worker (exchange-worker/Dockerfile, ghcr.io/skylab-kulubu/skymail-exchange-worker)
 # is a second image of the same tree, built, promoted and released the same way. It is linux/amd64
 # only for now: its Dockerfile downloads PowerShell's linux-x64 release, checked against one
-# SHA-256 (ADR 0103, deviation in the appendix).
+# SHA-256. ADR 0103 wants every image for amd64 and arm64; this one is a recorded exception.
 on:
   push:
     branches: [main, production]
@@ -33,7 +33,7 @@ jobs:
       actions: read
       security-events: write
       # The shared workflow attests the pushed image (GitHub artifact attestation) and production's
-      # promote verifies it before moving the tag (ADR 0105 G24; e-skylab v3.0.0).
+      # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
     uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
@@ -52,7 +52,7 @@ jobs:
       actions: read
       security-events: write
       # The shared workflow attests the pushed image (GitHub artifact attestation) and production's
-      # promote verifies it before moving the tag (ADR 0105 G24; e-skylab v3.0.0).
+      # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
     uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
