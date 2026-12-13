@@ -2,7 +2,7 @@ module github.com/skylab-kulubu/skymail-backend
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool github.com/swaggo/swag/v2/cmd/swag
 
@@ -22,7 +22,7 @@ require (
 	github.com/swaggo/swag/v2 v2.0.0-rc6
 	github.com/valyala/fasthttp v1.78.0
 	github.com/yokeTH/gofiber-scalar/scalar/v3 v3.1.14
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 )
 
@@ -80,7 +80,7 @@ require (
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/tools v0.52.1-0.20261106145633-d407941a339a // indirect
