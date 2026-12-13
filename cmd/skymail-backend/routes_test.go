@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"time"
@@ -338,5 +339,49 @@ func TestBodyLimitsByRoute(t *testing.T) {
 	}
 	if status, body := wire("/v1/me/messages", chunked, bytes.Repeat([]byte("a"), handlers.MaxSendRequest+1)); status != 413 {
 		t.Errorf("a chunked message over the limit: %d %s", status, body)
+	}
+}
+
+// A value read from the request and kept past the handler stays the
+// request's own: the next request on the same connection reuses Fiber's
+// buffers, and without Immutable the first client's address would turn into
+// the second's.
+func TestKeptRequestValuesSurviveTheNextRequest(t *testing.T) {
+	app, _ := testApp(&fakeDB{})
+	var mu sync.Mutex
+	var kept []string
+	app.Get("/kept-ip", func(c fiber.Ctx) error {
+		mu.Lock()
+		kept = append(kept, c.IP())
+		mu.Unlock()
+		return c.SendStatus(fiber.StatusNoContent)
+	})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true}) }()
+	t.Cleanup(func() { _ = app.Shutdown() })
+
+	// One connection, so both requests go through the same buffers.
+	client := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 1}}
+	for _, address := range []string{"203.0.113.7", "198.51.10.7"} {
+		request, err := http.NewRequest(fiber.MethodGet, "http://"+listener.Addr().String()+"/kept-ip", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set(fiber.HeaderXForwardedFor, address)
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		_ = response.Body.Close()
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(kept) != 2 || kept[0] != "203.0.113.7" || kept[1] != "198.51.10.7" {
+		t.Fatalf("kept addresses = %q, want [203.0.113.7 198.51.10.7]", kept)
 	}
 }
