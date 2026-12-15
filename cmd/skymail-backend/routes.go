@@ -111,6 +111,14 @@ func newApp(deps appDeps) *fiber.App {
 		TrustProxyConfig:   fiber.TrustProxyConfig{Proxies: deps.TrustedProxies},
 		ProxyHeader:        fiber.HeaderXForwardedFor,
 		EnableIPValidation: true,
+		// Fiber c.IP(), c.Params(), c.Query(), c.Get() ve c.Body() değerlerini
+		// isteğin kendi baytlarından verir; aynı bağlantıdaki sonraki istek bu
+		// baytların üzerine yazar. İşleyici bittikten sonra saklanan bir değer
+		// (bir haritadaki anahtar gibi) böylece başka bir isteğin verisine
+		// dönüşür. Immutable açıkken Fiber bu değerleri kopyalayarak verir.
+		// Ekli ileti yollarında bu, gövdenin (en çok MaxSendRequest) işleyici
+		// süresince bir kopyası daha demektir.
+		Immutable: true,
 	})
 	app.Server().HeaderReceived = bodyLimits(largeBodies)
 	// First, before recover, so a recovered panic's 500 is logged and
