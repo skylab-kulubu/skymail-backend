@@ -944,9 +944,9 @@ func TestSending(t *testing.T) {
 		if !strings.Contains(m.String(), `skymail_reader_send_checks_total{mode="on",result="from_mismatch"} 1`) {
 			t.Fatalf("metrics:\n%s", m.String())
 		}
-		metrics := f.request("GET", "/v1/metrics", "", nil, nil)
-		if !strings.Contains(metrics.body, `skymail_send_total{result="sent"}`) || !strings.Contains(metrics.body, "skymail_reader_send_checks_total") {
-			t.Fatalf("/v1/metrics:\n%s", metrics.body)
+		_, metrics := scrape(f.t, f.app)
+		if !strings.Contains(metrics, `skymail_send_total{result="sent"}`) || !strings.Contains(metrics, "skymail_reader_send_checks_total") {
+			t.Fatalf("/v1/metrics:\n%s", metrics)
 		}
 	})
 
@@ -1113,7 +1113,7 @@ func TestSending(t *testing.T) {
 			!strings.Contains(f.logs.String(), `"event":"send_mailbox_limited","limit":"messages_per_minute"`) {
 			t.Fatalf("%d warnings:\n%s", n, f.logs.String())
 		}
-		metrics := f.request("GET", "/v1/metrics", "", nil, nil).body
+		_, metrics := scrape(f.t, f.app)
 		for _, line := range []string{
 			`skymail_send_mailbox_limited_total{limit="messages_per_minute"} 2`,
 			`skymail_send_mailbox_near_limit_total{limit="messages_per_minute"} 1`,

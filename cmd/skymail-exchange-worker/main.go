@@ -107,7 +107,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		exchangeworker.Options{Logf: logging.Logf, LogContext: logging.LogfContext})
 
 	server := exchangeworker.NewServer(metrics)
-	listener, err := net.Listen("tcp", ":"+strconv.Itoa(cfg.Port))
+	listener, err := net.Listen("tcp", listenAddress(cfg.Port))
 	if err != nil {
 		return fmt.Errorf("listen on %d: %w", cfg.Port, err)
 	}
@@ -140,6 +140,13 @@ func run(ctx context.Context, getenv func(string) string) error {
 	_ = httpServer.Shutdown(shutdown)
 	log.Info().Msg("shutdown: done")
 	return nil
+}
+
+// listenAddress is where /healthz and /metrics listen: the container's
+// loopback alone. The health check and every reader run inside the
+// container; nothing on the network needs them.
+func listenAddress(port int) string {
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 }
 
 // healthcheck exits 0 when the worker on EXCHANGE_WORKER_PORT (3001 unset)
