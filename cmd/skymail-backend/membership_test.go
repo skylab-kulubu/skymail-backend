@@ -296,7 +296,7 @@ func TestTheAddressListSaysHowFarTheAccountIs(t *testing.T) {
 		!strings.Contains(body, `"account_sync":null`) {
 		t.Fatalf("confirm: %d %s", status, body)
 	}
-	status, body := c.do("GET", "/v1/metrics", "", "")
+	status, body := scrape(c.t, c.app)
 	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_mode{mode="off"} 1`) || !strings.Contains(body, "skymail_club_email_sync_pending 1\n") ||
 		strings.Contains(body, "skymail_club_email_sync_oldest_pending_seconds") {
 		t.Fatalf("metrics off: %d %s", status, body)
@@ -318,7 +318,7 @@ func TestTheAddressListSaysHowFarTheAccountIs(t *testing.T) {
 	if status, body := c.do("GET", "/v1/me/address", subPlain, ""); status != 200 || !strings.Contains(body, `"account_sync":{"state":"failed","error_class":null}`) {
 		t.Fatalf("mine: %d %s", status, body)
 	}
-	status, body = c.do("GET", "/v1/metrics", "", "")
+	status, body = scrape(c.t, c.app)
 	if status != 200 || !strings.Contains(body, `skymail_club_email_sync_failing{class="address_taken"} 1`) || strings.Contains(body, addr) {
 		t.Fatalf("metrics: %d %s", status, body)
 	}
