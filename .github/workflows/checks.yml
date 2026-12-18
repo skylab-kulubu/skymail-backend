@@ -259,13 +259,27 @@ jobs:
           tags: skymail-exchange-worker:check
           platforms: linux/amd64
           cache-from: type=gha,scope=exchange-worker
+      # The image's HIGH and CRITICAL vulnerabilities that have a fix, in the
+      # log; it reports, it never fails (as ghcr.yml's and tarama.yml's scans).
+      - name: Trivy (exchange worker)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: skymail-exchange-worker:check
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "0"
       # The image's pwsh loads the pinned module, and the worker answers
       # its subcommands (no broker, no Exchange).
       - name: exchange worker image
         run: |
           set -euo pipefail
           docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
-            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.10') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.11') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+          # The .NET runtime, and which copy of the libraries both PowerShell
+          # and the module carry is loaded once the module is.
+          docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
+            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; [System.Runtime.InteropServices.RuntimeInformation]::FrameworkDescription; foreach (\$n in 'System.Text.Json', 'Microsoft.Bcl.Cryptography') { try { \$a = [System.Reflection.Assembly]::Load(\$n); '{0} {1} {2}' -f \$n, [System.Diagnostics.FileVersionInfo]::GetVersionInfo(\$a.Location).ProductVersion, \$a.Location } catch { \"\$n not loadable\" } }; [System.AppDomain]::CurrentDomain.GetAssemblies() | Where-Object { \$_.GetName().Name -in 'System.Text.Json', 'Microsoft.Bcl.Cryptography' } | ForEach-Object { 'loaded ' + \$_.Location }"
           # The package managers the image carries come with the pinned
           # PowerShell alone (under $PSHOME), as the exchange module does:
           # nothing installed from elsewhere. Their versions go to the log.
