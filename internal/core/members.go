@@ -124,30 +124,36 @@ func (c *Client) Resolve(ctx context.Context, subs []string) ([]Member, error) {
 }
 
 // Only an explicit found:false is evidence of an unknown account. A missing
-// or null flag must never authorize erasure through a bool's zero value.
+// or null flag must never authorize erasure through a bool's zero value. A
+// field core adds later is left alone: it must not stop the hourly check, the
+// names or an erasure.
 func readResolved(body io.Reader, subs []string) ([]Member, error) {
 	raw, err := io.ReadAll(io.LimitReader(body, maxAnswer+1))
 	if err != nil || len(raw) > maxAnswer {
 		return nil, errors.New("members resolve: incomplete answer")
 	}
-	root, ok := strictjson.Object(raw, []string{"results"})
+	root, ok := strictjson.Open(raw, []string{"results"})
 	var rows []json.RawMessage
 	if !ok || json.Unmarshal(root["results"], &rows) != nil || len(rows) != len(subs) {
 		return nil, errors.New("members resolve: core did not answer about everyone asked about")
 	}
 	results := make([]Member, len(subs))
 	for i, row := range rows {
-		fields, ok := strictjson.Object(row, []string{"sub", "found"}, "member", "yk", "enabled", "erasing", "firstName", "lastName")
+		fields, ok := strictjson.Open(row, []string{"sub", "found"})
 		var m Member
 		if !ok || string(fields["found"]) == "null" || json.Unmarshal(row, &m) != nil || m.Sub != subs[i] {
 			return nil, errors.New("members resolve: core did not confirm account status")
 		}
-		for _, value := range fields {
-			if string(value) == "null" {
-				return nil, errors.New("members resolve: null status field")
+		// Go matches a key of another case; only the contract's own spelling
+		// may decide.
+		for _, key := range []string{"sub", "found", "member", "yk", "enabled", "erasing", "firstName", "lastName"} {
+			for name, value := range fields {
+				if strings.EqualFold(name, key) && (name != key || string(value) == "null") {
+					return nil, errors.New("members resolve: unreadable status field")
+				}
 			}
 		}
-		if (!m.Found && len(fields) != 2) || ((!m.Found || m.Erasing) && (m.Enabled || m.Member || m.YK || m.FirstName != "" || m.LastName != "")) {
+		if (!m.Found && m.Erasing) || ((!m.Found || m.Erasing) && (m.Enabled || m.Member || m.YK || m.FirstName != "" || m.LastName != "")) {
 			return nil, errors.New("members resolve: inconsistent account status")
 		}
 		results[i] = m

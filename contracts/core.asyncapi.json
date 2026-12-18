@@ -3,7 +3,7 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:core-backend",
   "info": {
     "title": "core-backend olayları",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "core'un RabbitMQ'da okuduğu olaylar, tüketici gözüyle, ve yayımladığı olaylar (`core.events`, üretici gözüyle: `send`) (ADR-0071; `docs/integration-events.md`). Şemalar core'un okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Yayıncı örneklerinin bu şemalara uyduğunu e-skylab `tools/asyncapi/contracts.cjs` denetler (consumer-driven); core'un `contracts/` kopyalarıyla `cmd/core-backend` testi yayıncı örneklerini core'un çözücüsünden geçirir. Üretici sözleşmeleri üreticinin deposunda: Keycloak `e-skylab-keycloak/rabbitmq-provider/asyncapi.json`, Forms (Fatih taşıyana kadar) `e-skylab/docs/events/forms.asyncapi.json`. Platform dizini: e-skylab `docs/events/README.md`.\n\nGeçiş (ADR-0071 eki 2026-12-04): core bugün Forms'un eski adlarını (`source` `/forms`, `type` `forms.response.created`…) ve Keycloak sağlayıcısının 3.4.0 öncesi düz JSON biçimini (CloudEvents başlıksız; `source` `/keycloak`) de okur; geçişin son adımında bu okuma kalkar. Bu belge hedef sözleşmeyi gösterir.\n\n`core.events` (core'un yayımladığı olaylar) yolda: bu belgeye `send` işlemleri olarak eklenecek.\n\nCI: belge ve örnekler `scripts/asyncapi` ile doğrulanır; `cmd/core-backend` testi her örneği core'un gerçek çözücüsünden geçirir.",
     "contact": {
       "name": "SKY LAB",
@@ -179,6 +179,84 @@
         }
       }
     },
+    "coreErasure": {
+      "address": "core.erasure",
+      "title": "core.erasure kuyruğu",
+      "description": "Servislerin hesap silme cevapları: `skynotify.events`, `skymail.events` ve `forms.events`'ten `<servis>.account.erasure_completed` ile bağlı. Quorum, teslim sınırı 5, at-least-once DLX → `core.erasure.dlq`. `ACCOUNT_ERASURE_TRANSPORTS` girilince okunur.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "skynotify.events, skymail.events, forms.events",
+          "x-routing-keys": [
+            "skynotify.account.erasure_completed",
+            "skymail.account.erasure_completed",
+            "forms.account.erasure_completed"
+          ],
+          "x-queue-type": "quorum",
+          "x-delivery-limit": 5,
+          "x-dead-letter-exchange": "dlx",
+          "x-dead-letter-routing-key": "core.erasure",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-dead-letter-queue": "core.erasure.dlq"
+        }
+      }
+    },
+    "coreErasureDlq": {
+      "address": "core.erasure.dlq",
+      "title": "core.erasure DLQ",
+      "description": "`dlx`'ten kuyruğun adıyla bağlı; 14 gün, en çok 10000.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure.dlq",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "dlx",
+          "x-routing-keys": [
+            "core.erasure"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 1209600000,
+          "x-max-length": 10000
+        }
+      }
+    },
     "coreRetry": {
       "address": "{routingKey}",
       "title": "core.retry",
@@ -195,8 +273,13 @@
             "core.forms.retry.1m",
             "core.forms.retry.10m",
             "core.forms.retry.1h",
+            "core.erasure.retry.10s",
+            "core.erasure.retry.1m",
+            "core.erasure.retry.10m",
+            "core.erasure.retry.1h",
             "core.keycloak",
-            "core.forms"
+            "core.forms",
+            "core.erasure"
           ]
         }
       },
@@ -215,6 +298,15 @@
         },
         "formsFormUpdated": {
           "$ref": "#/components/messages/FormsFormUpdated"
+        },
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -539,10 +631,170 @@
         }
       }
     },
+    "CoreErasureRetry10s": {
+      "address": "core.erasure.retry.10s",
+      "title": "core.erasure.retry.10s",
+      "description": "Bekleme kuyruğu (10s): tüketicisi yok; süresi dolan kopya `core.retry` üzerinden `core.erasure`'a döner.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure.retry.10s",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "core.retry",
+          "x-routing-keys": [
+            "core.erasure.retry.10s"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 10000,
+          "x-dead-letter-exchange": "core.retry",
+          "x-dead-letter-routing-key": "core.erasure",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-max-length": 50000
+        }
+      }
+    },
+    "CoreErasureRetry1m": {
+      "address": "core.erasure.retry.1m",
+      "title": "core.erasure.retry.1m",
+      "description": "Bekleme kuyruğu (1m): tüketicisi yok; süresi dolan kopya `core.retry` üzerinden `core.erasure`'a döner.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure.retry.1m",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "core.retry",
+          "x-routing-keys": [
+            "core.erasure.retry.1m"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 60000,
+          "x-dead-letter-exchange": "core.retry",
+          "x-dead-letter-routing-key": "core.erasure",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-max-length": 50000
+        }
+      }
+    },
+    "CoreErasureRetry10m": {
+      "address": "core.erasure.retry.10m",
+      "title": "core.erasure.retry.10m",
+      "description": "Bekleme kuyruğu (10m): tüketicisi yok; süresi dolan kopya `core.retry` üzerinden `core.erasure`'a döner.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure.retry.10m",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "core.retry",
+          "x-routing-keys": [
+            "core.erasure.retry.10m"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 600000,
+          "x-dead-letter-exchange": "core.retry",
+          "x-dead-letter-routing-key": "core.erasure",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-max-length": 50000
+        }
+      }
+    },
+    "CoreErasureRetry1h": {
+      "address": "core.erasure.retry.1h",
+      "title": "core.erasure.retry.1h",
+      "description": "Bekleme kuyruğu (1h): tüketicisi yok; süresi dolan kopya `core.retry` üzerinden `core.erasure`'a döner.",
+      "messages": {
+        "skyNotifyAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
+        },
+        "skyMailAccountErasureCompleted": {
+          "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
+        },
+        "formsAccountErasureCompleted": {
+          "$ref": "#/components/messages/FormsAccountErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "queue",
+          "queue": {
+            "name": "core.erasure.retry.1h",
+            "durable": true,
+            "exclusive": false,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0",
+          "x-exchange": "core.retry",
+          "x-routing-keys": [
+            "core.erasure.retry.1h"
+          ],
+          "x-queue-type": "quorum",
+          "x-message-ttl": 3600000,
+          "x-dead-letter-exchange": "core.retry",
+          "x-dead-letter-routing-key": "core.erasure",
+          "x-dead-letter-strategy": "at-least-once",
+          "x-overflow": "reject-publish",
+          "x-max-length": 50000
+        }
+      }
+    },
     "coreEvents": {
       "address": "{routingKey}",
       "title": "core.events",
-      "description": "core'un kendi olaylarının topic exchange'i (ADR-0071 eki 2026-12-04; `docs/core-events.md`). Routing key türün `com.yildizskylab.` öneksiz hâlidir (`core.member.joined`); core'un kullanıcısı yalnız `core.` önekli anahtarla yazar. Giden kutusundan publisher confirms ve mandatory ile, tek yayın bağlantısında (`core-backend-publisher`); bağı olmayan tür `unrouted` alternate exchange'ine düşer. Tüketici: SkyMail (`skymail.core`).",
+      "description": "core'un kendi olaylarının topic exchange'i (ADR-0071 eki 2026-12-04; `docs/core-events.md`). Routing key türün `com.yildizskylab.` öneksiz hâlidir (`core.member.joined`); core'un kullanıcısı yalnız `core.` önekli anahtarla yazar. Giden kutusundan publisher confirms ve mandatory ile, tek yayın bağlantısında (`core-backend-publisher`); bağı olmayan tür `unrouted` alternate exchange'ine düşer. Tüketiciler: SkyMail (`skymail.core`) ve SkyNotify (`skynotify.core`).",
       "parameters": {
         "routingKey": {
           "description": "Türün `com.yildizskylab.` öneksiz hâli.",
@@ -552,6 +804,7 @@
             "core.yk.joined",
             "core.yk.left",
             "core.account.erasure_started",
+            "core.account.erasure_requested",
             "core.account.disabled",
             "core.account.enabled"
           ]
@@ -572,6 +825,9 @@
         },
         "accountErasureStarted": {
           "$ref": "#/components/messages/CoreAccountErasureStarted"
+        },
+        "accountErasureRequested": {
+          "$ref": "#/components/messages/CoreAccountErasureRequested"
         },
         "accountDisabled": {
           "$ref": "#/components/messages/CoreAccountDisabled"
@@ -641,6 +897,60 @@
         }
       }
     },
+    "receiveSkyNotifyErasureReplies": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/coreErasure"
+      },
+      "summary": "SkyNotify'ın hesap silme cevabını okur ve adımını onaylar",
+      "messages": [
+        {
+          "$ref": "#/channels/coreErasure/messages/skyNotifyAccountErasureCompleted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "receiveSkyMailErasureReplies": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/coreErasure"
+      },
+      "summary": "SkyMail'in hesap silme cevabını okur ve adımını onaylar",
+      "messages": [
+        {
+          "$ref": "#/channels/coreErasure/messages/skyMailAccountErasureCompleted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "receiveFormsErasureReplies": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/coreErasure"
+      },
+      "summary": "Forms'un hesap silme cevabını okur ve adımını onaylar",
+      "messages": [
+        {
+          "$ref": "#/channels/coreErasure/messages/formsAccountErasureCompleted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
     "publishDelayedRetry": {
       "action": "send",
       "channel": {
@@ -662,6 +972,15 @@
         },
         {
           "$ref": "#/channels/coreRetry/messages/formsFormUpdated"
+        },
+        {
+          "$ref": "#/channels/coreRetry/messages/skyNotifyAccountErasureCompleted"
+        },
+        {
+          "$ref": "#/channels/coreRetry/messages/skyMailAccountErasureCompleted"
+        },
+        {
+          "$ref": "#/channels/coreRetry/messages/formsAccountErasureCompleted"
         }
       ],
       "bindings": {
@@ -699,6 +1018,25 @@
         },
         {
           "$ref": "#/channels/coreEvents/messages/accountEnabled"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "deliveryMode": 2,
+          "mandatory": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "sendAccountErasureRequested": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/coreEvents"
+      },
+      "summary": "Kimlik kapandıktan ve core'un kendi ilk adımları bittikten sonra servislerden kişinin verisini silmelerini ister (`ACCOUNT_ERASURE_TRANSPORTS` ile açılır; `docs/account-erasure-command.md` §13)",
+      "messages": [
+        {
+          "$ref": "#/channels/coreEvents/messages/accountErasureRequested"
         }
       ],
       "bindings": {
@@ -1138,6 +1476,44 @@
           }
         ]
       },
+      "CoreAccountErasureRequested": {
+        "name": "CoreAccountErasureRequested",
+        "title": "com.yildizskylab.core.account.erasure_requested",
+        "contentType": "application/cloudevents+json",
+        "summary": "Servis kişinin verisini şimdi siler ve bittiğini kendi `<servis>.account.erasure_completed` olayıyla bildirir. İstek geri alınmaz; sıra önemsizdir.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreAccountErasureRequestedEvent"
+        },
+        "correlationId": {
+          "description": "Silme isteği.",
+          "location": "$message.payload#/data/request_id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.erasure_requested",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.erasure_requested",
+            "summary": "Yapılı kip (structured); core'un kendi koduyla üretilir (internal/memberstate testi)",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000008",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.erasure_requested",
+              "time": "2026-12-12T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.erasure_requested:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-100000000001",
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001"
+              }
+            }
+          }
+        ]
+      },
       "CoreAccountDisabled": {
         "name": "CoreAccountDisabled",
         "title": "com.yildizskylab.core.account.disabled",
@@ -1209,6 +1585,161 @@
               "data": {
                 "sub": "5f7c2a8e-0000-4000-8000-000000000001",
                 "version": 44
+              }
+            }
+          }
+        ]
+      },
+      "SkyNotifyAccountErasureCompleted": {
+        "name": "SkyNotifyAccountErasureCompleted",
+        "title": "com.yildizskylab.skynotify.account.erasure_completed",
+        "contentType": "application/cloudevents+json",
+        "summary": "SkyNotify kişinin verisini sildi: core servisin adımını bir kez onaylar. core'un o istek için o servise yayımlamadığı bir olaya gelen cevap DLQ'ya gider.",
+        "payload": {
+          "$ref": "#/components/schemas/SkyNotifyAccountErasureCompletedEvent"
+        },
+        "correlationId": {
+          "description": "Silme isteği.",
+          "location": "$message.payload#/data/request_id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.skynotify.account.erasure_completed",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skynotify.account.erasure_completed",
+            "summary": "Yapılı kip (structured); SkyNotify'ın katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "6e8dc2de-dde9-55f4-9cd7-6330cb3c2576",
+              "source": "https://notify.yildizskylab.com",
+              "type": "com.yildizskylab.skynotify.account.erasure_completed",
+              "time": "2026-12-07T12:00:01Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:skynotify.account.erasure_completed:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-000000000006",
+                "completed_at": "2026-12-07T12:00:01Z",
+                "counts": {
+                  "actor_columns_replaced": 0,
+                  "approval_recipient_placeholders": 0,
+                  "approval_recipients_removed": 0,
+                  "approval_send_links_deleted": 0,
+                  "attachments_deleted": 0,
+                  "bodies_cleared": 0,
+                  "changes_cleared": 0,
+                  "history_views_deleted": 0,
+                  "inbox_items_deleted": 0,
+                  "inbox_items_naming_deleted": 0,
+                  "list_memberships_deleted": 0,
+                  "notes_cleared": 0,
+                  "queue_rows_cleared": 0,
+                  "queue_rows_deleted": 0,
+                  "recipients_deleted": 1,
+                  "suppressions_deleted": 0,
+                  "tracking_events_deleted": 0,
+                  "tracking_links_cleared": 0,
+                  "unsubscribes_deleted": 0,
+                  "variables_cleared": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "SkyMailAccountErasureCompleted": {
+        "name": "SkyMailAccountErasureCompleted",
+        "title": "com.yildizskylab.skymail.account.erasure_completed",
+        "contentType": "application/cloudevents+json",
+        "summary": "SkyMail kişinin verisini sildi: core servisin adımını bir kez onaylar. core'un o istek için o servise yayımlamadığı bir olaya gelen cevap DLQ'ya gider.",
+        "payload": {
+          "$ref": "#/components/schemas/SkyMailAccountErasureCompletedEvent"
+        },
+        "correlationId": {
+          "description": "Silme isteği.",
+          "location": "$message.payload#/data/request_id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.skymail.account.erasure_completed",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.account.erasure_completed",
+            "summary": "Yapılı kip (structured); SkyMail'in katalog örneği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "af2b894e-d564-5baf-8022-f85395c02750",
+              "source": "https://mail.yildizskylab.com",
+              "type": "com.yildizskylab.skymail.account.erasure_completed",
+              "time": "2026-12-12T12:00:01Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-100000000001",
+                "completed_at": "2026-12-12T12:00:01Z",
+                "counts": {
+                  "addresses_released": 1,
+                  "addresses_cancelled": 0,
+                  "addresses_anonymized": 0,
+                  "address_periods_cleared": 0,
+                  "access_rows_deleted": 0,
+                  "messages_given_to_team": 0,
+                  "assignments_deleted": 0,
+                  "reassignments_deleted": 0,
+                  "signatures_deleted": 0,
+                  "drafts_deleted_from_mailbox": 0,
+                  "drafts_forgotten": 0,
+                  "sends_cleared": 0,
+                  "actor_columns_replaced": 0,
+                  "audit_lines_changed": 0
+                }
+              }
+            }
+          }
+        ]
+      },
+      "FormsAccountErasureCompleted": {
+        "name": "FormsAccountErasureCompleted",
+        "title": "com.yildizskylab.forms.account.erasure_completed",
+        "contentType": "application/cloudevents+json",
+        "summary": "Forms kişinin verisini sildi: core servisin adımını bir kez onaylar. core'un o istek için o servise yayımlamadığı bir olaya gelen cevap DLQ'ya gider.",
+        "payload": {
+          "$ref": "#/components/schemas/FormsAccountErasureCompletedEvent"
+        },
+        "correlationId": {
+          "description": "Silme isteği.",
+          "location": "$message.payload#/data/request_id"
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.forms.account.erasure_completed",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "forms.account.erasure_completed",
+            "summary": "Yapılı kip (structured)",
+            "payload": {
+              "specversion": "1.0",
+              "id": "f079e8f3-9aed-54a0-a328-6175988b5b76",
+              "source": "https://forms.yildizskylab.com",
+              "type": "com.yildizskylab.forms.account.erasure_completed",
+              "time": "2026-12-12T12:00:01Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:forms.account.erasure_completed:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-100000000001",
+                "completed_at": "2026-12-12T12:00:01Z",
+                "counts": {
+                  "responses_deleted": 1
+                }
               }
             }
           }
@@ -2105,6 +2636,83 @@
           }
         }
       },
+      "CoreAccountErasureRequestedData": {
+        "$id": "tag:yildizskylab.com,2026:schema:core.account.erasure_requested:1",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "request_id",
+          "sub"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Hesap silme isteğinin kimliği; cevabın bağlandığı kimlik (correlation)."
+          },
+          "sub": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Kişinin Keycloak `sub`'ı (küçük harf). Adres ve ad olayda yoktur: adres altında veri tutan servis onları `GET /v1/account-erasures/{request_id}` ile core'dan okur."
+          }
+        }
+      },
+      "CoreAccountErasureRequestedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Giden kutusu satırının kimliği (UUIDv7). Aynı isteğin yeniden yayımı yeni kimlik taşır; servis işi `request_id` ile tekrar güvenli yapar."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.erasure_requested"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Yayımın kaydedildiği an, UTC."
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.erasure_requested:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı; olaylar arka plan işinden çıktığı için bugün yazılmaz."
+          },
+          "data": {
+            "$ref": "#/components/schemas/CoreAccountErasureRequestedData"
+          }
+        }
+      },
       "CoreAccountDisabledData": {
         "$id": "tag:yildizskylab.com,2026:schema:core.account.disabled:1",
         "type": "object",
@@ -2256,6 +2864,198 @@
           },
           "data": {
             "$ref": "#/components/schemas/CoreAccountEnabledData"
+          }
+        }
+      },
+      "AccountErasureCompletedData": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "request_id",
+          "completed_at",
+          "counts"
+        ],
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Olaydaki `request_id`."
+          },
+          "completed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Servisin işi bitirdiği an (makbuzu)."
+          },
+          "counts": {
+            "type": "object",
+            "maxProperties": 32,
+            "propertyNames": {
+              "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Servisin sildiği ve değiştirdiği satırların sayıları; kişisel veri taşımaz."
+          }
+        }
+      },
+      "SkyNotifyAccountErasureCompletedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Servisin ad alanında UUIDv5(`<request_id>/<tetikleyen olayın id'si>`): aynı teslimin tekrarı aynı kimliği üretir ve core'da elenir."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://notify.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.skynotify.account.erasure_completed"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skynotify.account.erasure_completed:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı CloudEvents Distributed Tracing uzantısı."
+          },
+          "data": {
+            "$ref": "#/components/schemas/AccountErasureCompletedData"
+          }
+        }
+      },
+      "SkyMailAccountErasureCompletedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Servisin ad alanında UUIDv5(`<request_id>/<tetikleyen olayın id'si>`): aynı teslimin tekrarı aynı kimliği üretir ve core'da elenir."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.account.erasure_completed"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı CloudEvents Distributed Tracing uzantısı."
+          },
+          "data": {
+            "$ref": "#/components/schemas/AccountErasureCompletedData"
+          }
+        }
+      },
+      "FormsAccountErasureCompletedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Servisin ad alanında UUIDv5(`<request_id>/<tetikleyen olayın id'si>`): aynı teslimin tekrarı aynı kimliği üretir ve core'da elenir."
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://forms.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.forms.account.erasure_completed"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:forms.account.erasure_completed:1"
+          },
+          "traceparent": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
+            "description": "İsteğe bağlı CloudEvents Distributed Tracing uzantısı."
+          },
+          "data": {
+            "$ref": "#/components/schemas/AccountErasureCompletedData"
           }
         }
       }

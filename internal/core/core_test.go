@@ -317,7 +317,12 @@ func TestResolveRequiresExplicitFound(t *testing.T) {
 		{`,"found":false,"sub":"bad"`, false},
 		{`,"found":true,"erasing":false,"erasing":true`, false},
 		{`,"found":false,"enabled":true`, false},
+		{`,"found":true,"Found":false`, false},
+		{`,"found":true,"erasing":false,"Erasing":true`, false},
+		{`,"found":true,"erasing":null`, false},
+		{`,"found":false,"erasing":true`, false},
 		{`,"found":false`, true},
+		{`,"found":true,"enabled":true,"memberSince":"2026-12-19","teams":null`, true},
 		{`,"found":true,"erasing":true`, true},
 		{`,"found":true,"enabled":true`, true},
 	} {
