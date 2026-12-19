@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skymail-backend/internal/audit"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
@@ -50,6 +51,14 @@ var ErrDraftGraph = errors.New("send: Graph failed on a draft of an erased accou
 // returned (what it did before is done). A draft whose send began meanwhile
 // is left to the erasure's transaction and counted nowhere here.
 func (s *Service) EraseDrafts(ctx context.Context, sub string, addresses []string, deadline time.Time) (ErasedDrafts, error) {
+	return s.EraseDraftsWithProgress(ctx, sub, addresses, deadline, nil)
+}
+
+// RecordDrafts saves the count in the same transaction that forgets the
+// local draft. A failed write leaves that row available to the next attempt.
+type RecordDrafts func(context.Context, pgx.Tx, ErasedDrafts) error
+
+func (s *Service) EraseDraftsWithProgress(ctx context.Context, sub string, addresses []string, deadline time.Time, record RecordDrafts) (ErasedDrafts, error) {
 	var out ErasedDrafts
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
@@ -91,7 +100,7 @@ func (s *Service) EraseDrafts(ctx context.Context, sub string, addresses []strin
 		if p.team {
 			owner = TeamOwner
 		}
-		outcome, err := s.eraseDraft(ctx, owner, p.id)
+		outcome, err := s.eraseDraft(ctx, owner, p.id, record)
 		if err != nil {
 			return out, outOfTime(err)
 		}
@@ -128,7 +137,7 @@ const (
 
 // eraseDraft deletes owner's draft id from info@ for good and forgets it,
 // or only forgets it when info@ has it no more or not as a draft.
-func (s *Service) eraseDraft(ctx context.Context, owner string, id int64) (draftOutcome, error) {
+func (s *Service) eraseDraft(ctx context.Context, owner string, id int64, record RecordDrafts) (draftOutcome, error) {
 	unlock, err := s.store.LockDraft(ctx, id)
 	if err != nil {
 		return draftSkipped, err
@@ -141,19 +150,34 @@ func (s *Service) eraseDraft(ctx context.Context, owner string, id int64) (draft
 	if err != nil {
 		return draftSkipped, err
 	}
+	forget := func(outcome draftOutcome) (draftOutcome, error) {
+		err := pgx.BeginFunc(ctx, s.store.db, func(tx pgx.Tx) error {
+			if err := deleteDraftIn(ctx, tx, d, audit.System); err != nil || record == nil {
+				return err
+			}
+			if outcome == draftDeleted {
+				return record(ctx, tx, ErasedDrafts{Deleted: 1})
+			}
+			return record(ctx, tx, ErasedDrafts{Forgotten: 1})
+		})
+		return outcome, err
+	}
 	m, err := s.graph.DraftState(ctx, s.mailbox, d.graphID)
 	switch {
 	case errors.Is(err, graph.ErrGone):
-		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
+		return forget(draftForgotten)
 	case err != nil:
 		return draftSkipped, s.graphFailed(ctx, err, "Graph did not answer for a draft of an erased account")
-	case m.IsDraft == nil || !*m.IsDraft:
-		return draftForgotten, s.store.deleteDraft(ctx, d, audit.System)
+	case m.IsDraft == nil:
+		// Missing state cannot establish that the item is a sent copy.
+		return draftSkipped, ErrDraftGraph
+	case !*m.IsDraft:
+		return forget(draftForgotten)
 	}
 	if err := s.graph.DeleteDraft(ctx, s.mailbox, d.graphID); err != nil {
 		return draftSkipped, s.graphFailed(ctx, err, "Graph did not delete a draft of an erased account")
 	}
-	return draftDeleted, s.store.deleteDraft(ctx, d, audit.System)
+	return forget(draftDeleted)
 }
 
 // graphFailed is Graph's failure on a draft of an erased account: the

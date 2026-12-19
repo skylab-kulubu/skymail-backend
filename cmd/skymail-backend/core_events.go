@@ -31,7 +31,7 @@ type coreEventsRun struct {
 // does not start.
 func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Pool, store *addresses.Store,
 	members membership.Resolver, membershipConfig membership.Config, membershipMetrics *membership.Metrics,
-	logger *slog.Logger, more ...events.Subscription) *coreEventsRun {
+	logger *slog.Logger, eraser coreevents.Eraser, replies *erasureReplies, more ...events.Subscription) *coreEventsRun {
 	logf := logging.Logf
 	records := events.NewPostgres(db)
 	run := &coreEventsRun{cleanup: events.NewRetention(records, logf)}
@@ -43,12 +43,14 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 		log.Info().Str("events", config.String()).Msg("core's member events off; the hourly membership check alone")
 		return run
 	}
-	if members == nil {
-		log.Fatal().Msg("EVENTS_ENABLED=true needs CORE_URL: an event's person is asked of core")
-	}
 	job := membership.NewJob(db, store, members, time.Now, log.Logger, membershipConfig, membershipMetrics)
 	run.handler = coreevents.NewHandler(job, time.Now, logf).WithAccounts(members).WithLogContext(logging.LogfContext)
-	consumer, err := events.NewConsumer(config.Broker, records, events.Options{RetryExchange: retryExchange, Logger: logger})
+	options := events.Options{RetryExchange: retryExchange, Logger: logger}
+	if config.Erasure {
+		run.handler.WithErasure(eraser, replyOutbox(), config.ErasureTimeout, replies.wake)
+		options.Prefetch = 4
+	}
+	consumer, err := events.NewConsumer(config.Broker, records, options)
 	if err != nil {
 		log.Fatal().Err(err).Msg("core's member events")
 	}
@@ -65,7 +67,7 @@ func startCoreEvents(ctx context.Context, config eventsSettings, db *pgxpool.Poo
 	}
 	run.stopped = append(run.stopped, run.consumer.Run(ctx))
 	log.Info().Str("events", config.String()).Str("queue", coreevents.Queue).Str("membership_check", string(membershipConfig.Mode)).
-		Msg("core's member events on")
+		Bool("erasure_events", config.Erasure).Bool("erasure_publishing", config.Publish).Msg("core's member events on")
 	return run
 }
 

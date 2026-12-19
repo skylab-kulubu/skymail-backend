@@ -60,10 +60,9 @@ const (
 	TypeAccountEnabled  = "com.yildizskylab.core.account.enabled"
 )
 
-// Types are the CloudEvents types SkyMail acts on: every type core
-// publishes today (reverse DNS; the routing key is the type without
-// com.yildizskylab.). Any other type core may add later is unrelated
-// (acked, not recorded).
+// Types are core's membership and access events. The erasure command
+// has a separate data contract and switch (TypeErasureRequested). Other
+// unknown types are acknowledged without recording them.
 var Types = map[string]bool{
 	TypeMemberJoined:                    true,
 	"com.yildizskylab.core.member.left": true,
@@ -132,6 +131,7 @@ func (txAccess) Enable(ctx context.Context, tx pgx.Tx, sub string) error {
 // Handler acts on core's events and counts them for /v1/metrics. Counts
 // only, never a person.
 type Handler struct {
+	erasure  *erasureHandler
 	person   Person
 	block    Blocker
 	accounts Accounts
@@ -158,6 +158,7 @@ func NewHandler(person Person, now func() time.Time, logf func(string, ...any)) 
 	// Every series of a known type and outcome is there from the start, at
 	// 0: a rate over it has a first sample, and an alert on it is not
 	// silent until the first event.
+	h.events[TypeErasureRequested+"\x00completed"] = 0
 	for t := range Types {
 		for _, result := range results {
 			h.events[t+"\x00"+result] = 0
@@ -201,7 +202,7 @@ func (h *Handler) WithLogContext(logc func(ctx context.Context, format string, a
 
 // Subscription is skymail.core with h.
 func (h *Handler) Subscription() events.Subscription {
-	return events.Subscription{Queue: Queue, Handle: h.Handle}
+	return events.Subscription{Queue: Queue, Decode: h.decodeCoreMessage, Handle: h.Handle}
 }
 
 // Handle checks the event's person (events.Handler) in tx, the
@@ -224,6 +225,9 @@ func (h *Handler) Subscription() events.Subscription {
 //     release holds: transient (tried again, then the delayed retries, then
 //     the DLQ); nothing changed.
 func (h *Handler) Handle(ctx context.Context, tx pgx.Tx, e events.Event) error {
+	if e.Type == TypeErasureRequested {
+		return h.erase(ctx, tx, e)
+	}
 	if e.Source != Source {
 		return events.Permanent(fmt.Errorf("source %q is not core's", e.Source))
 	}

@@ -72,6 +72,9 @@ import (
 func main() {
 	// The container's health check instead of the server: it needs none of
 	// the server's startup.
+	if len(os.Args) > 1 && os.Args[1] == replayCommandName {
+		os.Exit(runErasureReplay(os.Args[2:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == healthcheckCommandName {
 		os.Exit(runHealthcheck(os.Args[2:], healthcheckEnv(), os.Stderr))
 	}
@@ -187,6 +190,9 @@ func main() {
 	if names != nil {
 		members = names.Client()
 	}
+	if eventsConfig.Enabled && members == nil {
+		log.Fatal().Msg("EVENTS_ENABLED=true needs CORE_URL: an event's person is asked of core")
+	}
 	// The address notices go to SkyNotify (SKYNOTIFY_URL); without it they
 	// are queued and wait.
 	notifier, err := notices.FromEnv(config.Value, cfg.KeycloakRealmURL)
@@ -248,20 +254,48 @@ func main() {
 	if members != nil && membershipConfig.Mode != membership.ModeOff {
 		go membership.NewJob(db, addressStore, members, time.Now, log.Logger, membershipConfig, membershipMetrics).Run(stop, membership.TickInterval)
 	}
+	// Sending from a person's club address (ticket 15).
+	sendMetrics := send.NewMetrics()
+	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
+		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
+
+	// core's Erasure command (ticket 20): the person's drafts go from info@
+	// through the send service, the rest in one transaction. Whether core is
+	// erasing the person is asked of core (CORE_URL; without it nothing is
+	// erased: 503). The bearer is checked against the realm's keys.
+	eraser := erasure.NewService(db, members, sendService, time.Now, log.Logger)
+	closePreparation := func() {}
+	if eventsConfig.Erasure {
+		preparation, err := erasurePool(stop, db.Config())
+		if err != nil {
+			log.Fatal().Msg("invalid erasure pool configuration")
+		}
+		closePreparation = preparation.Close
+		drafts := send.NewService(send.NewStore(preparation), graphClient, addresses.Mailbox, sendLimits, time.Now, send.WithLogger(log.Logger))
+		eraser = erasure.NewService(preparation, members, drafts, time.Now, log.Logger).WithEventTransactions(db)
+	}
+	if names != nil {
+		// The person's name kept for the lists goes with the erasure.
+		eraser.WithForget(names)
+	}
 	// core's member events (docs/core-events.md): the person of an event
 	// who owns an active address is checked at once, by the hourly check's
 	// rule and mode (SKYMAIL_MEMBERSHIP_CHECK) and its brake. The consumer
 	// connects in the background; a broker that is down holds nothing up.
 	// The hourly cleanup of consumed_events runs whatever the switch says.
 	exchange := startExchange(stop, exchangeConfig, eventsConfig, db, addressStore, members)
+	replies := startErasureReplies(stop, eventsConfig, db, slogger)
 	coreEvents := startCoreEvents(stop, eventsConfig, db, addressStore, members, membershipConfig, membershipMetrics,
-		slogger, exchange.subscriptions()...)
+		slogger, eraser, replies, exchange.subscriptions()...)
 	// The person is told when their address becomes active or is released.
 	// The queue's age and every notice given up are on /v1/metrics.
 	noticeMetrics := notices.NewMetrics(db, time.Now, notifier != nil)
 	if exchange != nil {
 		// The Exchange commands' backlog on the same outbox families.
 		noticeMetrics.WithOutbox(exchangesync.OutboxSource(db))
+	}
+	if eventsConfig.Erasure {
+		noticeMetrics.WithOutbox(replyBacklog(db, eventsConfig.Publish))
 	}
 	if notifier != nil {
 		go notices.NewWorker(db, notifier, time.Now, log.Logger).WithMetrics(noticeMetrics).Run(stop, notices.Interval)
@@ -296,20 +330,6 @@ func main() {
 			Run(stop, mailboxsize.TickInterval)
 	}
 
-	// Sending from a person's club address (ticket 15).
-	sendMetrics := send.NewMetrics()
-	sendService := send.NewService(send.NewStore(db), graphClient, addresses.Mailbox, sendLimits, time.Now,
-		send.WithMetrics(sendMetrics), send.WithLogger(log.Logger))
-
-	// core's Erasure command (ticket 20): the person's drafts go from info@
-	// through the send service, the rest in one transaction. Whether core is
-	// erasing the person is asked of core (CORE_URL; without it nothing is
-	// erased: 503). The bearer is checked against the realm's keys.
-	eraser := erasure.NewService(db, members, sendService, time.Now, log.Logger)
-	if names != nil {
-		// The person's name kept for the lists goes with the erasure.
-		eraser.WithForget(names)
-	}
 	erasureTokens := erasuretoken.NewVerifier(erasuretoken.Config{
 		Issuer:         cfg.KeycloakRealmURL,
 		JWKSURL:        cfg.KeycloakRealmURL + "/protocol/openid-connect/certs",
@@ -363,7 +383,7 @@ func main() {
 		NoticeMetrics:      noticeMetrics,
 		AccountErasure:     handlers.NewAccountErasure(eraser, erasureTokens),
 		ExchangeCommands:   handlers.NewExchangeCommands(exchangesync.NewClaims(db, time.Now), exchangeTokens),
-		EventsMetrics:      prometheusAll{coreEvents, exchange},
+		EventsMetrics:      prometheusAll{coreEvents, exchange, replies},
 		AccessGate:         accessgate.NewGate(accessGateMode, accessgate.NewStore(db), log.Logger),
 		Pilot:              pilotGate,
 		HTTP:               obs.NewHTTP(obs.HTTPOptions{Logger: slogger}),
@@ -382,6 +402,8 @@ func main() {
 			// Its handlers stop and roll back before the pool closes; their
 			// deliveries go back to the queue.
 			{name: "the events consumer", close: coreEvents.wait},
+			{name: "the erasure reply relay", close: replies.wait},
+			{name: "the erasure preparation pool", close: closePreparation},
 			{name: "the Exchange relay and sweeper", close: exchange.wait},
 			{name: "the readiness database pool", close: readinessDB.Close},
 			{name: "the database pool", close: db.Close},
@@ -418,6 +440,10 @@ const serviceName = "skymail-backend"
 // certificate there is no client: the bodies and attachments of the mail
 // routes and sending answer 503.
 func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) string) (*graph.Client, error) {
+	return graphForMode(mode, readerMode, getenv, true)
+}
+
+func graphForMode(mode string, readerMode reader.Mode, getenv func(string) string, logCertificate bool) (*graph.Client, error) {
 	if mode == config.GraphFake {
 		return fakegraph.New(addresses.Mailbox).Graph(), nil
 	}
@@ -428,7 +454,9 @@ func newGraphClient(mode string, readerMode reader.Mode, getenv func(string) str
 	if err != nil {
 		return nil, fmt.Errorf("SKYMAIL_GRAPH=graph with %s=%s: %w", reader.EnvMode, readerMode, err)
 	}
-	log.Info().Str("thumbprint", creds.Thumbprint()).Time("not_after", creds.NotAfter()).Msg("Graph certificate")
+	if logCertificate {
+		log.Info().Str("thumbprint", creds.Thumbprint()).Time("not_after", creds.NotAfter()).Msg("Graph certificate")
+	}
 	return graph.NewClient(graph.DefaultURL, msauth.NewTokenSource(creds, msauth.ScopeGraph),
 		&http.Client{Transport: outbound.ThirdParty(nil)}), nil
 }

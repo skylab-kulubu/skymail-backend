@@ -3,8 +3,8 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:skymail-backend",
   "info": {
     "title": "skymail-backend olayları",
-    "version": "1.1.0",
-    "description": "SkyMail'in RabbitMQ'da okuduğu ve yayımladığı mesajlar (ADR-0071 ve ADR-0100 ekleri 2026-12-04; README \"core'un üyelik olayları\" ve \"Exchange işçisi\"). Okunanlar tüketici gözüyle: şemalar SkyMail'in okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Üretici sözleşmeleri üreticinin deposunda: core `core-backend/asyncapi.json` (`sendMemberEvents`), Exchange işçisi `exchange-worker/asyncapi.json` (`sendAliasResults`). SkyMail'in yayımladıkları: Exchange komutları (`skymail.commands`, `sendAliasCommands`; hub bilet 10, e-skylab ADR 0104) ve gecikmeli yeniden denemenin kopyaları (`skymail.retry`)."
+    "version": "1.2.0",
+    "description": "SkyMail üyelik olaylarını ve hesap silme isteklerini core'dan alır. Silme sonucunu kendi giden kutusundan core'a iletir. Exchange işçisinin takma ad komutları ve sonuçları ayrı işlemlerdir. Gecikmeli deneme ilk teslimin kopyasını taşır."
   },
   "defaultContentType": "application/cloudevents+json",
   "servers": {
@@ -14,7 +14,7 @@
       "protocolVersion": "0.9.1",
       "pathname": "/skylab",
       "title": "Production RabbitMQ",
-      "description": "Ortamın events iç ağındaki RabbitMQ 4.x, vhost `skylab`; SkyMail'in kullanıcısı yalnız `skymail.core`'u ve `skymail.alias`'ı okur, yalnız `skymail.retry`'a ve `skymail.commands`'a yazar, hiçbir şey kurmaz (ADR-0071 karar 7). Topolojiyi ops kurar.",
+      "description": "RabbitMQ 4.x, vhost `skylab`. SkyMail yalnız `skymail.core` ve `skymail.alias` kuyruklarını okur. `skymail.retry` ve `skymail.commands` yanında `skymail.events` üzerinde yalnız `skymail.account.erasure_completed` yayımlar. Topolojiyi ops kurar.",
       "variables": {
         "host": {
           "description": "`RABBITMQ_HOST`."
@@ -48,6 +48,9 @@
         },
         "accountEnabled": {
           "$ref": "#/components/messages/CoreAccountEnabled"
+        },
+        "erasureRequested": {
+          "$ref": "#/components/messages/CoreErasureRequested"
         }
       },
       "bindings": {
@@ -89,6 +92,9 @@
         },
         "accountEnabled": {
           "$ref": "#/components/messages/CoreAccountEnabled"
+        },
+        "erasureRequested": {
+          "$ref": "#/components/messages/CoreErasureRequested"
         }
       },
       "bindings": {
@@ -108,7 +114,7 @@
     "skymailRetry": {
       "address": "{routingKey}",
       "title": "skymail.retry",
-      "description": "Gecikmeli yeniden deneme exchange'i (direct): SkyMail'in tek `write`'ı. Süreç içi denemeleri biten teslimin kopyası bekleme kuyruğunun adıyla yayımlanır (mandatory, publisher confirms); bekleme bitince ana kuyruğun adıyla geri gelir. Kopya gövdeyi, `message-id`'yi, content-type'ı ve `cloudEvents_*` başlıklarını korur; `skylab-retry-count` ve `skylab-retry-routing-key` ekler.",
+      "description": "Gecikmeli denemeler için direct exchange. Süreç içi denemeleri biten teslimin kopyası bekleme kuyruğunun adıyla yayımlanır (mandatory, publisher confirms); bekleme bitince ana kuyruğun adıyla geri gelir. Kopya gövdeyi, `message-id`'yi, content-type'ı ve `cloudEvents_*` başlıklarını korur; `skylab-retry-count` ve `skylab-retry-routing-key` ekler.",
       "parameters": {
         "routingKey": {
           "description": "Bekleme kuyruğunun ya da dönüşte ana kuyruğun adı.",
@@ -156,6 +162,9 @@
         },
         "aliasFailed": {
           "$ref": "#/components/messages/AliasFailed"
+        },
+        "erasureRequested": {
+          "$ref": "#/components/messages/CoreErasureRequested"
         }
       },
       "bindings": {
@@ -284,6 +293,37 @@
           "x-max-length": 10000
         }
       }
+    },
+    "skymailErasureReplies": {
+      "address": "{routingKey}",
+      "title": "skymail.events",
+      "description": "Hesap silme yanıtı `account_erasure_replies` tablosundan ayrı bir bağlantıyla yayımlanır. Tüketici core'un `core.erasure` kuyruğudur.",
+      "parameters": {
+        "routingKey": {
+          "description": "Türün `com.yildizskylab.` öneksiz hâli.",
+          "enum": [
+            "skymail.account.erasure_completed"
+          ]
+        }
+      },
+      "messages": {
+        "erasureCompleted": {
+          "$ref": "#/components/messages/SkyMailErasureCompleted"
+        }
+      },
+      "bindings": {
+        "amqp": {
+          "is": "routingKey",
+          "exchange": {
+            "name": "skymail.events",
+            "type": "topic",
+            "durable": true,
+            "autoDelete": false,
+            "vhost": "skylab"
+          },
+          "bindingVersion": "0.3.0"
+        }
+      }
     }
   },
   "operations": {
@@ -359,6 +399,9 @@
         },
         {
           "$ref": "#/channels/skymailRetry/messages/aliasFailed"
+        },
+        {
+          "$ref": "#/channels/skymailRetry/messages/erasureRequested"
         }
       ],
       "bindings": {
@@ -411,6 +454,43 @@
       "bindings": {
         "amqp": {
           "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "receiveErasureRequested": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/skymailCore"
+      },
+      "summary": "Üye durumunu yeniden sorar ve silme sonucunu kaydeder. Tüketim kapalıyken istek mevcut hata kuyruğuna gider.",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailCore/messages/erasureRequested"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "ack": true,
+          "bindingVersion": "0.3.0"
+        }
+      }
+    },
+    "sendErasureCompleted": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/skymailErasureReplies"
+      },
+      "summary": "Makbuzdaki zamanı ve sayaçları core'a bildirir.",
+      "messages": [
+        {
+          "$ref": "#/channels/skymailErasureReplies/messages/erasureCompleted"
+        }
+      ],
+      "bindings": {
+        "amqp": {
+          "deliveryMode": 2,
+          "mandatory": true,
           "bindingVersion": "0.3.0"
         }
       }
@@ -879,6 +959,98 @@
               "operation": "add",
               "reason": "address_in_use",
               "version": 3
+            }
+          }
+        ]
+      },
+      "CoreErasureRequested": {
+        "name": "CoreErasureRequested",
+        "title": "com.yildizskylab.core.account.erasure_requested",
+        "contentType": "application/cloudevents+json",
+        "summary": "Üye durumunu yeniden sorar ve silme sonucunu kaydeder. Tüketim kapalıyken istek mevcut hata kuyruğuna gider.",
+        "payload": {
+          "$ref": "#/components/schemas/CoreErasureRequestedEvent"
+        },
+        "correlationId": {
+          "location": "$message.payload#/data/request_id",
+          "description": "Silme isteği."
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.core.account.erasure_requested",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "core.account.erasure_requested",
+            "summary": "Hesap silme isteği",
+            "payload": {
+              "specversion": "1.0",
+              "id": "0193a1b2-0000-7000-8000-000000000008",
+              "source": "https://api.yildizskylab.com",
+              "type": "com.yildizskylab.core.account.erasure_requested",
+              "time": "2026-12-12T12:00:00Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:core.account.erasure_requested:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-100000000001",
+                "sub": "5f7c2a8e-0000-4000-8000-000000000001"
+              }
+            }
+          }
+        ]
+      },
+      "SkyMailErasureCompleted": {
+        "name": "SkyMailErasureCompleted",
+        "title": "com.yildizskylab.skymail.account.erasure_completed",
+        "contentType": "application/cloudevents+json",
+        "summary": "Makbuzdaki zamanı ve sayaçları core'a bildirir.",
+        "payload": {
+          "$ref": "#/components/schemas/SkyMailErasureCompletedEvent"
+        },
+        "correlationId": {
+          "location": "$message.payload#/data/request_id",
+          "description": "Silme isteği."
+        },
+        "bindings": {
+          "amqp": {
+            "messageType": "com.yildizskylab.skymail.account.erasure_completed",
+            "bindingVersion": "0.3.0"
+          }
+        },
+        "examples": [
+          {
+            "name": "skymail.account.erasure_completed",
+            "summary": "Hesap silme yanıtı",
+            "payload": {
+              "specversion": "1.0",
+              "id": "af2b894e-d564-5baf-8022-f85395c02750",
+              "source": "https://mail.yildizskylab.com",
+              "type": "com.yildizskylab.skymail.account.erasure_completed",
+              "time": "2026-12-12T12:00:01Z",
+              "datacontenttype": "application/json",
+              "dataschema": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1",
+              "data": {
+                "request_id": "0193a1b2-0000-7000-8000-100000000001",
+                "completed_at": "2026-12-12T12:00:01Z",
+                "counts": {
+                  "addresses_released": 1,
+                  "addresses_cancelled": 0,
+                  "addresses_anonymized": 0,
+                  "address_periods_cleared": 0,
+                  "access_rows_deleted": 0,
+                  "messages_given_to_team": 0,
+                  "assignments_deleted": 0,
+                  "reassignments_deleted": 0,
+                  "signatures_deleted": 0,
+                  "drafts_deleted_from_mailbox": 0,
+                  "drafts_forgotten": 0,
+                  "sends_cleared": 0,
+                  "actor_columns_replaced": 0,
+                  "audit_lines_changed": 0
+                }
+              }
             }
           }
         ]
@@ -1597,6 +1769,242 @@
               "rejected"
             ],
             "description": "Kalıcı hata, yalnız adrese ya da komutun kendisine özgü: `address_in_use` başka alıcıda; `primary_address` kutunun birincil adresi; `invalid_alias` biçim, alan adı ya da ayrılmış ad; `rejected` komut okunamadı ya da kaydı komutun kendisi değil. Oturum ve yapılandırma hataları işçide kalır (DLQ, alarm); süresi geçmiş komut cevaplanmaz (süpürücü `expired` yapar). Bilinmeyen neden olduğu gibi kaydedilir (tolerant reader)."
+          }
+        }
+      },
+      "CoreErasureRequestedEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://api.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.core.account.erasure_requested"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:core.account.erasure_requested:1"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "request_id",
+              "sub"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f][0-9a-f]{3}-[0-9a-f]{12}$",
+                "not": {
+                  "enum": [
+                    "00000000-0000-0000-0000-000000000000"
+                  ]
+                }
+              },
+              "sub": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f][0-9a-f]{3}-[0-9a-f]{12}$",
+                "not": {
+                  "enum": [
+                    "00000000-0000-0000-0000-000000000000",
+                    "00000000-0000-4000-8000-000000000000"
+                  ]
+                }
+              }
+            }
+          },
+          "traceparent": {
+            "type": "string"
+          }
+        }
+      },
+      "SkyMailErasureCompletedEvent": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "data"
+        ],
+        "properties": {
+          "specversion": {
+            "type": "string",
+            "const": "1.0"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "source": {
+            "type": "string",
+            "format": "uri",
+            "const": "https://mail.yildizskylab.com"
+          },
+          "type": {
+            "type": "string",
+            "const": "com.yildizskylab.skymail.account.erasure_completed"
+          },
+          "time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "datacontenttype": {
+            "type": "string",
+            "const": "application/json"
+          },
+          "dataschema": {
+            "type": "string",
+            "format": "uri",
+            "const": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1"
+          },
+          "data": {
+            "type": "object",
+            "additionalProperties": false,
+            "$id": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1",
+            "required": [
+              "request_id",
+              "completed_at",
+              "counts"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f][0-9a-f]{3}-[0-9a-f]{12}$",
+                "not": {
+                  "enum": [
+                    "00000000-0000-0000-0000-000000000000"
+                  ]
+                }
+              },
+              "completed_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "Z$"
+              },
+              "counts": {
+                "type": "object",
+                "required": [
+                  "addresses_released",
+                  "addresses_cancelled",
+                  "addresses_anonymized",
+                  "address_periods_cleared",
+                  "access_rows_deleted",
+                  "messages_given_to_team",
+                  "assignments_deleted",
+                  "reassignments_deleted",
+                  "signatures_deleted",
+                  "drafts_deleted_from_mailbox",
+                  "drafts_forgotten",
+                  "sends_cleared",
+                  "actor_columns_replaced",
+                  "audit_lines_changed"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "addresses_released": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "addresses_cancelled": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "addresses_anonymized": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "address_periods_cleared": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "access_rows_deleted": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "messages_given_to_team": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "assignments_deleted": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "reassignments_deleted": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "signatures_deleted": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "drafts_deleted_from_mailbox": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "drafts_forgotten": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sends_cleared": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "actor_columns_replaced": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "audit_lines_changed": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          },
+          "traceparent": {
+            "type": "string"
           }
         }
       }

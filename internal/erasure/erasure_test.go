@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
@@ -47,6 +49,7 @@ func (c *coreSays) Resolve(_ context.Context, subs []string) ([]core.Member, err
 
 // drafts answers its turns in order: what was deleted and the error.
 type drafts struct {
+	db    *pgxpool.Pool
 	turns []struct {
 		done send.ErasedDrafts
 		err  error
@@ -55,7 +58,7 @@ type drafts struct {
 	addresses []string
 }
 
-func (d *drafts) EraseDrafts(_ context.Context, _ string, owned []string, deadline time.Time) (send.ErasedDrafts, error) {
+func (d *drafts) EraseDraftsWithProgress(ctx context.Context, _ string, owned []string, deadline time.Time, record send.RecordDrafts) (send.ErasedDrafts, error) {
 	d.addresses = owned
 	if deadline.Sub(time.Now()) > erasure.RequestBudget || deadline.Before(time.Now()) {
 		return send.ErasedDrafts{}, errors.New("the budget is not the wall clock's")
@@ -65,6 +68,11 @@ func (d *drafts) EraseDrafts(_ context.Context, _ string, owned []string, deadli
 	}
 	t := d.turns[d.asked]
 	d.asked++
+	if t.done.Deleted+t.done.Forgotten > 0 {
+		if err := pgx.BeginFunc(ctx, d.db, func(tx pgx.Tx) error { return record(ctx, tx, t.done) }); err != nil {
+			return t.done, err
+		}
+	}
 	return t.done, t.err
 }
 
@@ -79,7 +87,7 @@ func (d *drafts) then(done send.ErasedDrafts, err error) *drafts {
 // deadlineDrafts records the deadline it was given and stops the erasure.
 type deadlineDrafts struct{ deadline time.Time }
 
-func (d *deadlineDrafts) EraseDrafts(_ context.Context, _ string, _ []string, deadline time.Time) (send.ErasedDrafts, error) {
+func (d *deadlineDrafts) EraseDraftsWithProgress(_ context.Context, _ string, _ []string, deadline time.Time, _ send.RecordDrafts) (send.ErasedDrafts, error) {
 	d.deadline = deadline
 	return send.ErasedDrafts{}, send.ErrNoGraph
 }
@@ -101,6 +109,9 @@ func TestErase(t *testing.T) {
 	erasing := &coreSays{m: core.Member{Found: true, Erasing: true}}
 	now := func() time.Time { return t0.Add(time.Hour) }
 	service := func(c erasure.Resolver, d erasure.Drafts) *erasure.Service {
+		if f, ok := d.(*drafts); ok {
+			f.db = db.Pool
+		}
 		return erasure.NewService(db.Pool, c, d, now, zerolog.Nop())
 	}
 	receipt := func(id uuid.UUID) (completed bool, deleted int64) {

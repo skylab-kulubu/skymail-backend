@@ -576,14 +576,18 @@ func (s *Store) quoteLeft(ctx context.Context, graphID string, send uuid.UUID, n
 // the audit log in the same transaction (who, when, which draft).
 func (s *Store) deleteDraft(ctx context.Context, d Draft, by string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM drafts WHERE id = $1`, d.ID); err != nil {
-			return err
-		}
-		if !d.Team() {
-			return nil
-		}
-		return audit.Write(ctx, tx, audit.Entry{Actor: by, Action: AuditTeamDraftDeleted, Target: "draft:" + strconv.FormatInt(d.ID, 10)})
+		return deleteDraftIn(ctx, tx, d, by)
 	})
+}
+
+func deleteDraftIn(ctx context.Context, tx pgx.Tx, d Draft, by string) error {
+	if _, err := tx.Exec(ctx, `DELETE FROM drafts WHERE id = $1`, d.ID); err != nil {
+		return err
+	}
+	if !d.Team() {
+		return nil
+	}
+	return audit.Write(ctx, tx, audit.Entry{Actor: by, Action: AuditTeamDraftDeleted, Target: "draft:" + strconv.FormatInt(d.ID, 10)})
 }
 
 // Drafts are owner's drafts (a person's, or TeamOwner's), a page of them.
