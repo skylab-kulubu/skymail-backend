@@ -182,16 +182,13 @@
     "coreErasure": {
       "address": "core.erasure",
       "title": "core.erasure kuyruğu",
-      "description": "Servislerin hesap silme cevapları: `skynotify.events`, `skymail.events` ve `forms.events`'ten `<servis>.account.erasure_completed` ile bağlı. Quorum, teslim sınırı 5, at-least-once DLX → `core.erasure.dlq`. `ACCOUNT_ERASURE_TRANSPORTS` girilince okunur.",
+      "description": "Servislerin hesap silme cevapları: `<servis>.account.erasure_completed`. Quorum, teslim sınırı 5, at-least-once DLX → `core.erasure.dlq`. `ACCOUNT_ERASURE_TRANSPORTS` girilince okunur. Forms'un cevabı için bağ kuruludur, ama Forms bu olayı henüz yayımlamaz: hesap silme Forms'a HTTP ile gider. Tüketicisi ve yayımcısı gelince mesajı bu belgeye örneğiyle eklenir.",
       "messages": {
         "skyNotifyAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyNotifyAccountErasureCompleted"
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -231,9 +228,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -304,9 +298,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -641,9 +632,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -681,9 +669,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -721,9 +706,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -761,9 +743,6 @@
         },
         "skyMailAccountErasureCompleted": {
           "$ref": "#/components/messages/SkyMailAccountErasureCompleted"
-        },
-        "formsAccountErasureCompleted": {
-          "$ref": "#/components/messages/FormsAccountErasureCompleted"
         }
       },
       "bindings": {
@@ -933,24 +912,6 @@
         }
       }
     },
-    "receiveFormsErasureReplies": {
-      "action": "receive",
-      "channel": {
-        "$ref": "#/channels/coreErasure"
-      },
-      "summary": "Forms'un hesap silme cevabını okur ve adımını onaylar",
-      "messages": [
-        {
-          "$ref": "#/channels/coreErasure/messages/formsAccountErasureCompleted"
-        }
-      ],
-      "bindings": {
-        "amqp": {
-          "ack": true,
-          "bindingVersion": "0.3.0"
-        }
-      }
-    },
     "publishDelayedRetry": {
       "action": "send",
       "channel": {
@@ -978,9 +939,6 @@
         },
         {
           "$ref": "#/channels/coreRetry/messages/skyMailAccountErasureCompleted"
-        },
-        {
-          "$ref": "#/channels/coreRetry/messages/formsAccountErasureCompleted"
         }
       ],
       "bindings": {
@@ -1442,7 +1400,7 @@
         "name": "CoreAccountErasureStarted",
         "title": "com.yildizskylab.core.account.erasure_started",
         "contentType": "application/cloudevents+json",
-        "summary": "core kişinin hesap silmesini başlattı (ADR-0051); kişinin son olayıdır.",
+        "summary": "core kişinin hesap silmesini başlattı. Kişi için bundan sonra üyelik ve YK olayı yayımlanmaz; yalnız `core.account.erasure_requested` gelebilir (servis kişinin verisini o zaman siler).",
         "payload": {
           "$ref": "#/components/schemas/CoreAccountErasureStartedEvent"
         },
@@ -1698,47 +1656,6 @@
                   "sends_cleared": 0,
                   "actor_columns_replaced": 0,
                   "audit_lines_changed": 0
-                }
-              }
-            }
-          }
-        ]
-      },
-      "FormsAccountErasureCompleted": {
-        "name": "FormsAccountErasureCompleted",
-        "title": "com.yildizskylab.forms.account.erasure_completed",
-        "contentType": "application/cloudevents+json",
-        "summary": "Forms kişinin verisini sildi: core servisin adımını bir kez onaylar. core'un o istek için o servise yayımlamadığı bir olaya gelen cevap DLQ'ya gider.",
-        "payload": {
-          "$ref": "#/components/schemas/FormsAccountErasureCompletedEvent"
-        },
-        "correlationId": {
-          "description": "Silme isteği.",
-          "location": "$message.payload#/data/request_id"
-        },
-        "bindings": {
-          "amqp": {
-            "messageType": "com.yildizskylab.forms.account.erasure_completed",
-            "bindingVersion": "0.3.0"
-          }
-        },
-        "examples": [
-          {
-            "name": "forms.account.erasure_completed",
-            "summary": "Yapılı kip (structured)",
-            "payload": {
-              "specversion": "1.0",
-              "id": "f079e8f3-9aed-54a0-a328-6175988b5b76",
-              "source": "https://forms.yildizskylab.com",
-              "type": "com.yildizskylab.forms.account.erasure_completed",
-              "time": "2026-12-12T12:00:01Z",
-              "datacontenttype": "application/json",
-              "dataschema": "tag:yildizskylab.com,2026:schema:forms.account.erasure_completed:1",
-              "data": {
-                "request_id": "0193a1b2-0000-7000-8000-100000000001",
-                "completed_at": "2026-12-12T12:00:01Z",
-                "counts": {
-                  "responses_deleted": 1
                 }
               }
             }
@@ -2995,59 +2912,6 @@
             "type": "string",
             "format": "uri",
             "const": "tag:yildizskylab.com,2026:schema:skymail.account.erasure_completed:1"
-          },
-          "traceparent": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$",
-            "description": "İsteğe bağlı CloudEvents Distributed Tracing uzantısı."
-          },
-          "data": {
-            "$ref": "#/components/schemas/AccountErasureCompletedData"
-          }
-        }
-      },
-      "FormsAccountErasureCompletedEvent": {
-        "type": "object",
-        "additionalProperties": true,
-        "required": [
-          "specversion",
-          "id",
-          "source",
-          "type",
-          "dataschema",
-          "data"
-        ],
-        "properties": {
-          "specversion": {
-            "type": "string",
-            "const": "1.0"
-          },
-          "id": {
-            "type": "string",
-            "format": "uuid",
-            "description": "Servisin ad alanında UUIDv5(`<request_id>/<tetikleyen olayın id'si>`): aynı teslimin tekrarı aynı kimliği üretir ve core'da elenir."
-          },
-          "source": {
-            "type": "string",
-            "format": "uri",
-            "const": "https://forms.yildizskylab.com"
-          },
-          "type": {
-            "type": "string",
-            "const": "com.yildizskylab.forms.account.erasure_completed"
-          },
-          "time": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "datacontenttype": {
-            "type": "string",
-            "const": "application/json"
-          },
-          "dataschema": {
-            "type": "string",
-            "format": "uri",
-            "const": "tag:yildizskylab.com,2026:schema:forms.account.erasure_completed:1"
           },
           "traceparent": {
             "type": "string",
