@@ -265,7 +265,7 @@ jobs:
         run: |
           set -euo pipefail
           docker run --rm --entrypoint /usr/bin/pwsh skymail-exchange-worker:check -NoLogo -NoProfile -NonInteractive -Command \
-            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.10') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
+            "Import-Module ExchangeOnlineManagement -ErrorAction Stop; \$v = (Get-Module ExchangeOnlineManagement).Version.ToString(); if (\$v -ne '3.11.1' -or \$PSVersionTable.PSVersion.ToString() -ne '7.6.11') { Write-Error \"\$v \$(\$PSVersionTable.PSVersion)\"; exit 1 }"
           # The package managers the image carries come with the pinned
           # PowerShell alone (under $PSHOME), as the exchange module does:
           # nothing installed from elsewhere. Their versions go to the log.
