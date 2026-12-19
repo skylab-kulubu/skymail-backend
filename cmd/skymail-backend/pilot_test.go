@@ -47,7 +47,7 @@ func TestPilotLetsOnlyItsPeopleIntoV1(t *testing.T) {
 	if status, body := c.do("GET", "/v1/me", "9f0e1d2c-0000-4000-8000-00000000f0f0", ""); status != 401 {
 		t.Errorf("forged: %d %s", status, body)
 	}
-	if status, body := c.do("GET", "/v1/metrics", "", ""); status != 200 ||
+	if status, body := scrape(c.t, c.app); status != 200 ||
 		!strings.Contains(body, "skymail_pilot_subjects 2\n") || !strings.Contains(body, "skymail_pilot_refused_total 3\n") {
 		t.Fatalf("metrics: %d %s", status, body)
 	}
@@ -58,7 +58,7 @@ func TestPilotLetsOnlyItsPeopleIntoV1(t *testing.T) {
 			t.Errorf("no pilot, as %s: %d %s", sub, status, body)
 		}
 	}
-	if status, body := open.do("GET", "/v1/metrics", "", ""); status != 200 || !strings.Contains(body, "skymail_pilot_subjects 0\n") {
+	if status, body := scrape(open.t, open.app); status != 200 || !strings.Contains(body, "skymail_pilot_subjects 0\n") {
 		t.Fatalf("no pilot, metrics: %d %s", status, body)
 	}
 }

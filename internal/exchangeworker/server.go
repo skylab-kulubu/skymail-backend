@@ -9,7 +9,7 @@ import (
 )
 
 // Server is the worker's internal HTTP: GET /healthz and GET /metrics, on the
-// environment's internal network only (no route on the edge).
+// container's loopback only (no route on the edge, none on the network).
 type Server struct {
 	metrics  *Metrics
 	stopping atomic.Bool

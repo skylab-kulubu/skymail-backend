@@ -60,6 +60,35 @@ func get(t *testing.T, app *fiber.App, path string, headers ...string) (int, str
 	return resp.StatusCode, string(body)
 }
 
+// scrape reads /v1/metrics as a caller inside the container does: over a real
+// connection from 127.0.0.1, the only peer the route answers (app.Test's
+// connection has none).
+func scrape(t *testing.T, app *fiber.App, headers ...string) (int, string) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &fasthttp.Server{Handler: app.Handler()}
+	go server.Serve(listener) // Shutdown below ends it
+	defer server.Shutdown()
+	req, err := http.NewRequest(fiber.MethodGet, "http://"+listener.Addr().String()+"/v1/metrics", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Close = true
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Set(headers[i], headers[i+1])
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body)
+}
+
 func TestHealthzAnswersWithoutTheDatabase(t *testing.T) {
 	app, _ := testApp(&fakeDB{err: errors.New("down")})
 	if status, _ := get(t, app, "/healthz"); status != 204 {
@@ -85,14 +114,19 @@ func TestReadyzFollowsTheDatabaseAndShutdown(t *testing.T) {
 	}
 }
 
-func TestMetricsOnlyOnTheDockerNetwork(t *testing.T) {
+func TestMetricsOnlyFromInsideTheContainer(t *testing.T) {
 	app, _ := testApp(&fakeDB{})
-	status, body := get(t, app, "/v1/metrics")
+	status, body := scrape(t, app)
 	if status != 200 || !strings.Contains(body, "skymail_ready 1") || !strings.Contains(body, "skymail_up 1") {
 		t.Fatalf("internal: %d %s", status, body)
 	}
-	if status, _ := get(t, app, "/v1/metrics", "X-Forwarded-For", "203.0.113.9"); status != 404 {
+	if status, _ := scrape(t, app, "X-Forwarded-For", "203.0.113.9"); status != 404 {
 		t.Fatalf("through the ingress: %d", status)
+	}
+	// app.Test's connection has no loopback peer, as a caller elsewhere on
+	// the Docker network.
+	if status, _ := get(t, app, "/v1/metrics"); status != 404 {
+		t.Fatalf("from the network: %d", status)
 	}
 }
 
@@ -143,7 +177,7 @@ func TestMetricsCarryTheReader(t *testing.T) {
 		// the runs all the same.
 		MailboxSizeMetrics: mailboxsize.NewMetrics(nil, "info@yildizskylab.com", 80),
 	})
-	status, body := get(t, app, "/v1/metrics")
+	status, body := scrape(t, app)
 	if status != 200 || !strings.Contains(body, `skymail_reader_reconciliations_total{mode="on"} 0`) || !strings.Contains(body, "skymail_ready 1") ||
 		!strings.Contains(body, "skymail_mailbox_size_alert_ratio 0.8\n") || !strings.Contains(body, `skymail_mailbox_size_runs_total{result="ok"} 0`) {
 		t.Fatalf("%d %s", status, body)

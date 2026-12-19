@@ -121,7 +121,7 @@ func TestMetricsCarryTheRequests(t *testing.T) {
 	app, _ := obsApp(t)
 	requestID(t, app, "/v1/me")
 	requestID(t, app, "/healthz")
-	status, body := get(t, app, "/v1/metrics")
+	status, body := scrape(t, app)
 	if status != 200 {
 		t.Fatalf("%d", status)
 	}
@@ -162,7 +162,7 @@ func TestPanicIsAServerError(t *testing.T) {
 	if line["level"] != "error" || line["status"] != float64(500) || line["route"] != "/boom/:id" {
 		t.Fatalf("line: %s", lines.String())
 	}
-	if _, body := get(t, app, "/v1/metrics"); !strings.Contains(body,
+	if _, body := scrape(t, app); !strings.Contains(body,
 		`http_server_request_duration_seconds_count{method="GET",route="/boom/:id",status_code="500"} 1`) {
 		t.Fatalf("no 500 in:\n%s", body)
 	}
