@@ -36,7 +36,7 @@ jobs:
       # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@c0dfba0da77b298373c419c6c9c5cafcbf79394f # v3.2.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-backend
       kaynak_bulma: gate-kosusu
@@ -55,7 +55,7 @@ jobs:
       # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@a5148a22efa387cf4c87eb3af0e59c521ee856c2 # v3.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@c0dfba0da77b298373c419c6c9c5cafcbf79394f # v3.2.0
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-exchange-worker
       dockerfile: exchange-worker/Dockerfile

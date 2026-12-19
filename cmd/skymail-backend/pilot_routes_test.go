@@ -94,7 +94,7 @@ func TestPilotLeavesServiceRoutesAndRolesAlone(t *testing.T) {
 	}
 
 	// /v1/metrics: no token, no gate; only the one person refused is counted.
-	status, body = raw("GET", "/v1/metrics", "", "")
+	status, body = scrape(t, c.app)
 	if status != 200 || !strings.Contains(body, "skymail_pilot_subjects 2\n") || !strings.Contains(body, "skymail_pilot_refused_total 1\n") {
 		t.Fatalf("metrics: %d %s", status, body)
 	}
