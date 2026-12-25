@@ -17,7 +17,7 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o skymail-exchange-worker ./cmd/skymail-exchange-worker
 
 # PowerShell 7.6.11 and ExchangeOnlineManagement 3.11.1
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:77715ec065db6f182bcccc57fe46b35d526b81d31c0bb0ff951ade2d2adcd414 AS powershell
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329 AS powershell
 # The release's SHA-256 (GitHub's digest of powershell-7.6.11-linux-x64.tar.gz).
 ADD --checksum=sha256:8c0150127a24e1d2058b725d205fde9c64217934f9ff7bb1b5e14ccc68a2d798 \
   https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/powershell-7.6.11-linux-x64.tar.gz /tmp/powershell.tar.gz
@@ -36,7 +36,7 @@ RUN echo "f08322e13620f84b10d77d320cec287cb348be8fcf6ac429b59d821de55ede33a7aed0
   && rm /tmp/powershell.tar.gz /tmp/exchangeonlinemanagement.nupkg
 
 # Final stage
-FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:77715ec065db6f182bcccc57fe46b35d526b81d31c0bb0ff951ade2d2adcd414
+FROM mcr.microsoft.com/dotnet/runtime-deps:10.0-noble@sha256:14ef568e29509363c849d0817d7cce71220d0c8b14d30911546320c956c09329
 ENV POWERSHELL_TELEMETRY_OPTOUT=1 \
     POWERSHELL_UPDATECHECK=Off \
     DOTNET_CLI_TELEMETRY_OPTOUT=1
