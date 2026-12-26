@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/skylab-kulubu/skykit-go/events"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -18,11 +17,8 @@ import (
 // second consume of the same event runs nothing, the hourly cleanup deletes
 // old records, and the table refuses an empty or overlong key part.
 func TestConsumedEventsOnSkyMailsMigration(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
-	if _, err := migrations.Run(ctx, db.URL); err != nil {
-		t.Fatal(err)
-	}
 	store := events.NewPostgres(db.Pool)
 
 	failed := errors.New("the handler failed")

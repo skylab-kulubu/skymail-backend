@@ -18,7 +18,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -73,10 +72,7 @@ func membersApp(t *testing.T, search handlers.MemberSearcher, names handlers.Nam
 // membersAppAt is membersApp on the clock *now.
 func membersAppAt(t *testing.T, search handlers.MemberSearcher, names handlers.NameSource, now *time.Time) (client, *addresses.Store) {
 	t.Helper()
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool)
 	h := handlers.NewAddresses(store, func() time.Time { return *now }).
 		WithMembers(&fakeMembers{said: map[string]core.Member{subMember: coreMember, subUse: coreYK}})
@@ -328,10 +324,7 @@ func (f *fakeYK) YK(context.Context) ([]core.YKMember, error) {
 // a disabled account, YK at the top alone (not a Member) or anyone core is
 // erasing. Only YK; core not answering is 503 with Retry-After.
 func TestYKWithoutAddress(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
 	store := addresses.NewStore(db.Pool)
 	const (

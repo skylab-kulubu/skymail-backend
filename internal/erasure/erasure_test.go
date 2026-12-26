@@ -13,7 +13,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -85,10 +84,7 @@ func (d *deadlineDrafts) EraseDrafts(_ context.Context, _ string, _ []string, de
 }
 
 func TestErase(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	member := addresses.Membership{Found: true, Member: true, Enabled: true}

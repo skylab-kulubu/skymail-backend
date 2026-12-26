@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/testpostgres/volume_test.go dosyasından kopyalanmıştır.
+// Bu dosya skylab-kulubu/skynotify-backend@3591fdf72756 internal/testpostgres/volume_test.go dosyasından kopyalanmıştır.
 // Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 package testpostgres_test
@@ -12,11 +12,13 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
-// The fixture starts postgres, whose image declares VOLUME
+// StartServer starts postgres, whose image declares VOLUME
 // /var/lib/postgresql/data, so each container gets an anonymous volume. --rm
 // discards that volume only when the container exits by itself; the fixture
 // forces it out instead, which leaves the volume behind unless -v is given.
 // One per test run adds up quietly until the disk is full.
+//
+// The shared server's container ends by itself, so --rm takes its volume.
 func TestStartDatabaseLeavesNoVolumeBehind(t *testing.T) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker not available")
@@ -27,7 +29,7 @@ func TestStartDatabaseLeavesNoVolumeBehind(t *testing.T) {
 	// The fixture's cleanup runs when its own test ends, so the assertion has to
 	// live outside it.
 	t.Run("fixture", func(t *testing.T) {
-		database := testpostgres.StartDatabase(t)
+		database := testpostgres.StartServer(t)
 		volumes = containerVolumes(t, database.URL)
 	})
 

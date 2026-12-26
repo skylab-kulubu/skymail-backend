@@ -18,7 +18,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -41,10 +40,7 @@ func (workerTokens) Verify(_ context.Context, authorization string) (erasuretoke
 // live command's record with its own token; nobody else, and nothing of an
 // answered or taken back command.
 func TestExchangeCommandRecord(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	addresses.SetExchangeMode(addresses.ExchangeAuto)
 	t.Cleanup(func() { addresses.SetExchangeMode(addresses.ExchangeManual) })

@@ -9,7 +9,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/erasure"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -21,10 +20,7 @@ func (f *forgotten) Forget(sub string) { *f = append(*f, sub) }
 // An erasure core confirms drops the person from what is kept in memory
 // (core.Names: their name); one core does not confirm drops nothing.
 func TestEraseForgetsTheName(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	now := func() time.Time { return t0 }
 
 	var names forgotten

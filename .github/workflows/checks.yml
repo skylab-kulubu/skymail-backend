@@ -196,8 +196,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # The integration tests start their own throwaway PostgreSQL through the
-      # runner's Docker (internal/testpostgres). Pulling the image now keeps it
+      # Each package's integration tests start one throwaway PostgreSQL through
+      # the runner's Docker (internal/testpostgres). Pulling the image now keeps it
       # off the tests' clock. The Exchange worker's script tests run the
       # runner's own pwsh (ubuntu-latest has PowerShell 7) over a stand-in
       # module; without pwsh they skip, and the skip fails the job.
@@ -209,7 +209,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
+          cache: false
+
+      # A cache of this job's own: the modules and main's newest build of the
+      # tests and of the race detector. Only a push to main or a manual run
+      # there saves one (below); each saves a new one, so it stays current.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: go-test-${{ runner.os }}-
 
       - name: go test
         shell: bash
@@ -229,6 +240,14 @@ jobs:
             echo "A test was skipped (often for want of Docker); see above."
             exit 1
           fi
+
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ github.run_id }}
 
   # The images ghcr.yml builds, built here without pushing, so a broken
   # Dockerfile shows on the pull request rather than after the merge: the

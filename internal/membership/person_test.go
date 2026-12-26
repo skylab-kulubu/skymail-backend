@@ -11,7 +11,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/membership"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -21,10 +20,7 @@ import (
 // release past the check's limit, counting the releases SkyMail made in the
 // check's window (24 hours).
 func TestPerson(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	f := &fakeCore{said: map[string]core.Member{}}
@@ -128,10 +124,7 @@ func TestPerson(t *testing.T) {
 // release are made under the release lock. Eight owners (limit 5), six
 // leave the club at once: five are released, one is held.
 func TestPersonConcurrentBrake(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	f := &fakeCore{said: map[string]core.Member{}}
@@ -199,10 +192,7 @@ func TestPersonConcurrentBrake(t *testing.T) {
 // counts the event's release once it is committed: neither slips between
 // the other's count and its releases.
 func TestPersonAndCheckShareTheReleaseLock(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	f := &fakeCore{said: map[string]core.Member{}}

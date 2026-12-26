@@ -19,7 +19,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailnotify"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/internal/signature"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
@@ -47,10 +46,7 @@ func fullApp(t *testing.T, now func() time.Time) (client, *addresses.Store) {
 // fullAppWith is fullApp with its database and core's fake.
 func fullAppWith(t *testing.T, now func() time.Time) (client, *addresses.Store, testpostgres.Database) {
 	t.Helper()
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool)
 	mailStore := mail.NewStore(db.Pool)
 	members := &fakeMembers{said: map[string]core.Member{subPlain: coreMember, subPlain2: coreMember, subYK: coreYK}}
