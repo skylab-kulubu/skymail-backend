@@ -24,7 +24,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -153,10 +152,7 @@ var coreNames = namesOf{subUse: "Ayşe Yılmaz", subYK: "Kağan Kıvanç"}
 //	09:00 m3        to Kağan, References forged to m1: T1
 func newMailFixture(t *testing.T) *mailFixture {
 	t.Helper()
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	f := &mailFixture{t: t, db: db, clock: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC)}
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)

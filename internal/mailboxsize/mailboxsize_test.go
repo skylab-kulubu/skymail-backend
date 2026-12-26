@@ -17,7 +17,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
 	"github.com/skylab-kulubu/skymail-backend/internal/graph"
 	"github.com/skylab-kulubu/skymail-backend/internal/mailboxsize"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -103,10 +102,7 @@ func newSkyNotify(t *testing.T) *skyNotify {
 }
 
 func TestMeasurement(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	const (

@@ -43,7 +43,7 @@ func rowCounts(t *testing.T, pool *pgxpool.Pool) map[string]int64 {
 // search column is computed again on the way in, through the search
 // functions.
 func TestDumpRestoresIntoAnEmptyDatabase(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
+	db := testpostgres.StartServer(t)
 	ctx := context.Background()
 	if _, err := migrations.Apply(ctx, db.URL); err != nil {
 		t.Fatal(err)

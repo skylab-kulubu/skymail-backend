@@ -39,6 +39,8 @@ SOFTWARE.
 | `internal/apperrors/problem.go` | `internal/apperrors/problem.go` | kopya |
 | `internal/testpostgres/postgres.go` | `internal/testpostgres/postgres.go` | kopya |
 | `internal/testpostgres/postgres_test.go` | `internal/testpostgres/postgres_test.go` | kopya |
+| `internal/testpostgres/shared.go` | `internal/testpostgres/shared.go` | kopya |
+| `internal/testpostgres/shared_test.go` | `internal/testpostgres/shared_test.go` | uyarlama |
 | `internal/testpostgres/volume_test.go` | `internal/testpostgres/volume_test.go` | kopya |
 | `internal/middlewares/internal_route_guard.go` | `internal/middlewares/internal_route_guard.go` | kopya |
 | `db/migrations/embed.go` | `db/migrations/embed.go` | kopya |

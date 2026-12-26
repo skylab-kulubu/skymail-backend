@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -57,10 +56,7 @@ func actions(lines []auditLine) []string {
 // One database for the store's tests; each subtest uses its own addresses
 // and people.
 func TestStore(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool)
 	ctx := context.Background()
 

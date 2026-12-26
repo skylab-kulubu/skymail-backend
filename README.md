@@ -695,7 +695,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 ## Test
 
-- `make test` (`go test -p 2 -count=1 ./...`). Veritabanı testleri kendi geçici PostgreSQL konteynerlerini açar (`internal/testpostgres`, `postgres:17-alpine`); Docker yoksa atlanır, CI'da atlanan test kırmızıdır.
+- `make test` (`go test -p 2 -count=1 ./...`). Veritabanı testleri geçici bir PostgreSQL konteyneri açar (`internal/testpostgres`, `postgres:17-alpine`): bir paketin testleri tek sunucuyu paylaşır, her test kendi veritabanında koşar. `StartMigrated` göçleri uygulanmış bir kopya, `StartDatabase` boş veritabanı (göçü sınayan testler için), `StartServer` teste özel sunucu verir. Docker yoksa atlanır, CI'da atlanan test kırmızıdır.
 - Bütün testler Sahte Graph'a karşı koşar (`internal/graph/fakegraph`): gerçek `info@`'ya hiçbir test gitmez. Uçtan uca testler `cmd/skymail-backend/*_test.go`'da; `TestEveryRouteNeedsARoleOrAnAddress` her rotanın rol ya da etkin adres istediğini denetler.
 
 ## CI

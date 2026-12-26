@@ -196,8 +196,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # The integration tests start their own throwaway PostgreSQL through the
-      # runner's Docker (internal/testpostgres). Pulling the image now keeps it
+      # Each package's integration tests start one throwaway PostgreSQL through
+      # the runner's Docker (internal/testpostgres). Pulling the image now keeps it
       # off the tests' clock. The Exchange worker's script tests run the
       # runner's own pwsh (ubuntu-latest has PowerShell 7) over a stand-in
       # module; without pwsh they skip, and the skip fails the job.
@@ -210,6 +210,13 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          # This file in the key gives the job a cache of its own, with the
+          # tests' and the race detector's builds. static's shorter job used
+          # to save the shared key first, without them.
+          cache-dependency-path: |
+            go.mod
+            go.sum
+            .github/workflows/checks.yml
 
       - name: go test
         shell: bash

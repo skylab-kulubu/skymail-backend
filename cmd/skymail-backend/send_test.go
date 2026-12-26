@@ -28,7 +28,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/imageproxy"
 	"github.com/skylab-kulubu/skymail-backend/internal/mail"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/reader"
 	"github.com/skylab-kulubu/skymail-backend/internal/send"
 	"github.com/skylab-kulubu/skymail-backend/internal/signature"
@@ -64,10 +63,7 @@ type sendFixture struct {
 
 func newSendFixture(t *testing.T) *sendFixture {
 	t.Helper()
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	f := &sendFixture{t: t, db: db, clock: time.Date(2026, 12, 3, 6, 0, 0, 0, time.UTC), logs: &bytes.Buffer{}}
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)

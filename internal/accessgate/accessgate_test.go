@@ -16,7 +16,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/accessgate"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -164,11 +163,8 @@ func TestModeFromEnv(t *testing.T) {
 // The record in PostgreSQL: a block is kept once, its first source stays,
 // and the reader tells blocked from not.
 func TestStore(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
-	if _, err := migrations.Run(ctx, db.URL); err != nil {
-		t.Fatal(err)
-	}
 	store := accessgate.NewStore(db.Pool)
 	if blocked, err := store.Blocked(ctx, person); err != nil || blocked {
 		t.Fatalf("before: %v %v", blocked, err)

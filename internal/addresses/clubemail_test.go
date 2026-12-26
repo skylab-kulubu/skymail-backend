@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -48,10 +47,7 @@ func syncOf(t *testing.T, db *pgxpool.Pool, owner string) (syncRow, bool) {
 // of the address state machine writes, in its own transaction, what the
 // owner's account should carry; pending never.
 func TestClubEmailOutbox(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool).WithAccountSync()
 	// The same database as a task whose sync does not write (off, dry-run).
 	quiet := addresses.NewStore(db.Pool)

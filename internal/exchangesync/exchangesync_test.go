@@ -23,7 +23,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangesync"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangeworker"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -51,10 +50,7 @@ func (d dbClaims) Claim(ctx context.Context, id uuid.UUID) (exchangecmd.Claim, e
 
 func migrated(t *testing.T) *pgxpool.Pool {
 	t.Helper()
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	return db.Pool
 }
 

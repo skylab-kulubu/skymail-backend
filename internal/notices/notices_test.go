@@ -15,7 +15,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/notices"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -154,10 +153,7 @@ func TestFromEnv(t *testing.T) {
 }
 
 func TestWorker(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	ctx := context.Background()
 	store := addresses.NewStore(db.Pool)
 	f := newFakeSkyNotify(t)

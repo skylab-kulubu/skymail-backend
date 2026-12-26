@@ -13,7 +13,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/clubemail"
 	"github.com/skylab-kulubu/skymail-backend/internal/core"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -52,10 +51,7 @@ type fixture struct {
 }
 
 func newFixture(t *testing.T) *fixture {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	f := &fixture{t: t, db: db.Pool, store: addresses.NewStore(db.Pool).WithAccountSync(), kc: newFakeKeycloak(t),
 		clock: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), logs: &syncLogs{}}
 	tokens := core.ServiceTokens(env(map[string]string{"KEYCLOAK_SERVICE_CLIENT_SECRET": "s1"}), f.kc.realmURL(),

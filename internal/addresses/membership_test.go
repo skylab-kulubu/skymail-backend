@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/apperrors"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -82,10 +81,7 @@ func assignMember(t *testing.T, store *addresses.Store, address, owner string, m
 }
 
 func TestMembership(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool)
 	ctx := context.Background()
 	night := func(n int) time.Time { return t0.Add(time.Duration(n) * 24 * time.Hour) }

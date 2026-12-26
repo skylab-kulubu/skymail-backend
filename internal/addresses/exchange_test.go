@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/skylab-kulubu/skymail-backend/internal/addresses"
 	"github.com/skylab-kulubu/skymail-backend/internal/exchangecmd"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
 
@@ -98,10 +97,7 @@ var member = addresses.Membership{Found: true, Member: true, Enabled: true}
 func eligible(context.Context, string) (addresses.Membership, error) { return member, nil }
 
 func TestExchangeCommands(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	store := addresses.NewStore(db.Pool)
 	ctx := context.Background()
 	auto := func(t *testing.T) {

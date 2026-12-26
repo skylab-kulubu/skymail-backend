@@ -14,7 +14,6 @@ import (
 	"github.com/skylab-kulubu/skymail-backend/internal/handlers"
 	"github.com/skylab-kulubu/skymail-backend/internal/health"
 	"github.com/skylab-kulubu/skymail-backend/internal/middlewares"
-	"github.com/skylab-kulubu/skymail-backend/internal/migrations"
 	"github.com/skylab-kulubu/skymail-backend/internal/oidc/oidctest"
 	"github.com/skylab-kulubu/skymail-backend/internal/testpostgres"
 )
@@ -126,10 +125,7 @@ func (c client) do(method, path, sub, body string) (int, string) {
 }
 
 func TestAddressRoutes(t *testing.T) {
-	db := testpostgres.StartDatabase(t)
-	if _, err := migrations.Run(context.Background(), db.URL); err != nil {
-		t.Fatal(err)
-	}
+	db := testpostgres.StartMigrated(t)
 	now := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
 	store := addresses.NewStore(db.Pool)
 	members := &fakeMembers{said: map[string]core.Member{subMember: coreYK, subUse: coreYK, subYK: coreYK}}

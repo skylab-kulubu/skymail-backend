@@ -1,4 +1,4 @@
-// Bu dosya skylab-kulubu/skynotify-backend@de5251439eeb internal/testpostgres/postgres.go dosyasından kopyalanmıştır.
+// Bu dosya skylab-kulubu/skynotify-backend@3591fdf72756 internal/testpostgres/postgres.go dosyasından kopyalanmıştır.
 // Copyright (c) 2026 Enes Genç. MIT Lisansı; tam metin: THIRD_PARTY_NOTICES.md.
 
 // Package testpostgres provides a disposable PostgreSQL fixture for integration tests.
@@ -15,25 +15,42 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Database is a disposable PostgreSQL fixture and its connection URL.
+// Database is a disposable PostgreSQL database and its connection URL.
 type Database struct {
 	Pool *pgxpool.Pool
 	URL  string
 	// Container is the Docker container the server runs in, for the tools
 	// that ship inside it (pg_dump, pg_restore) through docker exec. The
-	// database is skymailtest and its superuser postgres.
+	// database is skymailtest and its superuser postgres. Only StartServer
+	// sets it: the other databases share their server.
 	Container string
 }
 
-// Start launches PostgreSQL and registers all cleanup with t. Tests are skipped
-// when Docker is unavailable.
-func Start(t testing.TB) *pgxpool.Pool {
+// StartMigrated returns a database of t's own with every migration applied:
+// a copy of a template database the package's first caller migrates
+// (migrations.Run), so the migrations run once a package and not once a test.
+// Tests of the migrations themselves use StartDatabase and run them.
+func StartMigrated(t testing.TB) Database {
 	t.Helper()
-	return StartDatabase(t).Pool
+	server := sharedServer(t)
+	if err := server.migrateTemplate(); err != nil {
+		t.Fatalf("migrate the template database: %v", err)
+	}
+	return server.create(t, migratedTemplate)
 }
 
-// StartDatabase launches PostgreSQL and returns both its pool and URL.
+// StartDatabase returns an empty database of t's own. The server is the
+// package's, shared by its tests; what a test changes outside its database
+// (roles, settings, other databases) needs StartServer.
 func StartDatabase(t testing.TB) Database {
+	t.Helper()
+	return sharedServer(t).create(t, "template1")
+}
+
+// StartServer launches a PostgreSQL server of t's own, with an empty database
+// named skymailtest, and registers all cleanup with t. It costs a container
+// start: only for tests that work on the server or in its container.
+func StartServer(t testing.TB) Database {
 	t.Helper()
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker not available")
@@ -57,33 +74,49 @@ func StartDatabase(t testing.TB) Database {
 	// leak one and they accumulated until the disk filled.
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", name).Run() })
 
-	portCtx, cancelPort := context.WithTimeout(context.Background(), 30*time.Second)
-	hostport, err := waitForPublishedPort(portCtx, 100*time.Millisecond, func() ([]byte, error) {
-		return exec.Command("docker", "port", name, "5432/tcp").CombinedOutput()
-	})
-	cancelPort()
+	hostport, err := publishedPort(context.Background(), name)
 	if err != nil {
 		t.Fatal(err)
 	}
+	databaseURL := urlOf(hostport, "skymailtest")
+	pool, err := connect(context.Background(), databaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return Database{Pool: pool, URL: databaseURL, Container: name}
+}
 
-	databaseURL := fmt.Sprintf("postgres://postgres:postgres@%s/skymailtest?sslmode=disable", hostport)
+func urlOf(hostport, database string) string {
+	return fmt.Sprintf("postgres://postgres:postgres@%s/%s?sslmode=disable", hostport, database)
+}
+
+// publishedPort waits for the host port Docker publishes container's 5432 on.
+// The wait covers pulling the image, which docker run does first.
+func publishedPort(ctx context.Context, container string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	return waitForPublishedPort(ctx, 100*time.Millisecond, func() ([]byte, error) {
+		return exec.Command("docker", "port", container, "5432/tcp").CombinedOutput()
+	})
+}
+
+// connect opens a pool on databaseURL once the server answers.
+func connect(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.New(context.Background(), databaseURL)
+	if err != nil {
+		return nil, err
+	}
 	deadline := time.Now().Add(30 * time.Second)
 	for {
-		pool, poolErr := pgxpool.New(context.Background(), databaseURL)
-		if poolErr == nil {
-			poolErr = pool.Ping(context.Background())
+		if err = pool.Ping(ctx); err == nil {
+			return pool, nil
 		}
-		if poolErr == nil {
-			t.Cleanup(pool.Close)
-			return Database{Pool: pool, URL: databaseURL, Container: name}
-		}
-		if pool != nil {
+		if ctx.Err() != nil || time.Now().After(deadline) {
 			pool.Close()
+			return nil, fmt.Errorf("postgres never became ready: %w", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("postgres never became ready: %v", poolErr)
-		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 
