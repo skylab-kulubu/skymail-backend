@@ -209,14 +209,18 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-          cache: true
-          # This file in the key gives the job a cache of its own, with the
-          # tests' and the race detector's builds. static's shorter job used
-          # to save the shared key first, without them.
-          cache-dependency-path: |
-            go.mod
-            go.sum
-            .github/workflows/checks.yml
+          cache: false
+
+      # A cache of this job's own: the modules and main's newest build of the
+      # tests and of the race detector. Only a push to main or a manual run
+      # there saves one (below); each saves a new one, so it stays current.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: go-test-${{ runner.os }}-
 
       - name: go test
         shell: bash
@@ -236,6 +240,14 @@ jobs:
             echo "A test was skipped (often for want of Docker); see above."
             exit 1
           fi
+
+      - if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-test-${{ runner.os }}-${{ github.run_id }}
 
   # The images ghcr.yml builds, built here without pushing, so a broken
   # Dockerfile shows on the pull request rather than after the merge: the
