@@ -3,7 +3,7 @@
   "id": "tag:yildizskylab.com,2026:asyncapi:core-backend",
   "info": {
     "title": "core-backend olayları",
-    "version": "1.1.0",
+    "version": "1.3.0",
     "description": "core'un RabbitMQ'da okuduğu olaylar, tüketici gözüyle, ve yayımladığı olaylar (`core.events`, üretici gözüyle: `send`) (ADR-0071; `docs/integration-events.md`). Şemalar core'un okuduğu alanlardır; bilmediği alanı yok sayar (tolerant reader). Yayıncı örneklerinin bu şemalara uyduğunu e-skylab `tools/asyncapi/contracts.cjs` denetler (consumer-driven); core'un `contracts/` kopyalarıyla `cmd/core-backend` testi yayıncı örneklerini core'un çözücüsünden geçirir. Üretici sözleşmeleri üreticinin deposunda: Keycloak `e-skylab-keycloak/rabbitmq-provider/asyncapi.json`, Forms (Fatih taşıyana kadar) `e-skylab/docs/events/forms.asyncapi.json`. Platform dizini: e-skylab `docs/events/README.md`.\n\nGeçiş (ADR-0071 eki 2026-12-04): core bugün Forms'un eski adlarını (`source` `/forms`, `type` `forms.response.created`…) ve Keycloak sağlayıcısının 3.4.0 öncesi düz JSON biçimini (CloudEvents başlıksız; `source` `/keycloak`) de okur; geçişin son adımında bu okuma kalkar. Bu belge hedef sözleşmeyi gösterir.\n\n`core.events` (core'un yayımladığı olaylar) yolda: bu belgeye `send` işlemleri olarak eklenecek.\n\nCI: belge ve örnekler `scripts/asyncapi` ile doğrulanır; `cmd/core-backend` testi her örneği core'un gerçek çözücüsünden geçirir.",
     "contact": {
       "name": "SKY LAB",
@@ -30,7 +30,7 @@
     "coreKeycloak": {
       "address": "core.keycloak",
       "title": "core.keycloak kuyruğu",
-      "description": "`keycloak.events`'ten bağlı: e-skylab realm'inin başarılı REGISTER, UPDATE_EMAIL, UPDATE_PROFILE, DELETE_ACCOUNT kullanıcı olayları, her admin `USER` olayı ve `GROUP.DELETE`. Quorum, teslim sınırı 5, at-least-once DLX → `core.keycloak.dlq`.",
+      "description": "`keycloak.events`'ten bağlı: e-skylab realm'inin başarılı REGISTER, UPDATE_EMAIL, UPDATE_PROFILE, DELETE_ACCOUNT, UPDATE_CREDENTIAL, REMOVE_CREDENTIAL, FEDERATED_IDENTITY_LINK, REMOVE_FEDERATED_IDENTITY kullanıcı olayları, her admin `USER` olayı ve `GROUP.DELETE`. Quorum, teslim sınırı 5, at-least-once DLX → `core.keycloak.dlq`.",
       "messages": {
         "keycloakUserEvent": {
           "$ref": "#/components/messages/KeycloakUserEvent"
@@ -56,6 +56,10 @@
             "KK.EVENT.CLIENT.{realm}.SUCCESS.*.UPDATE_EMAIL",
             "KK.EVENT.CLIENT.{realm}.SUCCESS.*.UPDATE_PROFILE",
             "KK.EVENT.CLIENT.{realm}.SUCCESS.*.DELETE_ACCOUNT",
+            "KK.EVENT.CLIENT.{realm}.SUCCESS.*.UPDATE_CREDENTIAL",
+            "KK.EVENT.CLIENT.{realm}.SUCCESS.*.REMOVE_CREDENTIAL",
+            "KK.EVENT.CLIENT.{realm}.SUCCESS.*.FEDERATED_IDENTITY_LINK",
+            "KK.EVENT.CLIENT.{realm}.SUCCESS.*.REMOVE_FEDERATED_IDENTITY",
             "KK.EVENT.ADMIN.{realm}.SUCCESS.USER.*",
             "KK.EVENT.ADMIN.{realm}.SUCCESS.GROUP.DELETE"
           ],
@@ -716,7 +720,7 @@
         "name": "KeycloakUserEvent",
         "title": "Keycloak kullanıcı olayı (ikili kip)",
         "contentType": "application/json",
-        "summary": "Kullanıcı eşitlemesini uyandırır; `DELETE_ACCOUNT` silme dışı kişi silmeyi de. Veri Keycloak'tan okunur.",
+        "summary": "Kullanıcı eşitlemesini uyandırır; `DELETE_ACCOUNT` silme dışı kişi silmeyi de. `UPDATE_CREDENTIAL`, `REMOVE_CREDENTIAL`, `FEDERATED_IDENTITY_LINK` ve `REMOVE_FEDERATED_IDENTITY` kişiye güvenlik bildirimi yazar. Veri Keycloak'tan okunur.",
         "headers": {
           "$ref": "#/components/schemas/KeycloakUserHeaders"
         },
@@ -748,6 +752,49 @@
             "payload": {
               "id": "8c1f2a4e-6b3d-4f7a-9e1c-5d2b8a0f4e61",
               "type": "REGISTER",
+              "realmId": "5b0e7c2d-1a3f-4b6e-9d8c-7e2f1a0b3c45",
+              "clientId": "account-center",
+              "userId": "0d4a6b2e-3c1f-4e8a-9b7d-2f5c8e1a6d30",
+              "time": 1796385600000
+            }
+          },
+          {
+            "name": "update_credential",
+            "summary": "Yeni geçiş anahtarı (UPDATE_CREDENTIAL): core kişiye güvenlik bildirimi yazar",
+            "headers": {
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_id": "3f6d9b0a-7c21-4d58-8e4b-1a9f5c7d2e83",
+              "cloudEvents_source": "https://e.yildizskylab.com/realms/e-skylab",
+              "cloudEvents_type": "com.yildizskylab.keycloak.update_credential",
+              "cloudEvents_time": "2026-12-04T12:00:00Z",
+              "cloudEvents_subject": "users/0d4a6b2e-3c1f-4e8a-9b7d-2f5c8e1a6d30",
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:keycloak.user-event:1"
+            },
+            "payload": {
+              "id": "3f6d9b0a-7c21-4d58-8e4b-1a9f5c7d2e83",
+              "type": "UPDATE_CREDENTIAL",
+              "realmId": "5b0e7c2d-1a3f-4b6e-9d8c-7e2f1a0b3c45",
+              "clientId": "account-center",
+              "userId": "0d4a6b2e-3c1f-4e8a-9b7d-2f5c8e1a6d30",
+              "credentialType": "webauthn-passwordless",
+              "time": 1796385600000
+            }
+          },
+          {
+            "name": "federated_identity_link",
+            "summary": "Var olan hesaba giriş hesabı bağlandı (FEDERATED_IDENTITY_LINK): core kişiye güvenlik bildirimi yazar",
+            "headers": {
+              "cloudEvents_specversion": "1.0",
+              "cloudEvents_id": "b4e17c92-5a0d-4f63-9c8b-2d6f1e3a7b50",
+              "cloudEvents_source": "https://e.yildizskylab.com/realms/e-skylab",
+              "cloudEvents_type": "com.yildizskylab.keycloak.federated_identity_link",
+              "cloudEvents_time": "2026-12-04T12:00:00Z",
+              "cloudEvents_subject": "users/0d4a6b2e-3c1f-4e8a-9b7d-2f5c8e1a6d30",
+              "cloudEvents_dataschema": "tag:yildizskylab.com,2026:schema:keycloak.user-event:1"
+            },
+            "payload": {
+              "id": "b4e17c92-5a0d-4f63-9c8b-2d6f1e3a7b50",
+              "type": "FEDERATED_IDENTITY_LINK",
               "realmId": "5b0e7c2d-1a3f-4b6e-9d8c-7e2f1a0b3c45",
               "clientId": "account-center",
               "userId": "0d4a6b2e-3c1f-4e8a-9b7d-2f5c8e1a6d30",
@@ -1282,6 +1329,11 @@
           "userId": {
             "type": "string",
             "maxLength": 255
+          },
+          "credentialType": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "`UPDATE_CREDENTIAL` ve `REMOVE_CREDENTIAL`'da: `password`, `otp`, `webauthn-passwordless`, `webauthn`; başka her değer `other` okunur."
           },
           "resourceType": {
             "type": "string",
