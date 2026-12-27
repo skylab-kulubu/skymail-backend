@@ -79,7 +79,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/surum-etiketi.yml@448aa8168a989b5b0e66f06b089c882abac9d70a # v4.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/surum-etiketi.yml@a7b2b7b70a8fa42c08299fc6f6b0884966534f11 # v5.0.0
     with:
       imajlar: ghcr.io/skylab-kulubu/skymail-backend ghcr.io/skylab-kulubu/skymail-exchange-worker
       etiket: ${{ github.event.release.tag_name || inputs.etiket }}

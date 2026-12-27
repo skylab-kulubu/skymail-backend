@@ -3,8 +3,9 @@ name: Migrations
 # Every migration is checked before it reaches production (ADR 0105): the migrations already in
 # production stay byte for byte, a migration merged into main is never changed or deleted, a new
 # migration is numbered after production's last one and passes squawk (lock rules; a deliberate
-# exception is a squawk-ignore comment with its reason on the same line), and its optional
-# "-- kilit: <tables>" header and verify file are well formed. The release train reads the report
+# exception is a squawk-ignore comment with its reason on the same line), its optional
+# "-- kilit: <tables>" header is well formed, and it comes with its verify file (<version>.verify.sql:
+# one SELECT that says 0 before the migration and 1 after it). The release train reads the report
 # (artifact goc-denetimi) of the main push run of the commit it ships.
 on:
   pull_request:
@@ -24,6 +25,6 @@ jobs:
   goc:
     permissions:
       contents: read
-    uses: skylab-kulubu/e-skylab/.github/workflows/goc-denetimi.yml@448aa8168a989b5b0e66f06b089c882abac9d70a # v4.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/goc-denetimi.yml@a7b2b7b70a8fa42c08299fc6f6b0884966534f11 # v5.0.0
     with:
       motor: golang-migrate
