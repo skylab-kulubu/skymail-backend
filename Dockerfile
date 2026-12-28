@@ -11,11 +11,11 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -o skymail-backend ./cmd/skymail-backend
 
 # Final stage: pinned by tag and digest (Dependabot's docker updates move both).
-FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-# The base image still has BusyBox 1.38.0-r9; the apk upgrade takes its security
-# fix (CVE-2026-124747, 1.38.0-r12 and later). Drop it once the base image has it.
+FROM alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS son
+# The apk upgrade takes every security fix that came after the base image; ghcr.yml
+# runs this stage without the build cache, so each build asks again.
 RUN apk add --no-cache ca-certificates tzdata \
- && apk upgrade --no-cache busybox busybox-binsh ssl_client \
+ && apk upgrade --no-cache \
  && adduser -S -D -H skymail
 WORKDIR /app
 COPY --from=builder /app/skymail-backend .

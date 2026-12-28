@@ -21,4 +21,4 @@ jobs:
   satirlar:
     permissions:
       contents: read
-    uses: skylab-kulubu/e-skylab/.github/workflows/pr-yayin-satirlari.yml@a7b2b7b70a8fa42c08299fc6f6b0884966534f11 # v5.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/pr-yayin-satirlari.yml@195ce6a56cdcb92b8826efe96d64ba8650f87e08 # v6.0.0
