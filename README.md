@@ -645,6 +645,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 - API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
 - Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular, `skymail-backend migrate` yalnız göçleri uygulayıp çıkar ([Göç işi](#göç-işi)).
+- Doğrulama dosyası: her yeni göçün yanında `db/migrations/<sürüm>.verify.sql` durur: tek deyim, `SELECT CASE WHEN <koşul> THEN 1 ELSE 0 END;`. Göçten önce `0`, sonra ve aynı yayındaki sonraki göçlerden sonra `1` döner. Yayın, getirdiği bütün göçlerin sorgularını ilk göç uygulanmadan önce koşar; bu yüzden sorgu, aynı yayındaki önceki göçler henüz yokken de hata vermeden `0` dönmelidir. Örnek: önceki göç `notes` tablosunu açıyorsa sütun sorgusunda `'public.notes'::regclass` hata verir ve yayın durur, `to_regclass('public.notes')` ise `NULL` döner. Yanıtları gerçek Postgres'te `internal/migrations/verify_files_test.go` sınar; önceki bir göç olmadan `0` diyemeyen ya da sonradan boşa düşen dosya oradaki listelere nedeniyle yazılır.
 - Ayar ortamdan okunur; çalışma dizininde `.env` varsa ortamda olmayan değerler ondan gelir (`.env` git'e girmez; örnek `.env.example`).
 
 ### Ortam değişkenleri
