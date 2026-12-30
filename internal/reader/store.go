@@ -176,6 +176,15 @@ func (s *Store) Known(ctx context.Context, graphIDs []string) (map[string]Known,
 	return out, rows.Err()
 }
 
+// Readable is the Graph ids of the last n messages indexed with their body.
+func (s *Store) Readable(ctx context.Context, n int) ([]string, error) {
+	rows, err := s.db.Query(ctx, `SELECT graph_id FROM messages WHERE body_failure IS NULL ORDER BY id DESC LIMIT $1`, n)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // SetJunk changes whether an indexed message is junk (it was moved into or
 // out of the Junk Email folder).
 func (s *Store) SetJunk(ctx context.Context, id int64, junk bool) error {

@@ -227,6 +227,7 @@ type Message struct {
 
 	graphID  string
 	bodyText string
+	bodyLost bool
 }
 
 // Assignee is someone a message of the team's was given to: the active
@@ -241,6 +242,10 @@ func (m Message) GraphID() string { return m.graphID }
 
 // BodyText is the plain text of the body the index keeps (at most 100 KB).
 func (m Message) BodyText() string { return m.bodyText }
+
+// BodyLost says the message was indexed without its body: Graph kept
+// refusing it (messages.body_failure).
+func (m Message) BodyLost() bool { return m.bodyLost }
 
 // ThreadSummary is one row of a list: a conversation as the view sees it in
 // a folder.

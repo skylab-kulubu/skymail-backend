@@ -701,8 +701,70 @@ func TestReader(t *testing.T) {
 		}
 	})
 
+	t.Run("a message whose body is always a 500 is passed over once another one's body is read", func(t *testing.T) {
+		e := newEnv(t, db.Pool, ModeOn)
+		e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+		e.open()
+		// Three bodies the index has: one is compared with, one has gone bad
+		// too, one is gone from the mailbox.
+		e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Saglam", ReceivedAt: now0.Add(-5 * time.Minute)})
+		bad := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Sonradan", ReceivedAt: now0.Add(-4 * time.Minute)})
+		gone := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Silinen", ReceivedAt: now0.Add(-3 * time.Minute)})
+		e.poll()
+		e.fake.Remove(gone)
+		broken := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Bozuk", ReceivedAt: now0.Add(-2 * time.Minute)})
+		next := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Sonraki", ReceivedAt: now0.Add(-time.Minute)})
+		e.fake.FailNextOn("/"+bad, 1, http.StatusInternalServerError, "ErrorInternalServerError", "")
+		e.fake.FailNextOn("/"+broken, BodyPolls, http.StatusInternalServerError, "ErrorInternalServerError", "")
+		for range BodyPolls - 1 {
+			e.clock = e.clock.Add(time.Minute)
+			if err := e.reader.Poll(ctx); err == nil || e.row(broken).Indexed || e.row(next).Indexed {
+				t.Fatalf("given up too early (%v)", err)
+			}
+		}
+		e.clock = e.clock.Add(time.Minute)
+		e.poll()
+		if r := e.row(broken); !r.Indexed || r.Body != "" || e.row(next).Body != "Sonraki" {
+			t.Fatalf("passed over %t, bodies %q, %q", r.Indexed, r.Body, e.row(next).Body)
+		}
+		if e.count(`SELECT count(*) FROM messages WHERE graph_id = $1 AND body_failure = 'graph: 500 ErrorInternalServerError'`, broken) != 1 ||
+			e.count(`SELECT count(*) FROM messages WHERE body_failure IS NOT NULL`) != 1 {
+			t.Fatal("no trace of the missing body")
+		}
+	})
+
+	t.Run("every body refused: nothing is indexed without its body", func(t *testing.T) {
+		for _, status := range []int{http.StatusBadRequest, http.StatusGone, http.StatusInternalServerError} {
+			e := newEnv(t, db.Pool, ModeOn)
+			e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+			e.open()
+			before := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Onceki", ReceivedAt: now0.Add(-3 * time.Minute)})
+			e.poll()
+			ids := []string{
+				e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Bir", ReceivedAt: now0.Add(-2 * time.Minute)}),
+				e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Iki", ReceivedAt: now0.Add(-time.Minute)}),
+			}
+			polls := 2 * BodyPolls
+			e.fake.FailNextOn("/"+ids[0], polls, status, "ErrorX", "")
+			e.fake.FailNextOn("/"+before, polls-BodyPolls+1, status, "ErrorX", "")
+			for range polls {
+				e.clock = e.clock.Add(time.Minute)
+				if err := e.reader.Poll(ctx); err == nil || e.row(ids[0]).Indexed || e.row(ids[1]).Indexed {
+					t.Fatalf("%d: passed over (%v)", status, err)
+				}
+			}
+			e.clock = e.clock.Add(time.Minute)
+			e.poll()
+			if a, b := e.row(ids[0]).Body, e.row(ids[1]).Body; a != "Bir" || b != "Iki" ||
+				e.count(`SELECT count(*) FROM messages WHERE body_failure IS NOT NULL`) != 0 {
+				t.Fatalf("%d: after it, bodies %q, %q", status, a, b)
+			}
+		}
+	})
+
 	t.Run("an outage is waited for, however long: nothing is indexed without its body", func(t *testing.T) {
 		// How many requests one poll makes for the body before it fails.
+		// The index is empty: with nothing to compare with, a 500 waits too.
 		for status, tries := range map[int]int{http.StatusUnauthorized: 2, http.StatusForbidden: 1, http.StatusTooManyRequests: 4,
 			http.StatusInternalServerError: 1, http.StatusServiceUnavailable: 4} {
 			e := newEnv(t, db.Pool, ModeOn)

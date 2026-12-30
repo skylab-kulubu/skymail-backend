@@ -425,7 +425,7 @@ components:
         body_unavailable:
           description: |-
             BodyUnavailable: info@ no longer gives the body; text is the plain
-            text the index keeps.
+            text the index keeps (empty when the body was never read).
           type: boolean
         cc:
           items:
