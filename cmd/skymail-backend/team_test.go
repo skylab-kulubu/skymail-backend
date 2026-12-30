@@ -794,3 +794,30 @@ func TestTeamMailbox(t *testing.T) {
 		}
 	})
 }
+
+// YK writes to a member as info@; the member's answer goes to info@, where
+// the team sees it.
+func TestAPersonsReplyToInfo(t *testing.T) {
+	f := newTeamFixture(t)
+	raw, _ := json.Marshal(map[string]any{"to": []map[string]string{{"address": ayse}}, "cc": []map[string]string{{"address": sponsor}},
+		"subject": "Ekipten soru", "body": map[string]string{"content_type": "text", "content": "Gelir misin?"}})
+	f.want(f.request("POST", teamPath("/messages"), subTeamOnly,
+		map[string]string{"Content-Type": "application/json", "Idempotency-Key": f.key()}, raw), 202, "")
+	f.clock = f.clock.Add(time.Minute)
+	f.poll()
+	id := f.messageID(subUse, "Ekipten soru")
+	for mode, cc := range map[string]int{"reply": 0, "reply-all": 1} {
+		var c send.Compose
+		f.get(fmt.Sprintf("/v1/me/messages/%d/compose?mode=%s", id, mode), subUse, &c)
+		if c.From != ayse || len(c.To) != 1 || c.To[0].Address != addresses.Mailbox || len(c.Cc) != cc {
+			t.Fatalf("%s: %+v", mode, c)
+		}
+	}
+	f.want(f.respond(subUse, f.key(), "reply", id, map[string]any{"body": map[string]string{"content_type": "text", "content": "Gelirim"}}), 202, "")
+	f.clock = f.clock.Add(time.Minute)
+	f.poll()
+	if n := f.count(`SELECT count(*) FROM messages m JOIN access a ON a.message_id = m.id
+		WHERE a.view = 'team' AND m.direction = 'received' AND m.subject = 'RE: Ekipten soru' AND m.from_address = $1`, ayse); n != 1 {
+		t.Fatalf("the team sees %d answers", n)
+	}
+}

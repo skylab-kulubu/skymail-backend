@@ -33,8 +33,8 @@ import (
 // parts). A field left out takes its default (GET
 // /v1/me/messages/{id}/compose): from the caller's own address; to and cc
 // the original's sender (its Reply-To when it has one), for a reply to all
-// its To and Cc too, without the caller's own address and info@; none for
-// a forward; the subject "RE: …" or "FW: …"; the original quoted. An empty
+// its To and Cc too, without the caller's own address and info@ (info@
+// stays when the original came from it); none for a forward; the subject "RE: …" or "FW: …"; the original quoted. An empty
 // list is a list: "cc": [] sends without Cc. Nothing else is taken.
 type ResponseMessage struct {
 	// From is the caller's own active club address (the default).
@@ -104,7 +104,8 @@ var ErrOriginalGone = apperrors.New("mail.original_gone",
 // own, a reply to one's own message), for a reply to all its To and Cc
 // too; nobody for a forward. own and the mailbox (info@)
 // are left out, plus tags and all; so is an address SkyMail would not send
-// to. The subject is the original's with "RE: " or "FW: " before it
+// to. The mailbox is left out as a recipient only: a person's reply to a
+// message that came from it goes to it. The subject is the original's with "RE: " or "FW: " before it
 // (unless it has one already).
 func Defaults(kind string, o graph.Message, own, mailbox string) (to, cc []Recipient, subject string) {
 	if o.Subject != nil {
@@ -136,10 +137,15 @@ func Defaults(kind string, o graph.Message, own, mailbox string) (to, cc []Recip
 		}
 		return out
 	}
-	fromOwn := false
+	fromOwn, fromMailbox := false, false
 	if o.From != nil {
 		address, _ := Address(o.From.EmailAddress.Address)
-		fromOwn = reader.ClubAddress(mailbox, strings.ToLower(address)) == strings.ToLower(own)
+		from := reader.ClubAddress(mailbox, strings.ToLower(address))
+		fromOwn, fromMailbox = from == strings.ToLower(own), from == strings.ToLower(mailbox)
+	}
+	if fromMailbox && !fromOwn {
+		// info@ wrote it: the answer may go there (not as info@ itself).
+		delete(seen, strings.ToLower(mailbox))
 	}
 	sender := o.ReplyTo
 	if len(sender) == 0 && o.From != nil {
@@ -152,6 +158,8 @@ func Defaults(kind string, o graph.Message, own, mailbox string) (to, cc []Recip
 		// wrote it, never to the others it went to.
 		to = keep([]graph.Recipient{*o.From})
 	}
+	// Among the others it went to, info@ is left out all the same.
+	seen[strings.ToLower(mailbox)] = true
 	if kind == graph.ReplyAll {
 		return append(to, keep(o.ToRecipients)...), keep(o.CcRecipients), subject
 	}

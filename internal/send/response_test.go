@@ -70,10 +70,34 @@ func TestDefaults(t *testing.T) {
 			t.Errorf("Reply-To %s, to all: %s; %s", replyTo, addressesOf(to), addressesOf(cc))
 		}
 	}
-	// From info@ itself, its Reply-To one's own: nobody (the person says).
-	o.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Address: mailbox}}
-	if to, _, _ := Defaults(graph.Reply, o, own, mailbox); len(to) != 0 {
-		t.Errorf("from info@: %s", addressesOf(to))
+	// From info@ (YK wrote to the person as info@): the answer goes to info@,
+	// once, a reply to all's too; with a Reply-To of one's own as well. A
+	// Reply-To of someone else's is followed, info@ a recipient then.
+	o.From = &graph.Recipient{EmailAddress: graph.EmailAddress{Name: "SKY LAB", Address: "Info@yildizskylab.com"}}
+	for _, c := range []struct{ replyTo, reply, all string }{
+		{"", "Info@yildizskylab.com", "Info@yildizskylab.com,ayse.yilmaz@yildizskylab.com,x@example.com"},
+		{own, "Info@yildizskylab.com", "Info@yildizskylab.com,ayse.yilmaz@yildizskylab.com,x@example.com"},
+		{mailbox, mailbox, mailbox + ",ayse.yilmaz@yildizskylab.com,x@example.com"},
+		{"yanit@example.com", "yanit@example.com", "yanit@example.com,ayse.yilmaz@yildizskylab.com,x@example.com"},
+	} {
+		o.ReplyTo = nil
+		if c.replyTo != "" {
+			o.ReplyTo = rcpt(c.replyTo)
+		}
+		if to, _, _ := Defaults(graph.Reply, o, own, mailbox); addressesOf(to) != c.reply {
+			t.Errorf("from info@, Reply-To %q: %s", c.replyTo, addressesOf(to))
+		}
+		if to, cc, _ := Defaults(graph.ReplyAll, o, own, mailbox); addressesOf(to) != c.all || addressesOf(cc) != "y@example.com" {
+			t.Errorf("from info@, Reply-To %q, to all: %s; %s", c.replyTo, addressesOf(to), addressesOf(cc))
+		}
+	}
+	// As info@ itself, its own message: to whom it went, never back to info@.
+	o.ReplyTo = nil
+	if to, _, _ := Defaults(graph.Reply, o, mailbox, mailbox); addressesOf(to) != own+",ayse.yilmaz@yildizskylab.com,x@example.com" {
+		t.Errorf("info@ answers its own: %s", addressesOf(to))
+	}
+	if to, cc, _ := Defaults(graph.ReplyAll, o, mailbox, mailbox); strings.Contains(strings.ToLower(addressesOf(to)+addressesOf(cc)), mailbox) {
+		t.Errorf("info@ answers its own, to all: %s; %s", addressesOf(to), addressesOf(cc))
 	}
 	// One's own message: to whom it went.
 	o.ReplyTo, o.From = nil, &graph.Recipient{EmailAddress: graph.EmailAddress{Address: own}}
