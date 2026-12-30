@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -657,6 +658,69 @@ func TestReader(t *testing.T) {
 			t.Fatalf("the failure was not logged: %s", e.logs.String())
 		}
 		e.noPersonalData("Birinci", "Ikinci")
+	})
+
+	t.Run("a message whose body Graph keeps refusing is indexed without it; the mail after it flows", func(t *testing.T) {
+		for _, status := range []int{http.StatusBadRequest, http.StatusGone} {
+			e := newEnv(t, db.Pool, ModeOn)
+			e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+			e.open()
+			broken := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Bozuk", ReceivedAt: now0.Add(-2 * time.Minute)})
+			next := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Sonraki", ReceivedAt: now0.Add(-time.Minute)})
+			e.fake.FailNextOn("/"+broken, BodyPolls, status, "ErrorInvalidRequest", "")
+			for range BodyPolls - 1 {
+				if err := e.reader.Poll(ctx); err == nil {
+					t.Fatalf("%d: given up too early", status)
+				}
+				e.clock = e.clock.Add(time.Minute)
+			}
+			if e.row(broken).Indexed || e.row(next).Indexed {
+				t.Fatalf("%d: indexed before the last try", status)
+			}
+			e.poll()
+			for _, id := range []string{broken, next} {
+				eq(t, "views", e.views(id), []string{"person:" + subK + " to"})
+			}
+			if e.row(broken).Body != "" || e.row(next).Body != "Sonraki" {
+				t.Fatalf("%d: bodies %q, %q", status, e.row(broken).Body, e.row(next).Body)
+			}
+			// The trace: which one, and why.
+			class := fmt.Sprintf("graph: %d ErrorInvalidRequest", status)
+			if n := e.count(`SELECT count(*) FROM messages WHERE graph_id = $1 AND body_failure = $2`, broken, class); n != 1 ||
+				e.count(`SELECT count(*) FROM messages WHERE body_failure IS NOT NULL`) != 1 {
+				t.Fatalf("%d: no trace of the missing body", status)
+			}
+			e.metric(`skymail_reader_messages_total{mode="on",result="body_refused"} 1`, `skymail_reader_messages_total{mode="on",result="indexed"} 2`)
+			if strings.Count(e.logs.String(), `"event":"body_refused"`) != 1 {
+				t.Fatalf("the log: %s", e.logs.String())
+			}
+			e.noPersonalData("Bozuk", "Sonraki")
+			e.clock = e.clock.Add(time.Minute)
+			e.poll()
+			e.metric(`skymail_reader_messages_total{mode="on",result="body_refused"} 1`)
+		}
+	})
+
+	t.Run("an outage is waited for, however long: nothing is indexed without its body", func(t *testing.T) {
+		// How many requests one poll makes for the body before it fails.
+		for status, tries := range map[int]int{http.StatusUnauthorized: 2, http.StatusForbidden: 1, http.StatusTooManyRequests: 4,
+			http.StatusInternalServerError: 1, http.StatusServiceUnavailable: 4} {
+			e := newEnv(t, db.Pool, ModeOn)
+			e.activate(kagan, subK, now0.Add(-30*24*time.Hour))
+			e.open()
+			id := e.deliver(fakegraph.Inbound{To: addr(kagan), Subject: "Kesinti", ReceivedAt: now0.Add(-time.Minute)})
+			e.fake.FailNextOn("/"+id, 2*BodyPolls*tries, status, "ErrorX", "")
+			for range 2 * BodyPolls {
+				if err := e.reader.Poll(ctx); err == nil || e.row(id).Indexed {
+					t.Fatalf("%d: passed over (%v)", status, err)
+				}
+				e.clock = e.clock.Add(time.Minute)
+			}
+			e.poll()
+			if r := e.row(id); r.Body != "Kesinti" || e.count(`SELECT count(*) FROM messages WHERE body_failure IS NOT NULL`) != 0 {
+				t.Fatalf("%d: after it, body %q", status, r.Body)
+			}
+		}
 	})
 
 	t.Run("one reader at a time", func(t *testing.T) {

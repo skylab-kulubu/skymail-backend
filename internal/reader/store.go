@@ -36,6 +36,7 @@ type Item struct {
 	From, FromName, Sender string
 	To, Cc, Bcc            []graph.EmailAddress
 	Preview, BodyText      string
+	BodyFailure            string // why BodyText is missing: Graph kept refusing it (FailureClass)
 	HasAttachments         bool
 	Importance             string
 	Junk                   bool
@@ -559,12 +560,12 @@ func insertMessage(ctx context.Context, tx pgx.Tx, it Item, thread int64, duplic
 	err = tx.QueryRow(ctx, `
 		INSERT INTO messages (graph_id, internet_message_id, duplicate_of, direction, thread_id, received_at,
 			subject, from_address, from_name, sender_address, to_recipients, cc_recipients, bcc_recipients,
-			preview, body_text, has_attachments, importance, junk, scl, hint, class, send_id, in_reply_to, reference_ids)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
+			preview, body_text, has_attachments, importance, junk, scl, hint, class, send_id, in_reply_to, reference_ids, body_failure)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
 		RETURNING id`,
 		it.GraphID, nullable(it.InternetMessageID), duplicateOf, it.Direction, thread, it.ReceivedAt,
 		it.Subject, nullable(it.From), nullable(it.FromName), nullable(it.Sender), to, cc, bcc,
 		it.Preview, it.BodyText, it.HasAttachments, it.Importance, it.Junk, it.SCL, hint, r.Class, it.SendID,
-		nullable(it.InReplyTo), refs).Scan(&id)
+		nullable(it.InReplyTo), refs, nullable(it.BodyFailure)).Scan(&id)
 	return id, err
 }

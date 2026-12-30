@@ -6,6 +6,7 @@ package reader
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -33,6 +34,9 @@ const (
 	// maxPages bounds one pass: 2000 pages of 50 is far more than 7 days of
 	// the club's mail.
 	maxPages = 2000
+	// BodyPolls is how many polls in a row Graph may refuse one message's
+	// body (bodyRefused) before the message is indexed without it.
+	BodyPolls = 5
 	// MaxBodyText is the plain text kept for search (SPEC §6.1: 100 KB).
 	MaxBodyText = 100 << 10
 )
@@ -53,6 +57,14 @@ type Reader struct {
 	metrics *Metrics
 
 	sentFolder, junkFolder, draftsFolder, outboxFolder string
+
+	// refused is the message whose body Graph refuses, and for how many
+	// polls: a poll stops at the first one, so there is one at a time. A
+	// new process counts from zero.
+	refused struct {
+		id    string
+		polls int
+	}
 }
 
 // Option changes a Reader.
@@ -366,6 +378,18 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 		case errors.Is(err, graph.ErrTooLarge):
 			counts.Messages["body_too_large"]++
 			text = ""
+		case bodyRefused(err):
+			// The list was just read with the same token: it is this message.
+			// A few polls stop here; then it must not stop the reader for
+			// good (the mailbox is everyone's). It is indexed without its
+			// body, marked with why (messages.body_failure).
+			if r.refused.id != m.ID {
+				r.refused.id, r.refused.polls = m.ID, 0
+			}
+			if r.refused.polls++; r.refused.polls < BodyPolls {
+				return err
+			}
+			it.BodyFailure = FailureClass(err)
 		case err != nil:
 			return err
 		}
@@ -380,6 +404,11 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 		}
 		if err != nil {
 			return err
+		}
+		if it.BodyFailure != "" {
+			counts.Messages["body_refused"]++
+			r.logger.Warn().Str("event", "body_refused").Int64("message", res.MessageID).Str("error", it.BodyFailure).
+				Msg("reader: Graph keeps refusing a message's body; indexed without it")
 		}
 		if res.Duplicate {
 			counts.Messages["duplicate"]++
@@ -583,6 +612,16 @@ func emailAddresses(rs []graph.Recipient) []graph.EmailAddress {
 		out = append(out, graph.EmailAddress{Name: graph.Truncate(r.EmailAddress.Name, 512), Address: a})
 	}
 	return out
+}
+
+// bodyRefused says err is Graph's lasting refusal of the one message asked
+// for (400, 410; a 404 is graph.ErrGone). Nothing else is: a refused token
+// or permission (401, 403), a throttle, a 5xx or a lost connection is about
+// every message, and giving up on those would index an outage's mail without
+// its text.
+func bodyRefused(err error) bool {
+	var refused *graph.Error
+	return errors.As(err, &refused) && (refused.Status == http.StatusBadRequest || refused.Status == http.StatusGone)
 }
 
 // dataError says err is PostgreSQL refusing the data (SQLSTATE class 22,
