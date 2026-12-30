@@ -14,7 +14,8 @@ name: Checks
 # One required check: gate.
 #
 # Whatever the mode, the migrations a pull request adds are numbered after the last one of the
-# branch it goes into (scripts/migration-order).
+# branch it goes into (scripts/migration-order). A push to main is held to the commit before it: a
+# pull request whose green check was older than main's last migration is seen there.
 on:
   pull_request:
   push:
@@ -122,16 +123,17 @@ jobs:
           printf 'mode=fast\ngo=%s\n' "$go" >> "$GITHUB_OUTPUT"
           echo "mode fast: static, test and image=$go" | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # golang-migrate skips a migration numbered below the last one it ran. Not on a release pull
-  # request: production's migrations are main's, already checked.
+  # golang-migrate skips a migration numbered below the last one it ran. Not on a release:
+  # production's migrations are main's, already checked.
   sira:
-    if: ${{ github.event_name == 'pull_request' && github.base_ref != 'production' }}
+    if: ${{ (github.event_name == 'pull_request' && github.base_ref != 'production') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     steps:
-      # GitHub's merge commit and its parents: the first is the tip of the base branch.
+      # A pull request: GitHub's merge commit, whose first parent is the tip of the base branch.
+      # A push to main: the merged commit, whose first parent is main as it was before.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -343,7 +345,7 @@ jobs:
           grep '"id":"3"' <<<"$got" | grep -q '"class":"parameter_not_found"'
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
-  # have passed, except sira, which only a pull request has.
+  # have passed, except sira, which a manual run and a release do not have.
   gate:
     if: always()
     needs: [scope, sira, static, test, image]
