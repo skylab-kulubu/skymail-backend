@@ -12,6 +12,10 @@ name: Checks
 #   already tested green (production is a squash of main, so the tree is compared, not the commit).
 #   Nothing runs again; ghcr.yml promotes that tree's main image instead of rebuilding it.
 # One required check: gate.
+#
+# Whatever the mode, the migrations a pull request adds are numbered after the last one of the
+# branch it goes into (scripts/migration-order). A push to main is held to the commit before it: a
+# pull request whose green check was older than main's last migration is seen there.
 on:
   pull_request:
   push:
@@ -118,6 +122,26 @@ jobs:
           done <<<"$changed"
           printf 'mode=fast\ngo=%s\n' "$go" >> "$GITHUB_OUTPUT"
           echo "mode fast: static, test and image=$go" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # golang-migrate skips a migration numbered below the last one it ran. Not on a release:
+  # production's migrations are main's, already checked.
+  sira:
+    if: ${{ (github.event_name == 'pull_request' && github.base_ref != 'production') || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # A pull request: GitHub's merge commit, whose first parent is the tip of the base branch.
+      # A push to main: the merged commit, whose first parent is main as it was before.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: The check finds what it should
+        run: scripts/migration-order/test.sh
+      - name: New migrations come after the base branch's last one
+        run: scripts/migration-order/check.sh HEAD^1
 
   static:
     needs: scope
@@ -321,10 +345,10 @@ jobs:
           grep '"id":"3"' <<<"$got" | grep -q '"class":"parameter_not_found"'
 
   # The one required check. Fails when a job failed or was cancelled; in full mode every job must
-  # have passed.
+  # have passed, except sira, which a manual run and a release do not have.
   gate:
     if: always()
-    needs: [scope, static, test, image]
+    needs: [scope, sira, static, test, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -343,7 +367,7 @@ jobs:
           fi
           case $MODE in
             full)
-              bad=$(jq -r 'to_entries[] | select(.value.result != "success") | .key' <<<"$NEEDS")
+              bad=$(jq -r 'to_entries[] | select(.key != "sira" and .value.result != "success") | .key' <<<"$NEEDS")
               if [[ -n $bad ]]; then
                 echo "full mode, did not pass: $bad" >&2
                 exit 1
