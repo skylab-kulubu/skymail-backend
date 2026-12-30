@@ -2916,7 +2916,10 @@ paths:
         25 attachments with what the draft has; under 3 MB in one request, larger
         through an upload session. What they upload counts against the bytes of 5
         minutes. Answers the draft (one revision on) with its attachments, without
-        its body.'
+        its body. All of the files or none: when one fails, the ones before it are
+        taken off the draft again; if they cannot be, the draft is one revision on,
+        so a send or a save with the old revision is 409 mail.draft_changed until
+        the draft is read again.'
       parameters:
       - description: The draft's id
         in: path
