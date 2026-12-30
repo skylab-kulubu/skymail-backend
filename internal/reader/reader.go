@@ -6,6 +6,7 @@ package reader
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -33,6 +34,12 @@ const (
 	// maxPages bounds one pass: 2000 pages of 50 is far more than 7 days of
 	// the club's mail.
 	maxPages = 2000
+	// BodyPolls is how many polls in a row Graph may refuse one message's
+	// body (BodyRefused) before the message is indexed without it.
+	BodyPolls = 5
+	// comparisons is how many indexed messages are asked for at most to
+	// tell a fault of one message from a fault of Graph (onlyThisOne).
+	comparisons = 5
 	// MaxBodyText is the plain text kept for search (SPEC §6.1: 100 KB).
 	MaxBodyText = 100 << 10
 )
@@ -53,6 +60,14 @@ type Reader struct {
 	metrics *Metrics
 
 	sentFolder, junkFolder, draftsFolder, outboxFolder string
+
+	// refused is the message whose body Graph refuses, and for how many
+	// polls: a poll stops at the first one, so there is one at a time. A
+	// new process counts from zero.
+	refused struct {
+		id    string
+		polls int
+	}
 }
 
 // Option changes a Reader.
@@ -366,6 +381,25 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 		case errors.Is(err, graph.ErrTooLarge):
 			counts.Messages["body_too_large"]++
 			text = ""
+		case BodyRefused(err):
+			// A few polls stop here; then, if the other messages' bodies are
+			// read, this one must not stop the reader for good (the mailbox
+			// is everyone's). It is indexed without its body, marked with
+			// why (messages.body_failure).
+			if r.refused.id != m.ID {
+				r.refused.id, r.refused.polls = m.ID, 0
+			}
+			if r.refused.polls++; r.refused.polls < BodyPolls {
+				return err
+			}
+			only, cerr := r.onlyThisOne(ctx, err)
+			if cerr != nil {
+				return cerr
+			}
+			if !only {
+				return err
+			}
+			it.BodyFailure = FailureClass(err)
 		case err != nil:
 			return err
 		}
@@ -380,6 +414,11 @@ func (r *Reader) page(ctx context.Context, messages []graph.Message, previous, o
 		}
 		if err != nil {
 			return err
+		}
+		if it.BodyFailure != "" {
+			counts.Messages["body_refused"]++
+			r.logger.Warn().Str("event", "body_refused").Int64("message", res.MessageID).Str("error", it.BodyFailure).
+				Msg("reader: Graph keeps refusing a message's body; indexed without it")
 		}
 		if res.Duplicate {
 			counts.Messages["duplicate"]++
@@ -583,6 +622,52 @@ func emailAddresses(rs []graph.Recipient) []graph.EmailAddress {
 		out = append(out, graph.EmailAddress{Name: graph.Truncate(r.EmailAddress.Name, 512), Address: a})
 	}
 	return out
+}
+
+// BodyRefused says err may be Graph's lasting refusal of the one message
+// asked for: 400, 410, or the 500 Graph answers for a corrupt message (a 404
+// is graph.ErrGone). Nothing else is: a refused token or permission (401,
+// 403), a throttle (429), a 502-504 or a lost connection is about every
+// message, and giving up on those would index an outage's mail without its
+// text.
+func BodyRefused(err error) bool {
+	var refused *graph.Error
+	if !errors.As(err, &refused) {
+		return false
+	}
+	switch refused.Status {
+	case http.StatusBadRequest, http.StatusGone, http.StatusInternalServerError:
+		return true
+	}
+	return false
+}
+
+// onlyThisOne says the refusal is about the one message asked for: the body
+// of a message already indexed is still read. When none of them is read, the
+// fault is Graph's and the reader waits. With nothing to compare with (an
+// empty index, or all of them gone from the mailbox) a 400 or 410 is taken
+// as the message's own; a 500 is not.
+func (r *Reader) onlyThisOne(ctx context.Context, refusal error) (bool, error) {
+	ids, err := r.store.Readable(ctx, comparisons)
+	if err != nil {
+		return false, err
+	}
+	compared := false
+	for _, id := range ids {
+		_, err := r.graph.BodyText(ctx, r.mailbox, id)
+		switch {
+		case err == nil, errors.Is(err, graph.ErrTooLarge):
+			return true, nil
+		case errors.Is(err, graph.ErrGone):
+		case BodyRefused(err):
+			// It may have gone bad since: another one decides.
+			compared = true
+		default:
+			return false, nil
+		}
+	}
+	var refused *graph.Error
+	return !compared && errors.As(refusal, &refused) && refused.Status != http.StatusInternalServerError, nil
 }
 
 // dataError says err is PostgreSQL refusing the data (SQLSTATE class 22,

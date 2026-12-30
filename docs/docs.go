@@ -528,7 +528,7 @@ const docTemplate = `{
                         "uniqueItems": false
                     },
                     "body_unavailable": {
-                        "description": "BodyUnavailable: info@ no longer gives the body; text is the plain\ntext the index keeps.",
+                        "description": "BodyUnavailable: info@ no longer gives the body; text is the plain\ntext the index keeps (empty when the body was never read).",
                         "type": "boolean"
                     },
                     "cc": {
