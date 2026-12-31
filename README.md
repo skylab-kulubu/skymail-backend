@@ -244,7 +244,7 @@ skymail-backend/
 ├── db/migrations/         YYYYMMDDHHMMSS_ad.up.sql / .down.sql, ikiliye gömülü
 ├── docs/                  OpenAPI 3.1 (swagger.json, swagger.yaml, docs.go): make docs üretir, elle değişmez
 ├── asyncapi.json          tüketilen olayların sözleşmesi; contracts/ core'un belgesinin kopyası ve sha256'sı
-├── scripts/               asyncapi denetimi
+├── scripts/               asyncapi ve göç sırası denetimi
 ├── examples/              docker-compose.yml: hazır imajla deneme
 ├── compose.dev.yml        yerel PostgreSQL (make db)
 └── Dockerfile, Makefile, .env.example, THIRD_PARTY_NOTICES.md
@@ -645,6 +645,7 @@ Yerelde Keycloak sandbox realm'i (`e-skylab-sandbox`) kullanılır; `/v1/me` iç
 
 - API belgesi: açıklamayı değiştirince `make docs`; CI `docs/` ile kod farklıysa kırmızı.
 - Göç: `make create-migration`, `db/migrations/`'a `YYYYMMDDHHMMSS_ad.up.sql` / `.down.sql`. Göçler ikiliye gömülüdür; `DATABASE_MIGRATIONS_MODE=apply` açılışta uygular, `skymail-backend migrate` yalnız göçleri uygulayıp çıkar ([Göç işi](#göç-işi)).
+- Göç numarası: veritabanı yalnız son sürümün numarasını tutar; son göçü çalıştırmış bir veritabanında daha küçük numaralı göç sessizce atlanır. Bu yüzden PR'daki her yeni göçün numarası hedef daldaki son göçten büyük olmalıdır (`scripts/migration-order`); küçükse dosyalar (`.verify.sql` dahil) yeniden adlandırılır. Denetim zorunlu `gate` denetiminin içindedir. Hedef dala sonradan daha büyük numaralı bir göç girerse açık PR'ın denetimi kendiliğinden yeniden koşmaz: PR'ı birleştirmeden önce güncelleyin. Denetim main'e her birleşmede bir önceki commit'e göre de koşar; güncellenmeden birleşen küçük numara orada kırmızı olur.
 - Doğrulama dosyası: her yeni göçün yanında `db/migrations/<sürüm>.verify.sql` durur: tek deyim, `SELECT CASE WHEN <koşul> THEN 1 ELSE 0 END;`. Göçten önce `0`, sonra ve aynı yayındaki sonraki göçlerden sonra `1` döner. Yayın, getirdiği bütün göçlerin sorgularını ilk göç uygulanmadan önce koşar; bu yüzden sorgu, aynı yayındaki önceki göçler henüz yokken de hata vermeden `0` dönmelidir. Örnek: önceki göç `notes` tablosunu açıyorsa sütun sorgusunda `'public.notes'::regclass` hata verir ve yayın durur, `to_regclass('public.notes')` ise `NULL` döner. Yanıtları gerçek Postgres'te `internal/migrations/verify_files_test.go` sınar; önceki bir göç olmadan `0` diyemeyen ya da sonradan boşa düşen dosya oradaki listelere nedeniyle yazılır.
 - Ayar ortamdan okunur; çalışma dizininde `.env` varsa ortamda olmayan değerler ondan gelir (`.env` git'e girmez; örnek `.env.example`).
 
