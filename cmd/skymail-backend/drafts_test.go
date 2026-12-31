@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -532,3 +533,115 @@ func TestDraftsAsInfoHasThem(t *testing.T) {
 }
 
 func ptrTo[T any](v T) *T { return &v }
+
+// An upload of several files that fails half way: what it put on the draft
+// is taken off again, or the draft moves on, so a file the window says did
+// not upload is never sent without the person seeing it.
+func TestDraftAttachmentsHalfDone(t *testing.T) {
+	f := newSendFixture(t)
+	a := f.jsonRequest("POST", "/v1/me/drafts", subYK, map[string]any{
+		"to": []map[string]string{{"address": sponsor}}, "subject": "Yarım ek", "body": map[string]string{"content_type": "html", "content": "<p>Metin</p>"}})
+	f.want(a, 201, "")
+	id := a.draft(t).ID
+	path := "/v1/me/drafts/" + strconv.FormatInt(id, 10)
+	attach := func(names ...string) answer {
+		var files []upload
+		for _, name := range names {
+			files = append(files, upload{name, "application/pdf", []byte("%PDF " + name)})
+		}
+		var b bytes.Buffer
+		ct := attachmentsForm(&b, files...)
+		return f.request("POST", path+"/attachments", subYK, map[string]string{"Content-Type": ct}, b.Bytes())
+	}
+	names := func(d send.DraftDetail) string {
+		var out []string
+		for _, a := range d.Attachments {
+			out = append(out, a.Name)
+		}
+		return strings.Join(out, ",")
+	}
+	read := func() send.DraftDetail {
+		t.Helper()
+		a := f.request("GET", path, subYK, nil, nil)
+		f.want(a, 200, "")
+		return a.draft(t)
+	}
+	// failing serves requests while the second file of an upload fails:
+	// refused by Graph, or (lost) put on the draft with its answer lost.
+	// Meanwhile broken says which other requests do not reach Graph.
+	failing := func(lost bool, broken func(*http.Request) bool) func() {
+		posts := 0
+		return f.with(f.hooked(func(r *http.Request) error {
+			if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/attachments") {
+				if posts++; posts != 2 {
+					return nil
+				}
+				if !lost {
+					f.fake.FailNext(1, http.StatusServiceUnavailable, "ServiceUnavailable", "")
+					return nil
+				}
+				if resp, err := f.fake.Client().Transport.RoundTrip(r); err != nil || resp.StatusCode/100 != 2 {
+					t.Fatalf("the lost attachment: %v %v", resp, err)
+				}
+				return errors.New("connection reset")
+			}
+			if posts >= 2 && broken != nil && broken(r) {
+				return errors.New("connection reset")
+			}
+			return nil
+		}))
+	}
+
+	f.want(attach("onceki.pdf"), 200, "")
+	before := read()
+	if names(before) != "onceki.pdf" {
+		t.Fatalf("before: %+v", before.Attachments)
+	}
+
+	for _, lost := range []bool{false, true} {
+		restore := failing(lost, nil)
+		f.want(attach("gizli-a.pdf", "gizli-b.pdf"), 502, "mail.draft_failed")
+		restore()
+		if d := read(); names(d) != "onceki.pdf" || d.Revision != before.Revision || d.AttachmentCount != 1 || d.SizeBytes != before.SizeBytes {
+			t.Fatalf("taken back (lost answer %v): %s, %+v", lost, names(d), d.Draft)
+		}
+	}
+
+	// Graph takes nothing off either, or does not even list them.
+	revision := before.Revision
+	for what, broken := range map[string]func(*http.Request) bool{
+		"not deleted": func(r *http.Request) bool { return r.Method == http.MethodDelete },
+		"not listed": func(r *http.Request) bool {
+			return r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/attachments")
+		},
+	} {
+		restore := failing(false, broken)
+		f.want(attach("gizli-a.pdf", "gizli-b.pdf"), 502, "mail.draft_failed")
+		restore()
+		// The window still has the old revision: nothing goes.
+		f.want(f.request("POST", path+"/send?revision="+strconv.Itoa(revision), subYK, map[string]string{"Idempotency-Key": f.key()}, nil), 409, "mail.draft_changed")
+		if n := len(f.sentCopies("Yarım ek")); n != 0 {
+			t.Fatalf("%s: %d sent", what, n)
+		}
+		d := read()
+		if names(d) != "onceki.pdf,gizli-a.pdf" || d.Revision != revision+1 || d.AttachmentCount < 2 {
+			t.Fatalf("%s: %s, %+v", what, names(d), d.Draft)
+		}
+		// Read again, the person takes it off.
+		a := f.request("DELETE", path+"/attachments/"+d.Attachments[1].ID, subYK, nil, nil)
+		f.want(a, 200, "")
+		if d = a.draft(t); names(d) != "onceki.pdf" || d.AttachmentCount != 1 {
+			t.Fatalf("%s, taken off: %+v", what, d)
+		}
+		revision = d.Revision
+	}
+
+	// Tried again, each file is there once.
+	f.want(attach("gizli-a.pdf", "gizli-b.pdf"), 200, "")
+	if d := read(); names(d) != "onceki.pdf,gizli-a.pdf,gizli-b.pdf" {
+		t.Fatalf("again: %s", names(d))
+	}
+	if logs := f.logs.String(); strings.Contains(logs, "gizli") || strings.Contains(logs, sponsor) || !strings.Contains(logs, "draft_attachments_left") {
+		t.Fatalf("the log: %s", logs)
+	}
+}
