@@ -7,10 +7,18 @@ name: Migrations
 # "-- kilit: <tables>" header is well formed, and it comes with its verify file (<version>.verify.sql:
 # one SELECT that says 0 before the migration and 1 after it). The release train reads the report
 # (artifact goc-denetimi) of the main push run of the commit it ships.
+#
+# A pull request into another pull request's branch (a stacked one) is checked too, before it is
+# reviewed: only the migrations it brings itself make it red. It may not change its base's
+# migrations; those are changed in the base's own pull request.
+#
+# Their number against the branch the pull request goes into is the required check's (checks.yml,
+# sira). Checks does not run when only that branch changes, so it is compared again here then.
 on:
   pull_request:
-    branches: [main]   # release PRs into production are not checked
-    paths: ['db/migrations/**', '.github/workflows/goc.yml']
+    branches-ignore: [production]   # release PRs into production are not checked
+    types: [opened, synchronize, reopened, edited]   # edited: a stacked PR moved to another base
+    paths: ['db/migrations/**', '.github/workflows/goc.yml', 'scripts/migration-order/**']
   push:
     branches: [main]   # every main commit gets a report, migrations changed or not
   workflow_dispatch:
@@ -22,6 +30,23 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  sira:
+    if: ${{ github.event.action == 'edited' && github.event.changes.base }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # GitHub's merge commit and its parents: the first is the tip of the base branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: The check finds what it should
+        run: scripts/migration-order/test.sh
+      - name: New migrations come after the base branch's last one
+        run: scripts/migration-order/check.sh HEAD^1
+
   goc:
     permissions:
       contents: read

@@ -572,6 +572,16 @@ func (s *Store) quoteLeft(ctx context.Context, graphID string, send uuid.UUID, n
 	return err
 }
 
+// attachmentsLeft records that the draft id may have n more attachments (size
+// bytes) than its window was told: one revision on, whatever revision it is
+// at (a window that saved meanwhile does not know of them either).
+func (s *Store) attachmentsLeft(ctx context.Context, id int64, n int, size int64, now time.Time) error {
+	_, err := s.db.Exec(ctx, `UPDATE drafts SET revision = revision + 1, updated_at = $4,
+			attachments = attachments + $2, size_bytes = size_bytes + $3
+		WHERE id = $1 AND `+notSending, id, n, size, now)
+	return err
+}
+
 // deleteDraft forgets the draft d; a team's, deleted by by, is written to
 // the audit log in the same transaction (who, when, which draft).
 func (s *Store) deleteDraft(ctx context.Context, d Draft, by string) error {
@@ -868,7 +878,10 @@ func (s *Service) draftAttachments(ctx context.Context, graphID string) ([]Draft
 // message's (FileName, Blocked, ContentType: 400 mail.attachment_blocked,
 // mail.bad_attachment with params.index), within the message's 25 MB and 25
 // attachments with what d has; what they upload counts against by's bytes
-// of 5 minutes and the mailbox's. It answers d with its attachments.
+// of 5 minutes and the mailbox's. It answers d with its attachments. All of
+// files or none: when one fails, the ones put on before it are taken off
+// again (takeBack), so a file the person was told did not upload is never
+// sent.
 func (s *Service) AddDraftAttachments(ctx context.Context, d Draft, by string, files []File) (DraftDetail, error) {
 	if s.graph == nil {
 		return DraftDetail{}, apperrors.ErrServiceUnavailable
@@ -908,10 +921,78 @@ func (s *Service) AddDraftAttachments(ctx context.Context, d Draft, by string, f
 	}
 	for _, f := range clean {
 		if err := s.attach(gctx, d.graphID, f); err != nil {
+			s.takeBack(ctx, d, before, clean)
 			return DraftDetail{}, s.draftFailed(ctx, err)
 		}
 	}
-	return s.attachmentsChanged(ctx, d, by, before)
+	out, err := s.attachmentsChanged(ctx, d, by, before)
+	if err != nil {
+		s.takeBack(ctx, d, before, clean)
+	}
+	return out, err
+}
+
+// errAttachmentLeft: the draft has an attachment that was not there before a
+// failed AddDraftAttachments and is not one of its files by name.
+var errAttachmentLeft = errors.New("attachment_left")
+
+// takeBack takes files off the draft d again after AddDraftAttachments
+// failed: whatever info@ has on it that was not there before (the one that
+// failed too: Graph may have put it on and not said so). When that cannot be
+// done, or not be seen to be done, d moves one revision on: a send or a save
+// of a window that does not show them is 409 mail.draft_changed until it
+// reads the draft, with its real attachments, again. In time of its own:
+// Graph's running out of time is one way to get here.
+func (s *Service) takeBack(ctx context.Context, d Draft, before []DraftAttachment, files []File) {
+	had := map[string]bool{}
+	for _, a := range before {
+		had[a.ID] = true
+	}
+	// What may still be on the draft: every file, until info@ says.
+	left, size := len(files), int64(0)
+	names := map[string]int{}
+	for _, f := range files {
+		names[f.Name]++
+		size += int64(len(f.Data))
+	}
+	err := s.record(ctx, func(ctx context.Context) error {
+		list, err := s.draftAttachments(ctx, d.graphID)
+		if err != nil {
+			return err
+		}
+		left, size = 0, 0
+		var failed error
+		for _, a := range list {
+			if had[a.ID] {
+				continue
+			}
+			// Only a file of this request is deleted.
+			err := errAttachmentLeft
+			if names[a.Name] > 0 {
+				names[a.Name]--
+				err = s.graph.DeleteAttachment(ctx, s.mailbox, d.graphID, a.ID)
+			}
+			if err != nil {
+				failed = err
+				left++
+				size += a.Size
+			}
+		}
+		return failed
+	})
+	if err == nil {
+		return
+	}
+	class := reader.FailureClass(err)
+	if errors.Is(err, errAttachmentLeft) {
+		class = err.Error()
+	}
+	s.logger.Warn().Ctx(ctx).Str("event", "draft_attachments_left").Int64("draft", d.ID).Int("attachments", left).Str("error", class).
+		Msg("a failed upload's files were not taken off the draft; it is one revision on")
+	if err := s.record(ctx, func(ctx context.Context) error { return s.store.attachmentsLeft(ctx, d.ID, left, size, s.now()) }); err != nil {
+		s.logger.Error().Ctx(ctx).Str("event", "draft_attachments_unrecorded").Int64("draft", d.ID).Str("error", reader.FailureClass(err)).
+			Msg("a draft may have attachments its window does not show")
+	}
 }
 
 // RemoveDraftAttachment takes the attachment id off d, by by, and answers d

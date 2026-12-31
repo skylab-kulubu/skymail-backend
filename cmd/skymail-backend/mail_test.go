@@ -507,6 +507,43 @@ func TestMailRoutes(t *testing.T) {
 		f.status("GET", base+"/remote-images/x", subUse, "", 404, "mail.image_unavailable")
 	})
 
+	t.Run("a message indexed without its body opens without it while Graph still refuses", func(t *testing.T) {
+		f.t = t
+		ctx := context.Background()
+		var graphID, text string
+		if err := f.db.Pool.QueryRow(ctx, `SELECT graph_id, body_text FROM messages WHERE id = $1`, f.m7).Scan(&graphID, &text); err != nil {
+			t.Fatal(err)
+		}
+		path := me("/messages/%d", f.m7)
+		// Its body was read once: a refusal now is Graph's trouble.
+		f.fake.FailNextOn("/"+graphID, 1, 400, "ErrorX", "")
+		f.status("GET", path, subYK, "", 503, "")
+		set := func(failure *string, text string) {
+			t.Helper()
+			if _, err := f.db.Pool.Exec(ctx, `UPDATE messages SET body_failure = $2, body_text = $3 WHERE id = $1`, f.m7, failure, text); err != nil {
+				t.Fatal(err)
+			}
+		}
+		failure := "graph: 400 ErrorX"
+		set(&failure, "")
+		defer set(nil, text)
+		for _, status := range []int{400, 410, 500} {
+			f.fake.FailNextOn("/"+graphID, 1, status, "ErrorX", "")
+			var m handlers.MessageDetail
+			body := f.json(path, subYK, &m)
+			if !m.BodyUnavailable || m.HTML != nil || m.Text == nil || *m.Text != "" {
+				t.Fatalf("%d: %s", status, body)
+			}
+		}
+		f.fake.FailNextOn("/"+graphID, 1, 403, "ErrorAccessDenied", "")
+		f.status("GET", path, subYK, "", 503, "")
+		// Graph gives it again: it is shown.
+		var m handlers.MessageDetail
+		if body := f.json(path, subYK, &m); m.BodyUnavailable || m.HTML == nil {
+			t.Fatalf("readable again: %s", body)
+		}
+	})
+
 	t.Run("search goes through access", func(t *testing.T) {
 		f.t = t
 		find := func(sub, q string) []int64 {
