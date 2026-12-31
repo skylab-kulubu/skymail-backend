@@ -393,7 +393,7 @@ func (s *Store) TeamCounts(ctx context.Context, scope Scope) (TeamCounts, error)
 // messageColumns are a message as a view sees it ($1 the view).
 const messageColumns = `m.id, m.thread_id, m.received_at, m.subject, m.preview, m.from_address, m.from_name,
 	m.to_recipients, m.cc_recipients, m.bcc_recipients, m.direction, a.via, m.has_attachments, m.importance, m.junk,
-	s.read_at, s.starred_at, s.archived_at, s.trashed_at, s.hidden_at, m.graph_id, m.body_text,
+	s.read_at, s.starred_at, s.archived_at, s.trashed_at, s.hidden_at, m.graph_id, m.body_text, m.body_failure IS NOT NULL,
 	coalesce(m.hint, ''), coalesce(snd.sender_sub, '')`
 
 const messageFrom = `FROM access a
@@ -418,7 +418,7 @@ func scanMessage(row pgx.Row, scope Scope) (Message, error) {
 	var hint, senderSub string
 	if err := row.Scan(&m.ID, &m.ThreadID, &m.ReceivedAt, &m.Subject, &m.Preview, &fromAddress, &fromName,
 		&to, &cc, &bcc, &direction, &via, &m.HasAttachments, &m.Importance, &m.Junk,
-		&readAt, &starredAt, &archivedAt, &trashedAt, &hiddenAt, &m.graphID, &m.bodyText,
+		&readAt, &starredAt, &archivedAt, &trashedAt, &hiddenAt, &m.graphID, &m.bodyText, &m.bodyLost,
 		&hint, &senderSub); err != nil {
 		return m, err
 	}

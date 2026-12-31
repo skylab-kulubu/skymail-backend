@@ -524,7 +524,7 @@ type MessageDetail struct {
 	RemoteImages []string         `json:"remote_images"`
 	Attachments  []AttachmentInfo `json:"attachments"`
 	// BodyUnavailable: info@ no longer gives the body; text is the plain
-	// text the index keeps.
+	// text the index keeps (empty when the body was never read).
 	BodyUnavailable bool `json:"body_unavailable,omitempty"`
 	// Writable: the reader may act on it (reply, forward, states): in
 	// their own view, never in DK's reading of someone else's
@@ -579,6 +579,9 @@ func (h *Mail) render(ctx context.Context, scope mail.Scope, m mail.Message) (Me
 	body, err := h.graph.MessageBody(ctx, h.mailbox, m.GraphID())
 	switch {
 	case errors.Is(err, graph.ErrGone), errors.Is(err, graph.ErrTooLarge):
+		return fallback()
+	case m.BodyLost() && reader.BodyRefused(err):
+		// Refused again, as when it was indexed: asking later does not help.
 		return fallback()
 	case err != nil:
 		return d, graphUnavailable(ctx, err)
