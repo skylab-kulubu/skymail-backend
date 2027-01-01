@@ -37,7 +37,7 @@ jobs:
       # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@195ce6a56cdcb92b8826efe96d64ba8650f87e08 # v6.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@2a2e6b0ba0794eaebfbd16a24818f9d2d08ae401 # v6.0.1
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-backend
       # The last stage, with its apk upgrade, runs on every build instead of coming from the cache.
@@ -58,7 +58,7 @@ jobs:
       # promote verifies it before moving the tag (ADR 0105; e-skylab v3.0.0).
       id-token: write
       attestations: write
-    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@195ce6a56cdcb92b8826efe96d64ba8650f87e08 # v6.0.0
+    uses: skylab-kulubu/e-skylab/.github/workflows/ghcr-yayin.yml@2a2e6b0ba0794eaebfbd16a24818f9d2d08ae401 # v6.0.1
     with:
       imaj: ghcr.io/skylab-kulubu/skymail-exchange-worker
       dockerfile: exchange-worker/Dockerfile
